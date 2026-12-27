@@ -1,0 +1,48 @@
+# Netronym, minimal image: only netronymd, CA certificates and time zones; no shell, no
+# package manager, no libc. Runs as uid 8053.
+#
+#   1. Put this file and netronym.env in a folder; in netronym.env, uncomment
+#      NETRONYM_ADMIN_PASSWORD (or use the setup code from `docker compose logs`).
+#   2. docker compose -f compose.minimal.yaml up -d
+#   3. Open http://HOST:8053
+#
+# netronym.env only applies to the first start; after that the web UI and netronym.toml (in
+# the config volume) own the settings. Named volumes work as they are; host folders must
+# belong to uid 8053 (sudo chown 8053:8053 ./config ./data).
+services:
+  netronym:
+    image: ghcr.io/netronym/netronym:latest-minimal
+    container_name: netronym
+    hostname: netronym
+    restart: unless-stopped
+    env_file: netronym.env
+    environment:
+      TZ: Etc/UTC
+    # Port 53 as uid 8053 comes from a file capability on netronymd. With hardening options
+    # that block it (no-new-privileges, cap_drop: [ALL]), add these:
+    # cap_add: [NET_BIND_SERVICE]
+    # sysctls:
+    #   net.ipv4.ip_unprivileged_port_start: 53
+    # For the DHCP server or clients' real addresses, use the host's network instead of the
+    # ports below, with user: "0" (or set the sysctl above on the host):
+    # network_mode: host
+    # user: "0"
+    ports:
+      - "53:53/udp"
+      - "53:53/tcp"
+      - "8053:8053/tcp"      # web UI and API
+      # - "8453:8453/tcp"  # web UI over HTTPS (NETRONYM_WEB_ENABLE_HTTPS=true)
+      # - "853:853/tcp"      # DNS-over-TLS
+      # - "853:853/udp"      # DNS-over-QUIC
+      # - "443:443/tcp"      # DNS-over-HTTPS
+      # - "443:443/udp"      # DNS-over-HTTP/3
+    volumes:
+      - config:/etc/netronym
+      - data:/var/lib/netronym
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  config:
+  data:

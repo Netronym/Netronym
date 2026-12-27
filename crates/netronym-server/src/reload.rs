@@ -1,0 +1,856 @@
+//! Configuration reload without a restart (SIGHUP; `systemctl reload netronym`).
+//!
+//! The file is read and checked in full first; if anything is wrong, nothing changes and the
+//! error is logged. Then these apply at once:
+//!
+//! - `[filtering]`: lists, clients, groups, rules, rewrites, services, hosts files (lists not
+//!   downloaded yet are fetched right away);
+//! - `[tls]`: other certificate files or server name (renewed files are picked up anyway);
+//! - `rate_limit`, `trusted_proxies`, `locally_served_zones`, `access`, `default_records`,
+//!   `[[tsig_key]]`, `runtime_clients`;
+//! - `query_log`, `statistics`, `log_export`, `[dhcp]` scopes (turning DHCP on or off needs a
+//!   restart).
+//!
+//! Every other setting needs a restart; a reload that changes one says which.
+//!
+//! The web API changes settings through [`Reloader::edit_filtering`]: the change is applied,
+//! then written back into the file (comments kept), so the file stays the one place settings
+//! live and a later SIGHUP sees what the API did.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::Config;
+use crate::filterlists::FilterService;
+use crate::pipeline::Pipeline;
+use crate::tls::Certificates;
+
+/// What a reload did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ReloadReport {
+    /// Settings that changed and now apply.
+    pub applied: Vec<&'static str>,
+    /// Settings that changed but apply only after a restart.
+    pub restart_needed: Vec<&'static str>,
+}
+
+/// Why an edit through the API failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditError {
+    /// The change is not valid; nothing changed.
+    Invalid(String),
+    /// The file could not be read or written; nothing changed.
+    Io(String),
+    /// What the change refers to does not exist.
+    NotFound(String),
+    /// The change clashes with what exists (a name in use).
+    Conflict(String),
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EditError::Invalid(m)
+            | EditError::Io(m)
+            | EditError::NotFound(m)
+            | EditError::Conflict(m) => f.write_str(m),
+        }
+    }
+}
+
+/// The running server's reloadable parts.
+pub struct Reloader {
+    path: PathBuf,
+    current: Mutex<Config>,
+    /// The configuration the server started with, for settings that need a restart.
+    started: Config,
+    pipeline: Arc<Pipeline>,
+    filters: Arc<FilterService>,
+    certificates: Option<Arc<Certificates>>,
+    dhcp: std::sync::OnceLock<Arc<crate::dhcp::DhcpService>>,
+}
+
+/// The settings that differ (compared by their debug form, which covers every field).
+macro_rules! changed {
+    ($old:expr, $new:expr, $out:expr, [$($field:ident),* $(,)?]) => {
+        $(
+            if format!("{:?}", $old.$field) != format!("{:?}", $new.$field) {
+                $out.push(stringify!($field));
+            }
+        )*
+    };
+}
+
+/// Adds the settings that differ between `old` and `new` and need a restart to `out`.
+fn restart_fields(old: &Config, new: &Config, out: &mut Vec<&'static str>) {
+    changed!(
+        old,
+        new,
+        out,
+        [
+            listen,
+            dot_listen,
+            doh_listen,
+            doh_plain_listen,
+            doq_listen,
+            doh3_listen,
+            proxy_listen,
+            http_real_ip_header,
+            quic_idle_timeout_ms,
+            quic_max_inbound_streams,
+            udp_payload_size,
+            tcp_receive_timeout_ms,
+            tcp_send_timeout_ms,
+            max_concurrent_requests,
+            max_tcp_connections,
+            tcp_pipeline_depth,
+            listen_backlog,
+            udp_receive_buffer_kb,
+            udp_send_buffer_kb,
+            dnssec_validation,
+            root_trust_anchors,
+            root_trust_anchor_updates,
+            cookies,
+            cookie_secret,
+            cookie_previous_secret,
+            server_domain,
+            data_dir,
+            recursion,
+            forwarding,
+            proxy,
+            cache,
+            ecs,
+            authoritative,
+            zones,
+            http,
+            block_page,
+            log,
+        ]
+    );
+}
+
+impl Reloader {
+    pub fn new(
+        path: &Path,
+        config: Config,
+        pipeline: Arc<Pipeline>,
+        filters: Arc<FilterService>,
+        certificates: Option<Arc<Certificates>>,
+    ) -> Reloader {
+        Reloader {
+            path: path.to_path_buf(),
+            started: config.clone(),
+            current: Mutex::new(config),
+            pipeline,
+            filters,
+            certificates,
+            dhcp: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Lets reloads reconfigure the DHCP scopes.
+    pub fn set_dhcp(&self, dhcp: Arc<crate::dhcp::DhcpService>) {
+        let _ = self.dhcp.set(dhcp);
+    }
+
+    /// The configuration in use.
+    pub fn config(&self) -> Config {
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Settings changed since the server started that apply only after a restart.
+    pub fn restart_pending(&self) -> Vec<&'static str> {
+        let current = self.config();
+        let mut out = Vec::new();
+        restart_fields(&self.started, &current, &mut out);
+        if self.started.dhcp.enabled != current.dhcp.enabled {
+            out.push("dhcp");
+        }
+        if self.started.tls.is_some() != current.tls.is_some() {
+            out.push("tls");
+        }
+        out
+    }
+
+    /// Re-reads the configuration file and applies what can be applied.
+    pub fn reload(&self) -> Result<ReloadReport, String> {
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        self.reload_locked(&mut current)
+    }
+
+    fn reload_locked(&self, current: &mut Config) -> Result<ReloadReport, String> {
+        let new = Config::from_file(&self.path).map_err(|e| e.to_string())?;
+        let settings = crate::PipelineSettings::from_config(&new).map_err(|e| e.to_string())?;
+        let server_name = new.server_domain().to_string();
+        let mut report = ReloadReport::default();
+        // Check the certificate before changing anything.
+        let tls = match (&self.certificates, &new.tls) {
+            (Some(certs), Some(tls)) => {
+                Certificates::load(tls, &server_name)?;
+                Some((certs, tls))
+            }
+            (None, None) => None,
+            _ => {
+                report.restart_needed.push("tls");
+                None
+            }
+        };
+        if self.filters.reconfigure(new.filtering.clone())? {
+            report.applied.push("filtering");
+        }
+        if let Some((certs, tls)) = tls
+            && tls != current.tls.as_ref().unwrap_or(tls)
+            && certs.reconfigure(tls, &server_name)?
+        {
+            report.applied.push("tls");
+        }
+        report.applied.extend(self.pipeline.apply_live(&settings)?);
+        if current.dhcp.enabled != new.dhcp.enabled {
+            report.restart_needed.push("dhcp");
+        } else if let Some(d) = self.dhcp.get()
+            && d.reconfigure(&new.dhcp)?
+        {
+            report.applied.push("dhcp");
+        }
+        if self.pipeline.set_log_export(&new.log_export) {
+            report.applied.push("log_export");
+        }
+        if let Some(stats) = self.pipeline.stats() {
+            let old = stats.settings();
+            let wanted = new.stats_settings();
+            if stats.reconfigure(wanted.clone()) {
+                if old.query_log != wanted.query_log {
+                    report.applied.push("query_log");
+                }
+                if old.statistics != wanted.statistics {
+                    report.applied.push("statistics");
+                }
+            }
+        }
+        restart_fields(current, &new, &mut report.restart_needed);
+        *current = new;
+        Ok(report)
+    }
+
+    /// The configuration file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Changes the `[filtering]` section: `change` edits the section as written in the file
+    /// (relative paths stay relative), the result is checked in full and applied, then written
+    /// back into the file. Returns the new section as written.
+    pub fn edit_filtering<T>(
+        &self,
+        change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
+    ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let io = |e: std::io::Error| EditError::Io(format!("{}: {e}", self.path.display()));
+        let text = std::fs::read_to_string(&self.path).map_err(io)?;
+        let mut doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|e| EditError::Io(format!("{}: {e}", self.path.display())))?;
+        // The section as written, from the file itself (unresolved paths).
+        let written: crate::filterlists::FilteringSection = match doc.get("filtering") {
+            Some(item) => {
+                let mut t = toml_edit::DocumentMut::new();
+                t.insert("filtering", item.clone());
+                let parsed: std::collections::BTreeMap<
+                    String,
+                    crate::filterlists::FilteringSection,
+                > = toml::from_str(&t.to_string()).map_err(|e| EditError::Io(e.to_string()))?;
+                parsed.into_values().next().unwrap_or_default()
+            }
+            None => crate::filterlists::FilteringSection::default(),
+        };
+        let mut section = written.clone();
+        let out = change(&mut section)?;
+        if section == written {
+            return Ok((section, out));
+        }
+        let mut table = crate::tomledit::to_table(&section).map_err(EditError::Invalid)?;
+        crate::tomledit::as_array_of_tables(&mut table, &["filter_list", "group", "client"]);
+        crate::tomledit::merge_section(&mut doc, "filtering", table);
+        let new_text = doc.to_string();
+        let new = Config::from_toml(&new_text, &self.path)
+            .map_err(|e| EditError::Invalid(e.to_string()))?;
+        let previous = self.filters.section();
+        self.filters
+            .reconfigure(new.filtering.clone())
+            .map_err(EditError::Invalid)?;
+        if let Err(e) = write_atomic(&self.path, new_text.as_bytes()) {
+            let _ = self.filters.reconfigure(previous);
+            return Err(io(e));
+        }
+        current.filtering = new.filtering;
+        Ok((section, out))
+    }
+
+    /// The settings as written in the file, as JSON, without `[filtering]` (see
+    /// [`Reloader::edit_filtering`]) and with secrets replaced by [`REDACTED`].
+    pub fn settings(&self) -> Result<serde_json::Value, EditError> {
+        let _current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|e| EditError::Io(format!("{}: {e}", self.path.display())))?;
+        let mut v = settings_json(&text)?;
+        redact(&mut v);
+        Ok(v)
+    }
+
+    /// Applies an RFC 7386 JSON merge patch to the settings (objects merge, `null` removes a
+    /// key so its default applies, other values replace). [`REDACTED`] values keep the
+    /// current secret. The result is checked and applied like a reload, then written back
+    /// into the file (comments kept); if applying fails, the file is restored.
+    pub fn edit_settings(
+        &self,
+        patch: &serde_json::Value,
+    ) -> Result<(serde_json::Value, ReloadReport), EditError> {
+        if !patch.is_object() {
+            return Err(EditError::Invalid(
+                "the settings patch must be an object".into(),
+            ));
+        }
+        if patch.get("filtering").is_some() {
+            return Err(EditError::Invalid(
+                "filtering is changed through /filtering".into(),
+            ));
+        }
+        let io = |e: std::io::Error| EditError::Io(format!("{}: {e}", self.path.display()));
+        let report = {
+            let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            let text = std::fs::read_to_string(&self.path).map_err(io)?;
+            let old = settings_json(&text)?;
+            let mut new = old.clone();
+            merge_patch(&mut new, patch);
+            restore_secrets(&mut new, &old);
+            let table: toml::Table =
+                serde_json::from_value(new).map_err(|e| EditError::Invalid(e.to_string()))?;
+            let mut table = crate::tomledit::to_table(&table).map_err(EditError::Invalid)?;
+            crate::tomledit::as_array_of_tables(
+                &mut table,
+                &["zone", "tsig_key", "default_records", "dhcp.scope"],
+            );
+            let mut doc: toml_edit::DocumentMut = text
+                .parse()
+                .map_err(|e| EditError::Io(format!("{}: {e}", self.path.display())))?;
+            crate::tomledit::merge_document(&mut doc, table, &["filtering"]);
+            let new_text = doc.to_string();
+            if new_text == text {
+                ReloadReport::default()
+            } else {
+                // Checked in full before anything is written.
+                let cfg = Config::from_toml(&new_text, &self.path)
+                    .map_err(|e| EditError::Invalid(e.to_string()))?;
+                crate::PipelineSettings::from_config(&cfg)
+                    .map_err(|e| EditError::Invalid(e.to_string()))?;
+                write_atomic(&self.path, new_text.as_bytes()).map_err(io)?;
+                match self.reload_locked(&mut current) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = write_atomic(&self.path, text.as_bytes());
+                        return Err(EditError::Invalid(e));
+                    }
+                }
+            }
+        };
+        Ok((self.settings()?, report))
+    }
+
+    /// Reloads on SIGHUP, logging the outcome.
+    #[cfg(unix)]
+    pub fn spawn_on_sighup(self: Arc<Self>) -> std::io::Result<tokio::task::JoinHandle<()>> {
+        let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+        Ok(tokio::spawn(async move {
+            while hup.recv().await.is_some() {
+                match self.reload() {
+                    Ok(r) => {
+                        tracing::info!(applied = ?r.applied, "configuration reloaded");
+                        if !r.restart_needed.is_empty() {
+                            tracing::warn!(settings = ?r.restart_needed, "changed settings apply after a restart");
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "configuration not reloaded; the running configuration stays")
+                    }
+                }
+            }
+        }))
+    }
+}
+
+/// Shown instead of secrets; sending it back keeps the secret.
+pub const REDACTED: &str = "********";
+
+/// The file's settings as JSON, without `[filtering]`.
+fn settings_json(text: &str) -> Result<serde_json::Value, EditError> {
+    let mut table: toml::Table = toml::from_str(text).map_err(|e| EditError::Io(e.to_string()))?;
+    table.remove("filtering");
+    serde_json::to_value(table).map_err(|e| EditError::Io(e.to_string()))
+}
+
+fn redact(v: &mut serde_json::Value) {
+    for key in ["cookie_secret", "cookie_previous_secret"] {
+        if let Some(s) = v.get_mut(key).filter(|s| s.is_string()) {
+            *s = REDACTED.into();
+        }
+    }
+    if let Some(keys) = v.get_mut("tsig_key").and_then(|k| k.as_array_mut()) {
+        for k in keys {
+            if let Some(s) = k.get_mut("secret") {
+                *s = REDACTED.into();
+            }
+        }
+    }
+    for path in SECRET_PATHS {
+        if let Some(s) = v.pointer_mut(path).filter(|s| s.is_string()) {
+            *s = REDACTED.into();
+        }
+    }
+    // Log export headers usually carry credentials.
+    if let Some(h) = v
+        .pointer_mut("/log_export/http/headers")
+        .and_then(|h| h.as_object_mut())
+    {
+        for value in h.values_mut() {
+            *value = REDACTED.into();
+        }
+    }
+}
+
+/// Puts the current secrets back where the patched settings still say [`REDACTED`]: cookie
+/// secrets and log export headers by key, TSIG secrets by key name.
+/// Secrets shown as `********` (JSON pointers).
+const SECRET_PATHS: &[&str] = &[
+    "/proxy/password",
+    "/http/oidc/client_secret",
+    "/http/ldap/bind_password",
+];
+
+fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
+    for path in SECRET_PATHS {
+        if new.pointer(path).and_then(|s| s.as_str()) != Some(REDACTED) {
+            continue;
+        }
+        let (parent, key) = path.rsplit_once('/').unwrap_or(("", path));
+        match old.pointer(path).cloned() {
+            Some(s) => {
+                if let Some(v) = new.pointer_mut(path) {
+                    *v = s;
+                }
+            }
+            None => {
+                if let Some(p) = new.pointer_mut(parent).and_then(|p| p.as_object_mut()) {
+                    p.remove(key);
+                }
+            }
+        }
+    }
+    let old_headers = old.pointer("/log_export/http/headers").cloned();
+    if let Some(h) = new
+        .pointer_mut("/log_export/http/headers")
+        .and_then(|h| h.as_object_mut())
+    {
+        h.retain(|k, value| {
+            if value.as_str() != Some(REDACTED) {
+                return true;
+            }
+            match old_headers.as_ref().and_then(|o| o.get(k)) {
+                Some(o) => {
+                    *value = o.clone();
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+    for key in ["cookie_secret", "cookie_previous_secret"] {
+        if new.get(key).and_then(|s| s.as_str()) == Some(REDACTED) {
+            match old.get(key) {
+                Some(s) => new[key] = s.clone(),
+                None => {
+                    if let Some(o) = new.as_object_mut() {
+                        o.remove(key);
+                    }
+                }
+            }
+        }
+    }
+    let old_keys = old.get("tsig_key").and_then(|k| k.as_array());
+    if let Some(keys) = new.get_mut("tsig_key").and_then(|k| k.as_array_mut()) {
+        for k in keys {
+            if k.get("secret").and_then(|s| s.as_str()) != Some(REDACTED) {
+                continue;
+            }
+            let name = k.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+            let secret = old_keys
+                .into_iter()
+                .flatten()
+                .find(|o| {
+                    o.get("name")
+                        .and_then(|n| n.as_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+                .and_then(|o| o.get("secret").cloned());
+            if let Some(s) = secret {
+                k["secret"] = s;
+            }
+        }
+    }
+}
+
+/// RFC 7386.
+fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    match patch {
+        serde_json::Value::Object(p) => {
+            if !target.is_object() {
+                *target = serde_json::Value::Object(serde_json::Map::new());
+            }
+            if let Some(t) = target.as_object_mut() {
+                for (k, v) in p {
+                    if v.is_null() {
+                        t.remove(k);
+                    } else {
+                        let child = t.entry(k.clone()).or_insert(serde_json::Value::Null);
+                        merge_patch(child, v);
+                        // A section whose last key the patch removed goes too (its default
+                        // applies), so `{"log_export": {"file": {"path": null}}}` turns the
+                        // file export off instead of leaving an invalid empty table.
+                        if v.is_object() && child.as_object().is_some_and(|o| o.is_empty()) {
+                            t.remove(k);
+                        }
+                    }
+                }
+            }
+        }
+        other => *target = other.clone(),
+    }
+}
+
+/// Replaces `path` with `data`, keeping its permissions.
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let mut f = std::fs::File::create(&tmp)?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        f.set_permissions(meta.permissions())?;
+    }
+    f.write_all(data)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use netronym_proto::{Message, Name, Question, Rdata, Rtype};
+    use netronym_zone::auth::AuthZones;
+
+    use super::*;
+    use crate::{PipelineSettings, Protocol, RequestContext};
+
+    const BASE: &str = r#"
+listen = ["127.0.0.1:5300"]
+data_dir = "data"
+[filtering]
+hosts_files = []
+rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
+"#;
+
+    fn setup(dir: &Path) -> (Reloader, Arc<Pipeline>) {
+        let path = dir.join("netronym.toml");
+        std::fs::write(&path, BASE).unwrap();
+        let config = Config::from_file(&path).unwrap();
+        let pipeline = Arc::new(Pipeline::new(
+            AuthZones::new(),
+            PipelineSettings::from_config(&config).unwrap(),
+        ));
+        let filters = Arc::new(
+            FilterService::new(&config.data_dir, config.filtering.clone(), Name::root()).unwrap(),
+        );
+        pipeline.set_filters(filters.clone());
+        (
+            Reloader::new(&path, config, pipeline.clone(), filters, None),
+            pipeline,
+        )
+    }
+
+    async fn rw(p: &Pipeline) -> String {
+        let ctx = RequestContext {
+            remote: "192.168.1.5:5353".parse().unwrap(),
+            local: "127.0.0.1:53".parse().unwrap(),
+            protocol: Protocol::Udp,
+            client_id: None,
+        };
+        let q = Message::query(1, Question::new(Name::parse("rw.lan").unwrap(), Rtype::A));
+        let r = Message::from_wire(&p.handle(&ctx, &q.to_wire().unwrap()).await.unwrap()).unwrap();
+        match &r.answers[0].rdata {
+            Rdata::A(a) => a.to_string(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn reloads_what_it_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reloader, pipeline) = setup(dir.path());
+        assert_eq!(rw(&pipeline).await, "10.0.0.1");
+        assert_eq!(
+            reloader.reload().unwrap(),
+            ReloadReport::default(),
+            "nothing changed"
+        );
+
+        let path = dir.path().join("netronym.toml");
+        let changed = format!(
+            "trusted_proxies = [\"10.0.0.5\"]\nlocally_served_zones = false\n{}[rate_limit]\nipv4 = []\nipv6 = []\n",
+            BASE.replace("10.0.0.1", "10.0.0.2")
+                .replace("127.0.0.1:5300", "127.0.0.1:5301")
+        );
+        std::fs::write(&path, changed).unwrap();
+        let r = reloader.reload().unwrap();
+        assert_eq!(
+            r.applied,
+            [
+                "filtering",
+                "rate_limit",
+                "locally_served_zones",
+                "trusted_proxies"
+            ]
+        );
+        assert_eq!(r.restart_needed, ["listen"]);
+        assert_eq!(rw(&pipeline).await, "10.0.0.2");
+        assert!(!pipeline.rate_limiter().enabled() && !pipeline.live().locally_served_zones);
+
+        // A broken file changes nothing.
+        std::fs::write(&path, "listen = 5").unwrap();
+        assert!(reloader.reload().is_err());
+        std::fs::write(
+            &path,
+            BASE.replace("[filtering]", "[filtering]\nlists = [9]"),
+        )
+        .unwrap();
+        assert!(
+            reloader
+                .reload()
+                .unwrap_err()
+                .contains("no filter list with id 9")
+        );
+        assert_eq!(rw(&pipeline).await, "10.0.0.2");
+        assert!(!pipeline.live().locally_served_zones);
+    }
+
+    #[tokio::test]
+    async fn api_edits_apply_and_keep_the_file_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, pipeline) = setup(dir.path());
+        let commented = BASE.replace(
+            "hosts_files = []",
+            "hosts_files = []   # no /etc/hosts here",
+        ) + "\n# lists\n[[filtering.filter_list]]\nid = 3   # local file\nurl = \"lists/mine.txt\"\n";
+        std::fs::create_dir_all(dir.path().join("lists")).unwrap();
+        std::fs::write(dir.path().join("lists/mine.txt"), "||mine.test^\n").unwrap();
+        std::fs::write(&path, &commented).unwrap();
+        reloader.reload().unwrap();
+
+        let (section, ()) = reloader
+            .edit_filtering(|s| {
+                assert_eq!(s.lists[0].url, "lists/mine.txt", "as written, not resolved");
+                s.config.global.rewrites[0].answer = "10.0.0.9".into();
+                s.config.groups.push(netronym_filter::GroupConfig {
+                    name: "kids".into(),
+                    networks: vec!["192.168.50.0/24".into()],
+                    ..Default::default()
+                });
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(section.config.groups.len(), 1);
+        assert_eq!(rw(&pipeline).await, "10.0.0.9", "applied at once");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("hosts_files = []   # no /etc/hosts here"),
+            "{text}"
+        );
+        assert!(
+            text.contains("id = 3   # local file\nurl = \"lists/mine.txt\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("[[filtering.group]]\nname = \"kids\""),
+            "{text}"
+        );
+        assert!(text.contains("listen = [\"127.0.0.1:5300\"]"), "{text}");
+        assert_eq!(
+            reloader.reload().unwrap(),
+            ReloadReport::default(),
+            "file and state agree"
+        );
+
+        // An invalid change touches neither the state nor the file.
+        let err = reloader
+            .edit_filtering(|s| {
+                s.config.global.lists = Some(vec![42]);
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(
+            matches!(&err, EditError::Invalid(m) if m.contains("no filter list with id 42")),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let err = reloader
+            .edit_filtering(|_| Err::<(), _>(EditError::Invalid("refused".into())))
+            .unwrap_err();
+        assert_eq!(err, EditError::Invalid("refused".into()));
+        assert_eq!(rw(&pipeline).await, "10.0.0.9");
+    }
+
+    #[tokio::test]
+    async fn settings_patches_apply_redact_and_keep_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, pipeline) = setup(dir.path());
+        let text = BASE.replace(
+            "listen = [\"127.0.0.1:5300\"]",
+            "listen = [\"127.0.0.1:5300\"]   # loopback only\nlocally_served_zones = true\n",
+        ) + "\n[[tsig_key]]\nname = \"xfr\"\nalgorithm = \"hmac-sha256\"\nsecret = \"c2VjcmV0c2VjcmV0c2VjcmV0\"\n";
+        std::fs::write(&path, &text).unwrap();
+        reloader.reload().unwrap();
+
+        let v = reloader.settings().unwrap();
+        assert_eq!(v["tsig_key"][0]["secret"], REDACTED);
+        assert!(v.get("filtering").is_none());
+
+        // A live setting and a restart-only one; the redacted secret is sent back unchanged.
+        let mut keys = v["tsig_key"].clone();
+        keys[0]["algorithm"] = "hmac-sha512".into();
+        let patch = serde_json::json!({
+            "locally_served_zones": false,
+            "listen": ["127.0.0.1:5301"],
+            "tsig_key": keys,
+            "cache": {"maximum_entries": 5000}
+        });
+        let (after, report) = reloader.edit_settings(&patch).unwrap();
+        assert_eq!(report.applied, ["locally_served_zones", "tsig_keys"]);
+        assert_eq!(report.restart_needed, ["listen", "cache"]);
+        assert!(!pipeline.live().locally_served_zones);
+        assert!(
+            pipeline
+                .tsig_keys()
+                .iter()
+                .all(|k| k.algorithm == netronym_proto::tsig::TsigAlgorithm::HmacSha512)
+        );
+        assert_eq!(after["cache"]["maximum_entries"], 5000);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("listen = [\"127.0.0.1:5301\"]   # loopback only"),
+            "{written}"
+        );
+        assert!(
+            written.contains("secret = \"c2VjcmV0c2VjcmV0c2VjcmV0\""),
+            "{written}"
+        );
+        assert!(written.contains("algorithm = \"hmac-sha512\""), "{written}");
+        assert!(
+            written.contains("[filtering]\nhosts_files = []"),
+            "filtering untouched: {written}"
+        );
+
+        // null resets to the default; invalid values change nothing.
+        let (after, _) = reloader
+            .edit_settings(&serde_json::json!({"locally_served_zones": null}))
+            .unwrap();
+        assert!(after.get("locally_served_zones").is_none());
+        assert!(pipeline.live().locally_served_zones);
+        let before = std::fs::read_to_string(&path).unwrap();
+        for bad in [
+            serde_json::json!({"udp_payload_size": 100}),
+            serde_json::json!({"listen": "not a list"}),
+            serde_json::json!({"no_such_setting": 1}),
+            serde_json::json!({"filtering": {}}),
+            serde_json::json!([1]),
+            serde_json::json!({"access": {"disallowed_clients": ["-bad-"]}}),
+            serde_json::json!({"default_records": [{"zones": ["*"], "records": ["@ BOGUS x"]}]}),
+        ] {
+            assert!(
+                matches!(reloader.edit_settings(&bad), Err(EditError::Invalid(_))),
+                "{bad}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn access_and_default_records_apply_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, pipeline) = setup(dir.path());
+        std::fs::write(&path, BASE).unwrap();
+        reloader.reload().unwrap();
+        assert!(pipeline.live().access.is_empty());
+
+        // Log export headers are hidden and kept when sent back hidden.
+        let (after, report) = reloader
+            .edit_settings(&serde_json::json!({"log_export": {"http": {
+                "url": "http://127.0.0.1:9/logs", "headers": {"Authorization": "Bearer s3cret"}}}}))
+            .unwrap();
+        assert_eq!(report.applied, ["log_export"]);
+        assert_eq!(
+            after["log_export"]["http"]["headers"]["Authorization"],
+            REDACTED
+        );
+        reloader
+            .edit_settings(&serde_json::json!({"log_export": after["log_export"].clone()}))
+            .unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("Bearer s3cret")
+        );
+        let patch = serde_json::json!({
+            "access": {"disallowed_clients": ["192.0.2.0/24"], "blocked_questions": [{"type": "ANY"}]},
+            "default_records": [{"zones": ["*"], "records": ["@ MX 10 mail.example."]}]
+        });
+        let (_, report) = reloader.edit_settings(&patch).unwrap();
+        assert_eq!(report.applied, ["access", "default_records"]);
+        assert!(report.restart_needed.is_empty());
+        assert!(!pipeline.live().access.is_empty());
+        assert!(!pipeline.live().default_records.is_empty());
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("[[default_records]]\nrecords = ["),
+            "{written}"
+        );
+        assert!(
+            written.contains("access = { blocked_questions"),
+            "{written}"
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_password_is_hidden_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, _pipeline) = setup(dir.path());
+        let text = BASE.replace(
+            "data_dir = \"data\"",
+            "data_dir = \"data\"\n[proxy]\ntype = \"socks5\"\naddress = \"127.0.0.1:9050\"\nusername = \"u\"\npassword = \"hunter2\"",
+        );
+        std::fs::write(&path, &text).unwrap();
+        reloader.reload().unwrap();
+        let mut v = reloader.settings().unwrap();
+        assert_eq!(v["proxy"]["password"], REDACTED);
+        v["proxy"]["address"] = "127.0.0.1:9051".into();
+        let (_, report) = reloader
+            .edit_settings(&serde_json::json!({ "proxy": v["proxy"].clone() }))
+            .unwrap();
+        assert_eq!(report.restart_needed, ["proxy"]);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("password = \"hunter2\""), "{written}");
+        assert!(written.contains("127.0.0.1:9051"), "{written}");
+        assert_eq!(reloader.restart_pending(), ["proxy"]);
+    }
+}

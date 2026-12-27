@@ -1,0 +1,451 @@
+//! SQLite storage: the query log and the hourly counters.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use serde::{Deserialize, Serialize};
+
+use crate::{Counts, Entry, Kind, Settings};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS queries (
+    id INTEGER PRIMARY KEY,
+    time INTEGER NOT NULL,
+    client TEXT NOT NULL,
+    client_name TEXT,
+    grp TEXT,
+    protocol TEXT NOT NULL,
+    qname TEXT NOT NULL,
+    qtype TEXT NOT NULL,
+    rcode TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    reason TEXT,
+    rule TEXT,
+    list INTEGER,
+    service TEXT,
+    answer TEXT,
+    elapsed_us INTEGER NOT NULL,
+    upstream TEXT,
+    dnssec INTEGER
+);
+CREATE INDEX IF NOT EXISTS queries_time ON queries(time);
+CREATE INDEX IF NOT EXISTS queries_client ON queries(client, id);
+CREATE INDEX IF NOT EXISTS queries_qname ON queries(qname, id);
+CREATE TABLE IF NOT EXISTS stats_hours (
+    hour INTEGER PRIMARY KEY,
+    counts TEXT NOT NULL
+);
+";
+
+/// Top-list entries kept per stored hour.
+const HOUR_KEEP: usize = 1_000;
+
+fn err(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+/// A read-only connection to an existing database (for the command line, beside a running
+/// server).
+pub fn open_read_only(path: &Path) -> Result<Connection, String> {
+    let c = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    c.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(err)?;
+    Ok(c)
+}
+
+pub fn open(path: &Path) -> Result<Connection, String> {
+    let c = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    c.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(err)?;
+    c.pragma_update(None, "journal_mode", "WAL").map_err(err)?;
+    c.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(err)?;
+    c.execute_batch(SCHEMA)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    migrate(&c).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(c)
+}
+
+/// Adds the columns newer versions log to databases made by older ones.
+fn migrate(c: &Connection) -> Result<(), String> {
+    let mut st = c.prepare("PRAGMA table_info(queries)").map_err(err)?;
+    let cols = st
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    for (name, ty) in [("upstream", "TEXT"), ("dnssec", "INTEGER")] {
+        if !cols.iter().any(|c| c == name) {
+            c.execute_batch(&format!("ALTER TABLE queries ADD COLUMN {name} {ty}"))
+                .map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<(), String> {
+    let tx = conn.transaction().map_err(err)?;
+    {
+        let mut st = tx
+            .prepare_cached(
+                "INSERT INTO queries (time, client, client_name, grp, protocol, qname, qtype, rcode,
+                 kind, reason, rule, list, service, answer, elapsed_us, upstream, dnssec)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                 ?17)",
+            )
+            .map_err(err)?;
+        for e in batch {
+            st.execute(params![
+                e.time_ms,
+                e.client.to_string(),
+                e.client_name,
+                e.group,
+                e.protocol,
+                e.qname,
+                e.qtype,
+                e.rcode,
+                e.kind.as_str(),
+                e.reason,
+                e.rule,
+                e.list,
+                e.service,
+                e.answer,
+                e.elapsed_us,
+                e.upstream,
+                e.dnssec,
+            ])
+            .map_err(err)?;
+        }
+    }
+    tx.commit().map_err(err)
+}
+
+pub fn save_hour(conn: &Connection, hour: i64, counts: &Counts) -> Result<(), String> {
+    let mut c = counts.clone();
+    c.compact(HOUR_KEEP);
+    let json = serde_json::to_string(&c).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO stats_hours (hour, counts) VALUES (?1, ?2)
+         ON CONFLICT(hour) DO UPDATE SET counts = excluded.counts",
+        params![hour, json],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn load_hour(conn: &Connection, hour: i64) -> Result<Option<(i64, Counts)>, String> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT counts FROM stats_hours WHERE hour = ?1",
+            [hour],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    Ok(json.and_then(|j| serde_json::from_str(&j).ok().map(|c| (hour, c))))
+}
+
+/// The stored hours in `[from, to)`.
+pub fn hours(conn: &Connection, from: i64, to: i64) -> Result<Vec<(i64, Counts)>, String> {
+    let mut st = conn
+        .prepare_cached(
+            "SELECT hour, counts FROM stats_hours WHERE hour >= ?1 AND hour < ?2 ORDER BY hour",
+        )
+        .map_err(err)?;
+    let rows = st
+        .query_map([from, to], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(err)?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (h, j) = r.map_err(err)?;
+        match serde_json::from_str(&j) {
+            Ok(c) => out.push((h, c)),
+            Err(e) => tracing::warn!(hour = h, error = %e, "unreadable statistics hour skipped"),
+        }
+    }
+    Ok(out)
+}
+
+pub fn clear_log(conn: &Connection) -> Result<(), String> {
+    conn.execute("DELETE FROM queries", []).map_err(err)?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+        .map_err(err)
+}
+
+pub fn clear_stats(conn: &Connection) -> Result<(), String> {
+    conn.execute("DELETE FROM stats_hours", []).map_err(err)?;
+    Ok(())
+}
+
+/// Removes queries and hours past their retention.
+pub fn clean(conn: &Connection, s: &Settings, now: i64) -> Result<(), String> {
+    const DAY: i64 = 86_400_000;
+    if s.query_log.retention_days > 0 {
+        let cutoff = now - i64::from(s.query_log.retention_days) * DAY;
+        conn.execute("DELETE FROM queries WHERE time < ?1", [cutoff])
+            .map_err(err)?;
+    }
+    if let Some(max) = s.query_log.max_entries {
+        let max = i64::try_from(max).unwrap_or(i64::MAX);
+        conn.execute(
+            "DELETE FROM queries WHERE id <= (SELECT MAX(id) FROM queries) - ?1",
+            [max],
+        )
+        .map_err(err)?;
+    }
+    let cutoff = now - i64::from(s.statistics.retention_days.max(1)) * DAY;
+    conn.execute("DELETE FROM stats_hours WHERE hour < ?1", [cutoff])
+        .map_err(err)?;
+    Ok(())
+}
+
+/// A query log search; every filter is optional.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
+#[serde(default)]
+pub struct Search {
+    /// Entries older than this id (the previous page's `next`).
+    pub before: Option<i64>,
+    /// Entries newer than this id (for following the log; still newest first).
+    pub after: Option<i64>,
+    /// At most this many (default 100, at most 1000).
+    pub limit: Option<u32>,
+    /// From this time (Unix milliseconds).
+    pub since: Option<i64>,
+    /// Up to this time (Unix milliseconds).
+    pub until: Option<i64>,
+    /// The client's address or name, exactly.
+    pub client: Option<String>,
+    /// Part of the name asked for.
+    pub name: Option<String>,
+    pub qtype: Option<String>,
+    pub rcode: Option<String>,
+    /// `blocked`, `cached`, ...; `filtered`: blocked or rewritten; `allowed`: an allow rule.
+    pub kind: Option<String>,
+    /// `udp`, `tcp`, `tls`, `https`, `quic`.
+    pub protocol: Option<String>,
+    /// Part of the upstream server's name or address.
+    pub upstream: Option<String>,
+    /// `validated`: DNSSEC-validated answers; `unvalidated`: resolved answers without AD.
+    pub dnssec: Option<String>,
+}
+
+/// One logged query.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct LogRow {
+    pub id: i64,
+    pub time_ms: i64,
+    pub client: String,
+    pub client_name: Option<String>,
+    pub group: Option<String>,
+    pub protocol: String,
+    pub qname: String,
+    pub qtype: String,
+    pub rcode: String,
+    pub kind: Kind,
+    pub reason: Option<String>,
+    pub rule: Option<String>,
+    pub list: Option<u32>,
+    pub service: Option<String>,
+    pub answer: Option<String>,
+    pub elapsed_us: u32,
+    pub upstream: Option<String>,
+    pub dnssec: Option<bool>,
+    /// For the whole cluster: the node that answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+}
+
+/// What the query log knows about one client address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ClientActivity {
+    pub client: String,
+    /// The name of its latest query.
+    pub client_name: Option<String>,
+    pub queries: u64,
+    pub blocked: u64,
+    /// Unix milliseconds.
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+/// Every client address in the log since `since` (Unix ms), most recently seen first, at most
+/// `limit`.
+pub fn client_activity(
+    conn: &Connection,
+    since: i64,
+    limit: u32,
+) -> Result<Vec<ClientActivity>, String> {
+    let mut st = conn
+        .prepare_cached(
+            "SELECT client,
+                    (SELECT q2.client_name FROM queries q2 WHERE q2.client = q.client
+                     ORDER BY q2.id DESC LIMIT 1),
+                    COUNT(*), SUM(kind = 'blocked'), MIN(time), MAX(time)
+             FROM queries q WHERE time >= ?1 GROUP BY client ORDER BY MAX(time) DESC LIMIT ?2",
+        )
+        .map_err(err)?;
+    let rows = st
+        .query_map(params![since, limit], |r| {
+            Ok(ClientActivity {
+                client: r.get(0)?,
+                client_name: r.get(1)?,
+                queries: r.get::<_, i64>(2)? as u64,
+                blocked: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+                first_ms: r.get(4)?,
+                last_ms: r.get(5)?,
+            })
+        })
+        .map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+/// A page of results.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Page {
+    pub entries: Vec<LogRow>,
+    /// The `before` for the next page; none at the end.
+    pub next: Option<i64>,
+    /// For the whole cluster: the `cursor` for the next page (instead of `next`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// For the whole cluster: the nodes that could not be asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable_nodes: Vec<String>,
+}
+
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let mut sql = String::from(
+        "SELECT id, time, client, client_name, grp, protocol, qname, qtype, rcode, kind, reason,
+         rule, list, service, answer, elapsed_us, upstream, dnssec FROM queries WHERE 1=1",
+    );
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
+    let mut arg = |sql: &mut String, clause: &str, v: rusqlite::types::Value| {
+        args.push(v);
+        sql.push_str(&clause.replace('?', &format!("?{}", args.len())));
+    };
+    use rusqlite::types::Value::{Integer, Text};
+    if let Some(b) = q.before {
+        arg(&mut sql, " AND id < ?", Integer(b));
+    }
+    if let Some(a) = q.after {
+        arg(&mut sql, " AND id > ?", Integer(a));
+    }
+    if let Some(t) = q.since {
+        arg(&mut sql, " AND time >= ?", Integer(t));
+    }
+    if let Some(t) = q.until {
+        arg(&mut sql, " AND time <= ?", Integer(t));
+    }
+    if let Some(c) = q.client.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        arg(&mut sql, " AND (client = ?", Text(c.to_string()));
+        arg(&mut sql, " OR client_name = ?)", Text(c.to_string()));
+    }
+    if let Some(n) = q.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        let n = n.trim_end_matches('.').to_ascii_lowercase();
+        arg(
+            &mut sql,
+            " AND qname LIKE ? ESCAPE '\\'",
+            Text(format!("%{}%", escape_like(&n))),
+        );
+    }
+    if let Some(t) = q.qtype.as_deref().filter(|t| !t.is_empty()) {
+        arg(&mut sql, " AND qtype = ?", Text(t.to_ascii_uppercase()));
+    }
+    if let Some(r) = q.rcode.as_deref().filter(|r| !r.is_empty()) {
+        arg(&mut sql, " AND rcode = ?", Text(r.to_ascii_uppercase()));
+    }
+    if let Some(p) = q.protocol.as_deref().filter(|p| !p.is_empty()) {
+        arg(&mut sql, " AND protocol = ?", Text(p.to_ascii_lowercase()));
+    }
+    if let Some(u) = q
+        .upstream
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        arg(
+            &mut sql,
+            " AND upstream LIKE ? ESCAPE '\\'",
+            Text(format!("%{}%", escape_like(u))),
+        );
+    }
+    match q.dnssec.as_deref().filter(|d| !d.is_empty()) {
+        None => {}
+        Some("validated") => sql.push_str(" AND dnssec = 1"),
+        Some("unvalidated") => sql.push_str(" AND dnssec = 0"),
+        Some(d) => return Err(format!("unknown dnssec filter {d:?}")),
+    }
+    match q.kind.as_deref().filter(|k| !k.is_empty()) {
+        None => {}
+        Some("filtered") => sql.push_str(" AND kind IN ('blocked', 'rewritten')"),
+        Some("allowed") => sql.push_str(" AND reason = 'allow_list'"),
+        Some(k) => {
+            let k = Kind::parse(k).ok_or_else(|| format!("unknown kind {k:?}"))?;
+            arg(&mut sql, " AND kind = ?", Text(k.as_str().into()));
+        }
+    }
+    args.push(Integer(i64::from(limit) + 1));
+    sql.push_str(&format!(" ORDER BY id DESC LIMIT ?{}", args.len()));
+    let mut st = conn.prepare(&sql).map_err(err)?;
+    let rows = st
+        .query_map(params_from_iter(args.iter()), |r| {
+            let kind: String = r.get(9)?;
+            Ok(LogRow {
+                id: r.get(0)?,
+                time_ms: r.get(1)?,
+                client: r.get(2)?,
+                client_name: r.get(3)?,
+                group: r.get(4)?,
+                protocol: r.get(5)?,
+                qname: r.get(6)?,
+                qtype: r.get(7)?,
+                rcode: r.get(8)?,
+                kind: Kind::parse(&kind).unwrap_or(Kind::Recursive),
+                reason: r.get(10)?,
+                rule: r.get(11)?,
+                list: r.get(12)?,
+                service: r.get(13)?,
+                answer: r.get(14)?,
+                elapsed_us: r.get(15)?,
+                upstream: r.get(16)?,
+                dnssec: r.get(17)?,
+                node: None,
+            })
+        })
+        .map_err(err)?;
+    let mut entries = rows.collect::<Result<Vec<_>, _>>().map_err(err)?;
+    let next = if entries.len() > limit as usize {
+        entries.truncate(limit as usize);
+        entries.last().map(|e| e.id)
+    } else {
+        None
+    };
+    Ok(Page {
+        entries,
+        next,
+        ..Page::default()
+    })
+}

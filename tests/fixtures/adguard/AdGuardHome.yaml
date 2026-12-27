@@ -1,0 +1,288 @@
+http:
+  doh:
+    routes:
+      - GET /dns-query
+      - POST /dns-query
+      - GET /dns-query/{ClientID}
+      - POST /dns-query/{ClientID}
+    insecure_enabled: false
+  pprof:
+    port: 6060
+    enabled: false
+  address: 0.0.0.0:3000
+  session_ttl: 30d
+users:
+  - name: admin
+    password: $2a$10$Sgc9NmjbwOsUNuzu2aNSveK1NYn74gjOsb7IX1AVclaMy.Tu0is/S
+auth_attempts: 5
+block_auth_min: 15
+http_proxy: ""
+language: ""
+theme: auto
+dns:
+  edns_client_subnet:
+    custom_ip: ""
+    enabled: true
+    use_custom: false
+  pending_requests:
+    enabled: true
+  ipset_file: ""
+  upstream_dns_file: ""
+  upstream_mode: parallel
+  bind_hosts:
+    - 0.0.0.0
+  ratelimit_whitelist:
+    - 10.2.0.1
+  dns64_prefixes: []
+  private_networks: []
+  trusted_proxies:
+    - 127.0.0.0/8
+    - ::1/128
+  allowed_clients: []
+  blocked_hosts:
+    - version.bind
+    - id.server
+    - hostname.bind
+    - bad.fixture.test
+  bogus_nxdomain: []
+  bootstrap_dns:
+    - 9.9.9.10
+  disallowed_clients:
+    - 198.51.100.0/24
+  fallback_dns:
+    - 1.0.0.1
+  ipset: []
+  local_ptr_upstreams:
+    - 192.0.2.1
+  upstream_dns:
+    - https://dns.quad9.net/dns-query
+    - tls://1.1.1.1
+    - '[/corp.lan/]192.0.2.53'
+    - 8.8.8.8
+  cache_optimistic_answer_ttl: 30s
+  cache_optimistic_max_age: 12h
+  fastest_timeout: 1s
+  upstream_timeout: 7s
+  max_goroutines: 300
+  ratelimit_subnet_len_ipv4: 24
+  ratelimit_subnet_len_ipv6: 56
+  cache_ttl_max: 86400
+  cache_ttl_min: 30
+  cache_size: 5000000
+  ratelimit: 30
+  port: 53
+  aaaa_disabled: false
+  anonymize_client_ip: false
+  bootstrap_prefer_ipv6: false
+  cache_enabled: true
+  cache_optimistic: true
+  enable_dnssec: true
+  handle_ddr: true
+  hostsfile_enabled: true
+  refuse_any: true
+  serve_http3: false
+  serve_plain_dns: true
+  use_dns64: false
+  use_http3_upstreams: false
+  use_private_ptr_resolvers: true
+tls:
+  certificate_chain: ""
+  certificate_path: ""
+  dnscrypt_config_file: ""
+  server_name: ""
+  private_key: ""
+  private_key_path: ""
+  port_dnscrypt: 0
+  port_dns_over_quic: 853
+  port_dns_over_tls: 853
+  port_https: 443
+  enabled: false
+  force_https: false
+  strict_sni_check: false
+querylog:
+  dir_path: ""
+  ignored:
+    - ignored.fixture.test
+  interval: 7d
+  size_memory: 1000
+  enabled: true
+  file_enabled: true
+  ignored_enabled: true
+statistics:
+  dir_path: ""
+  ignored: []
+  interval: 1d
+  enabled: true
+  ignored_enabled: false
+filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+    name: AdGuard DNS filter
+    id: 1
+  - enabled: false
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt
+    name: AdAway Default Blocklist
+    id: 2
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_9.txt
+    name: list one
+    id: 1798232266
+whitelist_filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_11.txt
+    name: allow one
+    id: 1798232267
+user_rules:
+  - '||ads.fixture.test^'
+  - '@@||good.fixture.test^'
+  - '! a comment'
+  - 192.0.2.77 hosts.fixture.test
+  - '||kids-only.fixture.test^$client=kids'
+dhcp:
+  dhcpv4:
+    gateway_ip: 192.168.77.1
+    range_start: 192.168.77.100
+    range_end: 192.168.77.200
+    subnet_mask: 255.255.255.0
+    options: []
+    icmp_timeout_msec: 1000
+    lease_duration: 43200
+  dhcpv6:
+    range_start: ""
+    lease_duration: 86400
+    ra_slaac_only: false
+    ra_allow_slaac: false
+  interface_name: eth0
+  local_domain_name: lan
+  enabled: false
+filtering:
+  blocking_ipv4: 192.0.2.250
+  blocking_ipv6: 2001:db8::250
+  blocked_services:
+    schedule:
+      time_zone: UTC
+    ids:
+      - tiktok
+      - facebook
+  protection_disabled_until: null
+  safe_search:
+    enabled: true
+    bing: true
+    duckduckgo: true
+    ecosia: false
+    google: true
+    pixabay: false
+    yandex: false
+    youtube: true
+  blocking_mode: custom_ip
+  parental_block_host: family-block.dns.adguard.com
+  safebrowsing_block_host: standard-block.dns.adguard.com
+  rewrites:
+    - domain: nas.fixture.lan
+      answer: 192.0.2.10
+      enabled: true
+    - domain: '*.apps.fixture.lan'
+      answer: nas.fixture.lan
+      enabled: true
+  safe_fs_patterns:
+    - /opt/adguardhome/work/userfilters/*
+  max_http_size: 256MB
+  safebrowsing_cache_size: 1048576
+  safesearch_cache_size: 1048576
+  parental_cache_size: 1048576
+  cache_time: 30
+  filters_update_interval: 12
+  blocked_response_ttl: 60
+  filtering_enabled: true
+  rewrites_enabled: true
+  parental_enabled: false
+  safebrowsing_enabled: true
+  protection_enabled: true
+clients:
+  runtime_sources:
+    arp: true
+    dhcp: true
+    hosts: true
+    rdns: true
+    whois: true
+  persistent:
+    - blocked_services:
+        schedule:
+          time_zone: UTC
+          mon:
+            start: 0s
+            end: 23h59m
+        ids:
+          - youtube
+          - roblox
+      safe_search:
+        enabled: true
+        bing: true
+        duckduckgo: true
+        ecosia: true
+        google: true
+        pixabay: true
+        yandex: true
+        youtube: true
+      name: kids tablet
+      ids:
+        - 192.168.50.10
+        - aa:bb:cc:dd:ee:01
+        - kids-tablet
+      tags:
+        - device_tablet
+        - user_child
+      upstreams:
+        - 1.1.1.3
+      uid: 01a2aefe-d900-71b0-a8a3-9703cc9abeb7
+      upstreams_cache_size: 0B
+      filtering_enabled: true
+      ignore_querylog: false
+      ignore_statistics: true
+      parental_enabled: true
+      safebrowsing_enabled: true
+      upstreams_cache_enabled: false
+      use_global_blocked_services: false
+      use_global_settings: false
+    - blocked_services:
+        schedule:
+          time_zone: UTC
+        ids: []
+      safe_search:
+        enabled: false
+        bing: false
+        duckduckgo: false
+        ecosia: false
+        google: false
+        pixabay: false
+        yandex: false
+        youtube: false
+      name: office
+      ids:
+        - 10.9.0.0/16
+      tags: []
+      upstreams: []
+      uid: 01a2aefe-d943-7095-b7f8-8503f7800e8e
+      upstreams_cache_size: 0B
+      filtering_enabled: false
+      ignore_querylog: false
+      ignore_statistics: false
+      parental_enabled: false
+      safebrowsing_enabled: false
+      upstreams_cache_enabled: false
+      use_global_blocked_services: true
+      use_global_settings: true
+log:
+  file: ""
+  max_age: 3
+  max_backups: 0
+  max_size: 100
+  compress: false
+  enabled: true
+  local_time: false
+  verbose: false
+os:
+  group: ""
+  user: ""
+  rlimit_nofile: 0
+schema_version: 35

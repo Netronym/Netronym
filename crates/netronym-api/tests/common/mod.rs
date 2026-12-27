@@ -1,0 +1,347 @@
+//! A test client for the API: requests through the router with a chosen source address.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use netronym_api::ApiState;
+use serde_json::Value;
+use tower::ServiceExt;
+
+pub struct Client {
+    pub app: Router,
+    pub dir: tempfile::TempDir,
+    pub state: Arc<ApiState>,
+}
+
+pub struct Reply {
+    pub status: StatusCode,
+    pub headers: axum::http::HeaderMap,
+    pub body: Value,
+}
+
+impl Client {
+    pub fn new() -> Client {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ApiState::open(dir.path()).unwrap());
+        Client {
+            app: netronym_api::app(state.clone()),
+            dir,
+            state,
+        }
+    }
+
+    pub async fn send(
+        &self,
+        from: &str,
+        method: &str,
+        path: &str,
+        auth: Option<&str>,
+        body: Option<Value>,
+    ) -> Reply {
+        self.send_with(from, method, path, auth, body, &[]).await
+    }
+
+    /// [`Client::send`] with extra request headers.
+    pub async fn send_with(
+        &self,
+        from: &str,
+        method: &str,
+        path: &str,
+        auth: Option<&str>,
+        body: Option<Value>,
+        extra: &[(&str, &str)],
+    ) -> Reply {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{path}"));
+        for (k, v) in extra {
+            req = req.header(*k, *v);
+        }
+        match auth {
+            Some(a) if a.starts_with("netronym_session=") => {
+                req = req.header(header::COOKIE, a);
+            }
+            Some(a) => req = req.header(header::AUTHORIZATION, format!("Bearer {a}")),
+            None => {}
+        }
+        let body = match body {
+            Some(b) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let addr: SocketAddr = format!("{from}:40000").parse().unwrap();
+        let resp = self
+            .app
+            .clone()
+            .layer(MockConnectInfo(addr))
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+        };
+        Reply {
+            status,
+            headers,
+            body,
+        }
+    }
+}
+
+impl Client {
+    /// A request with a raw body; returns the raw answer.
+    pub async fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let req = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .unwrap();
+        let addr: SocketAddr = "192.0.2.10:40000".parse().unwrap();
+        let resp = self
+            .app
+            .clone()
+            .layer(MockConnectInfo(addr))
+            .oneshot(req)
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec();
+        (status, headers, bytes)
+    }
+
+    /// A client around an existing state (and the directory it lives in).
+    pub fn with_state(dir: tempfile::TempDir, state: Arc<ApiState>) -> Client {
+        Client {
+            app: netronym_api::app(state.clone()),
+            dir,
+            state,
+        }
+    }
+
+    /// Runs first-run setup from loopback and returns a Bearer token for the administrator.
+    pub async fn admin_token(&self) -> String {
+        let r = self
+            .send(
+                "127.0.0.1",
+                "POST",
+                "/setup",
+                None,
+                Some(serde_json::json!({"username": "admin", "password": "long enough password"})),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        let r = self
+            .send(
+                "127.0.0.1",
+                "POST",
+                "/session",
+                None,
+                Some(serde_json::json!({"username": "admin", "password": "long enough password", "cookie": false})),
+            )
+            .await;
+        r.body["token"].as_str().unwrap().to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A running server (pipeline, filters, zones, reloader) behind the API.
+
+pub const ADDR: &str = "192.0.2.10";
+
+pub struct Env {
+    pub client: Client,
+    pub pipeline: Arc<netronym_server::Pipeline>,
+    pub zones: Arc<netronym_server::zones::ZoneManager>,
+    pub token: String,
+}
+
+impl Env {
+    /// Writes `config` as netronym.toml (with lists/local.txt and lists/second.txt beside it)
+    /// and starts everything but the listeners.
+    pub async fn new(config: &str) -> Env {
+        Self::with_files(config, &[]).await
+    }
+
+    pub async fn with_files(config_text: &str, files: &[(&str, &str)]) -> Env {
+        use netronym_server::filterlists::FilterService;
+        use netronym_server::reload::Reloader;
+        use netronym_server::{Config, Pipeline, PipelineSettings};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        std::fs::write(&path, config_text).unwrap();
+        std::fs::create_dir_all(dir.path().join("lists")).unwrap();
+        std::fs::write(dir.path().join("lists/local.txt"), "||local-list.test^\n").unwrap();
+        std::fs::write(
+            dir.path().join("lists/second.txt"),
+            "||second.test^\n||more.test^\n",
+        )
+        .unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let config = Config::from_file(&path).unwrap();
+        let store = netronym_zone::store::ZoneStore::open(config.zones_dir()).unwrap();
+        let (zones, file_zones) = config.load_all_zones(Some(&store)).unwrap();
+        let zones = Arc::new(std::sync::RwLock::new(zones));
+        let manager = Arc::new(netronym_server::zones::ZoneManager::new(
+            zones.clone(),
+            Some(store),
+            file_zones,
+        ));
+        let pipeline = Arc::new(Pipeline::with_zones(
+            zones,
+            PipelineSettings::from_config(&config).unwrap(),
+        ));
+        manager.set_notifier(pipeline.notifier().clone());
+        let saver = manager.clone();
+        pipeline
+            .refresher()
+            .set_change_hook(Box::new(move |zone| saver.mark_dirty(zone)));
+        let filters = Arc::new(
+            FilterService::new(
+                &config.data_dir,
+                config.filtering.clone(),
+                netronym_proto::Name::parse("dns.test").unwrap(),
+            )
+            .unwrap(),
+        );
+        pipeline.set_filters(filters.clone());
+        pipeline.set_stats(
+            netronym_stats::Stats::open(&config.data_dir, config.stats_settings()).unwrap(),
+        );
+        let http = pipeline
+            .recursor()
+            .http_settings(filters.store().max_size());
+        filters.refresh(&http, true).await;
+        let reloader = Arc::new(Reloader::new(
+            &path,
+            config.clone(),
+            pipeline.clone(),
+            filters.clone(),
+            None,
+        ));
+        let apps = Arc::new(netronym_server::apps::AppManager::new(
+            &config.data_dir,
+            netronym_apps::CATALOG,
+            &pipeline,
+            netronym_proto::Name::parse("dns.test").unwrap(),
+        ));
+        apps.load_all().await.unwrap();
+        let dhcp = Some(
+            netronym_server::dhcp::DhcpService::new(
+                &config.dhcp,
+                &config.data_dir,
+                manager.clone(),
+                config.primary_zone_defaults(),
+            )
+            .unwrap(),
+        );
+        if let Some(d) = &dhcp {
+            reloader.set_dhcp(d.clone());
+        }
+        let state = Arc::new(ApiState::open(&config.data_dir).unwrap().with_server(
+            netronym_api::Server {
+                pipeline: pipeline.clone(),
+                filters,
+                reloader,
+                zones: manager.clone(),
+                zone_defaults: config.primary_zone_defaults(),
+                default_record_ttl: config.authoritative.default_record_ttl,
+                data_dir: config.data_dir.clone(),
+                apps,
+                log_dir: config.log.dir.clone(),
+                dhcp: dhcp.clone(),
+            },
+        ));
+        let client = Client::with_state(dir, state);
+        let token = client.admin_token().await;
+        Env {
+            client,
+            pipeline,
+            zones: manager,
+            token,
+        }
+    }
+
+    pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let r = self
+            .client
+            .send(ADDR, method, path, Some(&self.token), body)
+            .await;
+        (r.status, r.body)
+    }
+
+    pub fn file(&self) -> String {
+        std::fs::read_to_string(self.client.dir.path().join("netronym.toml")).unwrap()
+    }
+
+    /// A query through the pipeline from `from`.
+    pub async fn query(
+        &self,
+        name: &str,
+        qtype: netronym_proto::Rtype,
+        from: &str,
+    ) -> netronym_proto::Message {
+        use netronym_proto::{Message, Name, Question};
+        let ctx = netronym_server::RequestContext {
+            remote: format!("{from}:5353").parse().unwrap(),
+            local: "127.0.0.1:53".parse().unwrap(),
+            protocol: netronym_server::Protocol::Udp,
+            client_id: None,
+        };
+        let mut q = Message::query(1, Question::new(Name::parse(name).unwrap(), qtype));
+        q.header.rd = true;
+        Message::from_wire(
+            &self
+                .pipeline
+                .handle(&ctx, &q.to_wire().unwrap())
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The A answers for `name` asked from `from` (empty for NXDOMAIN or no data).
+    pub async fn resolve(&self, name: &str, from: &str) -> Vec<String> {
+        self.query(name, netronym_proto::Rtype::A, from)
+            .await
+            .answers
+            .iter()
+            .filter_map(|a| match &a.rdata {
+                netronym_proto::Rdata::A(ip) => Some(ip.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+}

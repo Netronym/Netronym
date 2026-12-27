@@ -1,0 +1,559 @@
+//! The filtering endpoints against a real pipeline: every change answers DNS queries at once
+//! and lands in `netronym.toml` with the file's comments kept.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use common::{Client, Env};
+use netronym_api::ApiState;
+use netronym_server::Config;
+use serde_json::{Value, json};
+
+const CONFIG: &str = r#"# Test server
+listen = ["127.0.0.1:5300"]
+data_dir = "data"
+locally_served_zones = false
+
+[recursion]
+mode = "allow"
+client_timeout_ms = 300
+
+[forwarding]
+forwarders = ["127.0.0.1:9"]
+
+[filtering]
+hosts_files = []   # none in tests
+rules = ["||ads.test^"]   # the first rule
+
+# A local list
+[[filtering.filter_list]]
+id = 1
+name = "Local"
+url = "lists/local.txt"
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_rewrites_and_options() {
+    let e = Env::new(CONFIG).await;
+    let (status, body) = e.call("GET", "/filtering", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (body["protection"].clone(), body["active"].clone()),
+        (json!(true), json!(true))
+    );
+    assert_eq!(body["block_rules"], 2, "custom rule and the local list");
+    assert_eq!(body["hosts_files"], json!([]));
+
+    // Custom rules: invalid ones are refused by name, valid ones apply at once.
+    let (status, body) = e
+        .call(
+            "PUT",
+            "/filtering/rules",
+            Some(json!({"rules": ["||ok.test^", "||bad.test^$unknownmodifier"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("rule 2"),
+        "{body}"
+    );
+    let (status, body) = e
+        .call(
+            "PUT",
+            "/filtering/rules",
+            Some(json!({"rules": ["||ads.test^", "  ", "||tracker.test^"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rules"], json!(["||ads.test^", "||tracker.test^"]));
+    assert_eq!(e.resolve("tracker.test.", common::ADDR).await, ["0.0.0.0"]);
+    assert!(
+        e.file()
+            .contains("rules = [\"||ads.test^\", \"||tracker.test^\"]   # the first rule"),
+        "{}",
+        e.file()
+    );
+
+    // Rewrites: add, duplicate refused, answered, deleted.
+    let rw = json!({"domain": "nas.lan", "answer": "192.168.1.10"});
+    let (status, _) = e
+        .call("POST", "/filtering/rewrites", Some(rw.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        e.call("POST", "/filtering/rewrites", Some(rw.clone()))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(e.resolve("nas.lan.", common::ADDR).await, ["192.168.1.10"]);
+    assert_eq!(
+        e.call("GET", "/filtering/rewrites", None).await.1,
+        json!([rw])
+    );
+    assert_eq!(
+        e.call("DELETE", "/filtering/rewrites", Some(rw.clone()))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        e.call("DELETE", "/filtering/rewrites", Some(rw)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, _) = e
+        .call(
+            "PUT",
+            "/filtering/rewrites",
+            Some(json!([{"domain": "x.lan", "answer": "not an answer!"}])),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "the rewrite table refuses bad answers"
+    );
+
+    // Global settings and options.
+    let (status, body) = e.call("GET", "/filtering/global", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut global = body;
+    global["blocking_mode"] = json!({"mode": "custom_ip", "ipv4": "192.0.2.254"});
+    let (status, body) = e.call("PUT", "/filtering/global", Some(global)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(e.resolve("ads.test.", common::ADDR).await, ["192.0.2.254"]);
+    let (status, body) = e
+        .call(
+            "PATCH",
+            "/filtering",
+            Some(json!({"update_interval_hours": 6, "protection": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            body["update_interval_hours"].clone(),
+            body["active"].clone()
+        ),
+        (json!(6), json!(false))
+    );
+    assert!(
+        e.resolve("ads.test.", common::ADDR).await.is_empty(),
+        "protection off: resolved normally (no upstream here)"
+    );
+    assert_eq!(
+        e.call("PATCH", "/filtering", Some(json!({"protection": true})))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        e.call("PATCH", "/filtering", Some(json!({"bogus": 1})))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // Pause and resume.
+    let (_, body) = e
+        .call("POST", "/filtering/pause", Some(json!({"minutes": 10})))
+        .await;
+    assert_eq!(body["active"], false);
+    assert!(body["paused_until"].is_string());
+    let (_, body) = e.call("POST", "/filtering/pause", Some(json!({}))).await;
+    assert_eq!(body["active"], true);
+
+    // The file keeps its comments and the server would read it the same way.
+    let text = e.file();
+    assert!(text.starts_with("# Test server\n"), "{text}");
+    assert!(
+        text.contains("hosts_files = []   # none in tests"),
+        "{text}"
+    );
+    assert!(
+        text.contains("# A local list\n[[filtering.filter_list]]"),
+        "{text}"
+    );
+    assert!(text.contains("update_interval_hours = 6"), "{text}");
+    Config::from_toml(&text, &e.client.dir.path().join("netronym.toml")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_groups_clients_and_check() {
+    let e = Env::new(CONFIG).await;
+
+    // Lists: the cached copy's details, adding downloads, deleting clears references.
+    let (_, lists) = e.call("GET", "/filtering/lists", None).await;
+    assert_eq!(lists[0]["name"], "Local");
+    assert_eq!(lists[0]["rule_lines"], 1);
+    assert!(lists[0]["updated"].is_string());
+    let (status, list) = e
+        .call(
+            "POST",
+            "/filtering/lists",
+            Some(json!({"name": "Second", "url": "lists/second.txt"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{list}");
+    assert_eq!(
+        (list["id"].clone(), list["rule_lines"].clone()),
+        (json!(2), json!(2))
+    );
+    assert_eq!(
+        e.resolve("more.test.", common::ADDR).await,
+        ["0.0.0.0"],
+        "downloaded and applied"
+    );
+    assert_eq!(
+        e.call(
+            "POST",
+            "/filtering/lists",
+            Some(json!({"url": "lists/second.txt"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = e
+        .call(
+            "PUT",
+            "/filtering/lists/2",
+            Some(json!({"name": "Second", "url": "lists/second.txt", "enabled": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], false);
+    assert!(
+        e.resolve("more.test.", common::ADDR).await.is_empty(),
+        "disabled"
+    );
+    let (_, report) = e
+        .call("POST", "/filtering/lists/refresh", Some(json!({"id": 1})))
+        .await;
+    assert_eq!(report[0]["outcome"], "unchanged");
+    assert_eq!(
+        e.call("GET", "/filtering/lists/9", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Groups and clients.
+    let kids = json!({
+        "name": "kids",
+        "networks": ["198.51.100.0/24"],
+        "lists": [1, 2],
+        "rules": ["||games.test^"],
+        "blocking_mode": {"mode": "nxdomain"},
+        "safe_search": {"enabled": true},
+        "blocked_services": {"ids": ["youtube"]}
+    });
+    let (status, body) = e
+        .call("POST", "/filtering/groups", Some(kids.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        e.call("POST", "/filtering/groups", Some(kids)).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = e
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "Tablet", "ids": ["198.51.100.7", "tablet-1"], "group": "kids"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = e
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "broken", "ids": ["192.0.2.1"], "group": "nope"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown group");
+
+    // Check host: the tester names the client, group and rule.
+    let (status, c) = e
+        .call(
+            "GET",
+            "/filtering/check?name=games.test&client=198.51.100.7",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (c["reason"].clone(), c["blocked"].clone()),
+        (json!("block_list"), json!(true))
+    );
+    assert_eq!(
+        (c["client"].clone(), c["group"].clone()),
+        (json!("Tablet"), json!("kids"))
+    );
+    assert_eq!(c["rules"][0]["text"], "||games.test^");
+    assert_eq!(c["rules"][0]["source"], "group rules");
+    let (_, c) = e
+        .call(
+            "GET",
+            "/filtering/check?name=www.youtube.com&client_id=tablet-1",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (c["reason"].clone(), c["service"].clone()),
+        (json!("blocked_service"), json!("youtube"))
+    );
+    let (_, c) = e
+        .call(
+            "GET",
+            "/filtering/check?name=games.test&client=192.0.2.99",
+            None,
+        )
+        .await;
+    assert_eq!(c["reason"], "not_filtered");
+    assert!(c.get("group").is_none());
+    let (_, c) = e
+        .call(
+            "GET",
+            "/filtering/check?name=more.test&client=198.51.100.7",
+            None,
+        )
+        .await;
+    assert_eq!(
+        c["reason"], "not_filtered",
+        "a disabled list stays off even when the group names it"
+    );
+    let (_, c) = e.call("GET", "/filtering/check?name=ads.test", None).await;
+    assert_eq!(c["rules"][0]["source"], "custom rules");
+    assert_eq!(
+        e.call("GET", "/filtering/check?name=x.test&type=BOGUS", None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        e.resolve("games.test.", "198.51.100.7").await.is_empty(),
+        "NXDOMAIN for the group"
+    );
+
+    // Renaming a group carries its clients; deleting it is refused while they remain.
+    let (_, mut group) = e.call("GET", "/filtering/groups/KIDS", None).await;
+    group["name"] = json!("children");
+    let (status, _) = e.call("PUT", "/filtering/groups/kids", Some(group)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, client) = e.call("GET", "/filtering/clients/tablet", None).await;
+    assert_eq!(client["group"], "children");
+    assert_eq!(
+        e.call("DELETE", "/filtering/groups/children", None).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        e.call("DELETE", "/filtering/clients/Tablet", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        e.call("DELETE", "/filtering/groups/children", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        e.call("DELETE", "/filtering/groups/children", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Deleting a list removes it from the policies that named it.
+    let group = json!({"name": "g", "lists": [2]});
+    assert_eq!(
+        e.call("POST", "/filtering/groups", Some(group)).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        e.call("DELETE", "/filtering/lists/2", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, g) = e.call("GET", "/filtering/groups/g", None).await;
+    assert_eq!(g["lists"], json!([]));
+
+    // Services catalog.
+    let (_, services) = e.call("GET", "/filtering/services", None).await;
+    let yt = services
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "youtube")
+        .unwrap();
+    assert_eq!(yt["name"], "YouTube");
+    assert!(yt["icon_svg"].as_str().unwrap().starts_with("<svg"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_only_users_and_no_server() {
+    let e = Env::new(CONFIG).await;
+    // A user in the Everyone role only.
+    let auth = e.client.dir.path().join("data/auth.json");
+    let mut data: Value = serde_json::from_str(&std::fs::read_to_string(&auth).unwrap()).unwrap();
+    data["users"].as_array_mut().unwrap().push(json!({
+        "username": "viewer", "display_name": "Viewer",
+        "password": {"pbkdf2_sha256": {"iterations": 1, "salt": "73616c74",
+            "hash": "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"}},
+        "created": "2026-01-01T00:00:00Z"
+    }));
+    std::fs::write(&auth, data.to_string()).unwrap();
+    let state = ApiState::open(&e.client.dir.path().join("data")).unwrap();
+    let viewer = Client::with_state(tempfile::tempdir().unwrap(), Arc::new(state));
+    let r = viewer
+        .send(
+            common::ADDR,
+            "POST",
+            "/session",
+            None,
+            Some(json!({"username": "viewer", "password": "passwd", "cookie": false})),
+        )
+        .await;
+    let token = r.body["token"].as_str().unwrap().to_string();
+    // Without a DNS server attached: 503 once authorized.
+    let r = viewer
+        .send(common::ADDR, "GET", "/filtering", Some(&token), None)
+        .await;
+    assert_eq!(
+        (r.status, r.body["error"]["code"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("unavailable"))
+    );
+    let r = viewer
+        .send(
+            common::ADDR,
+            "PUT",
+            "/filtering/rules",
+            Some(&token),
+            Some(json!({"rules": []})),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.body["error"]["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("forbidden"))
+    );
+    let r = viewer
+        .send(
+            common::ADDR,
+            "GET",
+            "/filtering/services",
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runtime_clients_and_mac_checks() {
+    use netronym_server::clients::Mac;
+    let e = Env::new(CONFIG).await;
+    let (status, _) = e
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(
+                json!({"name": "Phone", "ids": ["aa:bb:cc:dd:ee:01"], "rules": ["||games.test^"]}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mac = |s: &str| Mac::new(&netronym_filter::parse_mac(s).unwrap()).unwrap();
+    e.pipeline.clients().set_tables(
+        vec![("192.168.1.20".parse().unwrap(), mac("aa:bb:cc:dd:ee:01"))],
+        vec![(
+            "192.168.1.30".parse().unwrap(),
+            mac("00:00:0c:dd:ee:02"),
+            Some("laptop.home.arpa".into()),
+        )],
+    );
+    let (status, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!([
+            {"ip": "192.168.1.20", "mac": "aa:bb:cc:dd:ee:01", "vendor": "private address",
+             "name": null, "source": null, "client": "Phone", "group": null},
+            {"ip": "192.168.1.30", "mac": "00:00:0c:dd:ee:02", "vendor": "Cisco Systems, Inc",
+             "name": "laptop.home.arpa", "source": "dhcp", "client": null, "group": null},
+        ])
+    );
+    // The check uses the MAC address the server knows, or the one given.
+    let (_, c) = e
+        .call(
+            "GET",
+            "/filtering/check?name=games.test&client=192.168.1.20",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (c["client"].clone(), c["blocked"].clone()),
+        (json!("Phone"), json!(true))
+    );
+    let (_, c) = e
+        .call(
+            "GET",
+            "/filtering/check?name=games.test&client=192.168.1.99&mac=AA-BB-CC-DD-EE-01",
+            None,
+        )
+        .await;
+    assert_eq!(c["client"], "Phone");
+    let (status, _) = e
+        .call("GET", "/filtering/check?name=games.test&mac=nope", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A DNS query from the address gets the client's rules.
+    assert_eq!(e.resolve("games.test.", "192.168.1.20").await, ["0.0.0.0"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_files_must_be_in_safe_places() {
+    let e = Env::new(CONFIG).await;
+    for (url, ok) in [
+        ("/etc/passwd", false),
+        ("file:///etc/shadow", false),
+        ("lists/../../outside.txt", false),
+        ("lists/second.txt", true),
+        ("https://lists.example/block.txt", true),
+    ] {
+        let (status, v) = e
+            .call(
+                "POST",
+                "/filtering/lists",
+                Some(json!({"url": url, "name": url, "kind": "block", "enabled": false})),
+            )
+            .await;
+        if ok {
+            assert_eq!(status, StatusCode::CREATED, "{url}: {v}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {v}");
+            assert!(
+                v["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(url.trim_start_matches("file://")),
+                "{v}"
+            );
+        }
+    }
+    let (status, _) = e
+        .call(
+            "PATCH",
+            "/filtering",
+            Some(json!({"hosts_files": ["/etc/hosts"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = e
+        .call(
+            "PATCH",
+            "/filtering",
+            Some(json!({"hosts_files": ["/etc/shadow"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

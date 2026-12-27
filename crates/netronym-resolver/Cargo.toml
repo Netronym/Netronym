@@ -1,0 +1,25 @@
+[package]
+name = "netronym-resolver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Netronym recursive resolver and cache"
+
+[dependencies]
+netronym-proto = { path = "../netronym-proto" }
+netronym-client = { path = "../netronym-client" }
+netronym-dnssec = { path = "../netronym-dnssec" }
+thiserror.workspace = true
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+fastrand = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+netronym-zone = { path = "../netronym-zone" }
+
+[lints]
+workspace = true

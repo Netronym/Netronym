@@ -1,0 +1,24 @@
+[package]
+name = "netronym-dnssec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "DNSSEC algorithms, signature verification and record math for Netronym"
+
+[dependencies]
+netronym-proto = { path = "../netronym-proto" }
+thiserror.workspace = true
+ring = "0.17"
+sha1 = "0.11"
+sha2 = "0.11"
+data-encoding.workspace = true
+ed448-goldilocks-plus = { version = "0.18", default-features = false, features = ["signing"] }
+# RSA key generation and signing (ring only verifies RSA).
+rsa = { version = "0.10", features = ["pkcs1v15", "sha1"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+
+[lints]
+workspace = true

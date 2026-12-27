@@ -1,0 +1,4 @@
+! Allowlist (list 100): any match lets the query through.
+||allowed.example^
+0.0.0.0 allowed-hosts.example
+||allow-only-a.example^$dnstype=A

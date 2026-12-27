@@ -1,0 +1,103 @@
+ads.example A => BlockList | 1:||ads.example^ | cname=- | rewrite=-
+a.b.ads.example A => BlockList | 1:||ads.example^ | cname=- | rewrite=-
+ADS.example A => BlockList | 1:||ads.example^ | cname=- | rewrite=-
+badads.example A => NotFiltered |  | cname=- | rewrite=-
+ads.example.com A => NotFiltered |  | cname=- | rewrite=-
+ads2.example A => BlockList | 1:||ADS2.Example^ | cname=- | rewrite=-
+ok.ads.example A => AllowList | 1:@@||ok.ads.example^ | cname=- | rewrite=-
+x.ok.ads.example A => AllowList | 1:@@||ok.ads.example^ | cname=- | rewrite=-
+tracker.example A => BlockList | 1:||tracker.example | cname=- | rewrite=-
+tracker.examples A => BlockList | 1:||tracker.example | cname=- | rewrite=-
+tracker.example.net A => BlockList | 1:||tracker.example | cname=- | rewrite=-
+exact.example A => BlockList | 1:|exact.example^ | cname=- | rewrite=-
+sub.exact.example A => NotFiltered |  | cname=- | rewrite=-
+partial.example A => BlockList | 1:partial.example^ | cname=- | rewrite=-
+impartial.example A => BlockList | 1:partial.example^ | cname=- | rewrite=-
+partial.example.org A => NotFiltered |  | cname=- | rewrite=-
+a.wild.example A => BlockList | 1:*.wild.example | cname=- | rewrite=-
+wild.example A => NotFiltered |  | cname=- | rewrite=-
+a.wild.example.net A => BlockList | 1:*.wild.example | cname=- | rewrite=-
+ad1.example A => BlockList | 1:/^ad[0-9]+\./ | cname=- | rewrite=-
+x.ad12.example A => NotFiltered |  | cname=- | rewrite=-
+regex-dom.example A => BlockList | 1:/(^|\.)regex-dom\.example$/ | cname=- | rewrite=-
+a.regex-dom.example A => BlockList | 1:/(^|\.)regex-dom\.example$/ | cname=- | rewrite=-
+notregex-dom.example A => NotFiltered |  | cname=- | rewrite=-
+allowed.example A => AllowList | 100:||allowed.example^ | cname=- | rewrite=-
+sub.allowed.example A => AllowList | 100:||allowed.example^ | cname=- | rewrite=-
+allow-only-a.example A => AllowList | 100:||allow-only-a.example^$dnstype=A | cname=- | rewrite=-
+allow-only-a.example AAAA => NotFiltered |  | cname=- | rewrite=-
+allowed-hosts.example A => AllowList | 100:0.0.0.0 allowed-hosts.example | cname=- | rewrite=-
+important.example A => BlockList | 1:||important.example^$important | cname=- | rewrite=-
+imp-allow.example A => AllowList | 1:@@||imp-allow.example^$important | cname=- | rewrite=-
+dnstype.example A => NotFiltered |  | cname=- | rewrite=-
+dnstype.example AAAA => BlockList | 1:||dnstype.example^$dnstype=AAAA | cname=- | rewrite=-
+notmx.example A => BlockList | 1:||notmx.example^$dnstype=~MX | cname=- | rewrite=-
+notmx.example MX => NotFiltered |  | cname=- | rewrite=-
+client.example A => BlockList | 1:||client.example^$client=192.168.1.0/24 | cname=- | rewrite=-
+client.example A => NotFiltered |  | cname=- | rewrite=-
+client.example A => NotFiltered |  | cname=- | rewrite=-
+client-name.example A => BlockList | 1:||client-name.example^$client='Kid Tablet' | cname=- | rewrite=-
+client-not.example A => NotFiltered |  | cname=- | rewrite=-
+client-not.example A => BlockList | 1:||client-not.example^$client=~10.0.0.1 | cname=- | rewrite=-
+ctag.example A => BlockList | 1:||ctag.example^$ctag=device_tv|os_android | cname=- | rewrite=-
+ctag.example A => BlockList | 1:||ctag.example^$ctag=device_tv|os_android | cname=- | rewrite=-
+ctag.example A => NotFiltered |  | cname=- | rewrite=-
+ctag-not.example A => NotFiltered |  | cname=- | rewrite=-
+ctag-not.example A => BlockList | 1:||ctag-not.example^$ctag=~device_pc | cname=- | rewrite=-
+ctag-not.example A => BlockList | 1:||ctag-not.example^$ctag=~device_pc | cname=- | rewrite=-
+denyallow.example A => BlockList | 1:||denyallow.example^$denyallow=ok.denyallow.example|fine.example | cname=- | rewrite=-
+ok.denyallow.example A => NotFiltered |  | cname=- | rewrite=-
+a.ok.denyallow.example A => NotFiltered |  | cname=- | rewrite=-
+anything.xyz A => BlockList | 1:*$denyallow=com|net|org|example,client=10.10.10.10 | cname=- | rewrite=-
+anything.com A => NotFiltered |  | cname=- | rewrite=-
+anything.xyz A => NotFiltered |  | cname=- | rewrite=-
+1.2.3.4 A => NotFiltered |  | cname=- | rewrite=-
+bad.example A => NotFiltered |  | cname=- | rewrite=-
+bad2.example A => NotFiltered |  | cname=- | rewrite=-
+rw-a.example A => RewrittenRule | 1:||rw-a.example^$dnsrewrite=1.2.3.4 ;; 1:||rw-a.example^$dnsrewrite=NOERROR;AAAA;2001:db8::1 | cname=- | rewrite=NOERROR [A 1.2.3.4; AAAA 2001:db8::1]
+rw-a.example AAAA => RewrittenRule | 1:||rw-a.example^$dnsrewrite=1.2.3.4 ;; 1:||rw-a.example^$dnsrewrite=NOERROR;AAAA;2001:db8::1 | cname=- | rewrite=NOERROR [A 1.2.3.4; AAAA 2001:db8::1]
+rw-a.example MX => RewrittenRule | 1:||rw-a.example^$dnsrewrite=1.2.3.4 ;; 1:||rw-a.example^$dnsrewrite=NOERROR;AAAA;2001:db8::1 | cname=- | rewrite=NOERROR [A 1.2.3.4; AAAA 2001:db8::1]
+rw-cname.example A => RewrittenRule | 1:||rw-cname.example^$dnsrewrite=target.example | cname=target.example | rewrite=-
+rw-self.example A => BlockList | 1:||rw-self.example^ | cname=- | rewrite=-
+rw-nx.example A => RewrittenRule | 1:||rw-nx.example^$dnsrewrite=NXDOMAIN | cname=- | rewrite=NXDOMAIN []
+rw-refused.example A => RewrittenRule | 1:||rw-refused.example^$dnsrewrite=REFUSED | cname=- | rewrite=REFUSED []
+rw-txt.example TXT => RewrittenRule | 1:||rw-txt.example^$dnsrewrite=NOERROR;TXT;hello world | cname=- | rewrite=NOERROR [TXT hello world]
+rw-ptr.example PTR => RewrittenRule | 1:||rw-ptr.example^$dnsrewrite=NOERROR;PTR;ptr.example. | cname=- | rewrite=NOERROR [PTR ptr.example.]
+rw-mx.example MX => RewrittenRule | 1:||rw-mx.example^$dnsrewrite=NOERROR;MX;10 mail.example | cname=- | rewrite=NOERROR [MX 10 mail.example]
+rw-srv.example SRV => RewrittenRule | 1:||rw-srv.example^$dnsrewrite=NOERROR;SRV;10 60 5060 sip.example | cname=- | rewrite=NOERROR [SRV 10 60 5060 sip.example]
+rw-exc.example A => NotFiltered |  | cname=- | rewrite=-
+rw-imp.example A => RewrittenRule | 1:||rw-imp.example^$dnsrewrite=8.8.8.8,important | cname=- | rewrite=NOERROR [A 8.8.8.8]
+rw-blocked.example A => RewrittenRule | 1:||rw-blocked.example^$dnsrewrite=7.7.7.7 | cname=- | rewrite=NOERROR [A 7.7.7.7]
+browser.example A => NotFiltered |  | cname=- | rewrite=-
+script.example A => NotFiltered |  | cname=- | rewrite=-
+noscript.example A => BlockList | 1:||noscript.example^$~script | cname=- | rewrite=-
+hosts.example A => BlockList | 1:0.0.0.0 hosts.example@0.0.0.0 | cname=- | rewrite=-
+hosts.example AAAA => BlockList | 1:0.0.0.0 hosts.example | cname=- | rewrite=-
+hosts.example MX => BlockList | 1:0.0.0.0 hosts.example | cname=- | rewrite=-
+hosts-ip.example A => BlockList | 1:1.2.3.4 hosts-ip.example@1.2.3.4 | cname=- | rewrite=-
+hosts-ip.example AAAA => BlockList | 1:2001:db8::4 hosts-ip.example@2001:db8::4 | cname=- | rewrite=-
+hosts-ip.example TXT => BlockList | 1:1.2.3.4 hosts-ip.example | cname=- | rewrite=-
+hosts6.example A => BlockList | 1:::1 hosts6.example | cname=- | rewrite=-
+hosts6.example AAAA => BlockList | 1:::1 hosts6.example@::1 | cname=- | rewrite=-
+multi2.example A => BlockList | 1:127.0.0.1 multi1.example multi2.example # trailing comment@127.0.0.1 | cname=- | rewrite=-
+commented.example A => BlockList | 1:0.0.0.0 commented.example #comment@0.0.0.0 | cname=- | rewrite=-
+example-plain.example A => BlockList | 1:example-plain.example@0.0.0.0 | cname=- | rewrite=-
+sub.example-plain.example A => NotFiltered |  | cname=- | rewrite=-
+path.example A => BlockList | 1:||path.example/* | cname=- | rewrite=-
+sep.example A => BlockList | 1:||sep.example^| | cname=- | rewrite=-
+under_score.example A => BlockList | 1:||under_score.example^ | cname=- | rewrite=-
+x.under_score.example A => BlockList | 1:||under_score.example^ | cname=- | rewrite=-
+trail.example A => BlockList | 1:||trail.example^$important,dnstype=A|AAAA | cname=- | rewrite=-
+trail.example MX => NotFiltered |  | cname=- | rewrite=-
+scheme.example A => BlockList | 1:://scheme.example | cname=- | rewrite=-
+http.example A => BlockList | 1:http://http.example | cname=- | rewrite=-
+a.http.example A => NotFiltered |  | cname=- | rewrite=-
+pipe-http.example A => NotFiltered |  | cname=- | rewrite=-
+nothing.example A => NotFiltered |  | cname=- | rewrite=-
+upper.example A => NotFiltered |  | cname=- | rewrite=-
+tight.example A => NotFiltered |  | cname=- | rewrite=-
+rw-mxexc.example MX => RewrittenRule | 1:||rw-mxexc.example^$dnsrewrite=NOERROR;MX;10 mx.example | cname=- | rewrite=NOERROR [MX 10 mx.example]
+alt1.example A => BlockList | 1:/alt1\.example|alt2\.example/ | cname=- | rewrite=-
+alt2.example A => BlockList | 1:/alt1\.example|alt2\.example/ | cname=- | rewrite=-
+rw-bf.example A => RewrittenRule | 1:||rw-bf.example^$dnsrewrite=1.1.1.1 ;; 1:||rw-bf.example^$dnsrewrite=1.1.1.1,badfilter | cname=- | rewrite=NOERROR [A 1.1.1.1; A 1.1.1.1]
+mbf.example A => BlockList | 1:||mbf.example^$important | cname=- | rewrite=-

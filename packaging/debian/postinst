@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers /usr/lib/sysusers.d/netronym.conf
+  elif ! getent passwd netronym >/dev/null; then
+    adduser --system --group --home /var/lib/netronym --no-create-home \
+      --gecos "Netronym DNS server" netronym
+  fi
+fi
+#DEBHELPER#

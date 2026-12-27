@@ -1,0 +1,324 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use netronym_client::{Ipv6Mode, SystemResolver, TlsSettings};
+use netronym_filter::{ClientInfo, Reason};
+use netronym_proto::Rtype;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::*;
+
+/// A tiny HTTP/1.1 server: `/list` serves the current body with an ETag (304 when it matches),
+/// `/html` a captive-portal page, anything else 404. Counts requests.
+struct Server {
+    base: String,
+    body: Arc<Mutex<String>>,
+    requests: Arc<AtomicUsize>,
+}
+
+async fn server() -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let body = Arc::new(Mutex::new(
+        "! Title: Test list\n||ads.example^\n".to_string(),
+    ));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let (b, r) = (body.clone(), requests.clone());
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (b, r) = (b.clone(), r.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                r.fetch_add(1, Ordering::SeqCst);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let target = req.split_whitespace().nth(1).unwrap_or("/");
+                let path = target.split('?').next().unwrap_or("/").to_string();
+                let current = b.lock().unwrap().clone();
+                let etag = format!("\"{}\"", current.len());
+                let resp = match path.as_str() {
+                    "/list" if req.contains(&format!("if-none-match: {etag}")) => {
+                        "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n".to_string()
+                    }
+                    "/list" => format!(
+                        "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\n\r\n{current}",
+                        current.len()
+                    ),
+                    "/html" => {
+                        let page = "<!DOCTYPE html><html>login</html>";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{page}",
+                            page.len()
+                        )
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    Server {
+        base,
+        body,
+        requests,
+    }
+}
+
+fn http() -> HttpSettings {
+    HttpSettings {
+        tls: TlsSettings::system(),
+        resolver: Arc::new(SystemResolver),
+        ipv6_mode: Ipv6Mode::Disabled,
+        proxy: None,
+        timeout: Duration::from_secs(5),
+        max_size: 1 << 20,
+        user_agent: "test".into(),
+    }
+}
+
+fn section(toml_text: &str) -> FilteringSection {
+    let config =
+        crate::Config::from_toml(toml_text, Path::new("/etc/netronym/netronym.toml")).unwrap();
+    config.filtering
+}
+
+#[test]
+fn configuration() {
+    let s = section(
+        r#"
+[filtering]
+update_interval_hours = 12
+hosts_files = ["hosts.local"]
+rules = ["||custom.example^"]
+[[filtering.filter_list]]
+id = 1
+url = "https://example.com/list.txt"
+[[filtering.filter_list]]
+id = 2
+url = "lists/local.txt"
+kind = "allow"
+enabled = false
+[[filtering.group]]
+name = "kids"
+networks = ["192.168.50.0/24"]
+lists = [1]
+[[filtering.client]]
+name = "tv"
+ids = ["192.168.1.50"]
+group = "kids"
+"#,
+    );
+    assert_eq!(s.update_interval_hours, 12);
+    assert_eq!(
+        s.hosts_paths(),
+        [PathBuf::from("/etc/netronym/hosts.local")]
+    );
+    assert_eq!(s.lists[1].url, "/etc/netronym/lists/local.txt");
+    assert_eq!(
+        (s.lists[1].kind, s.lists[1].enabled),
+        (ListKind::Allow, false)
+    );
+    assert_eq!(s.config.global.rules, ["||custom.example^"]);
+    assert_eq!(s.config.groups[0].policy.lists, Some(vec![1]));
+    assert_eq!(s.config.clients[0].group.as_deref(), Some("kids"));
+    let defaults = section("");
+    assert_eq!(
+        (defaults.update_interval_hours, defaults.max_list_size_mb),
+        (24, 256)
+    );
+    assert!(defaults.config.protection);
+    for bad in [
+        "[filtering]\nbogus = 1",
+        "[filtering]\n[[filtering.group]]\nname = \"g\"\nbogus = 1",
+        "[filtering]\n[[filtering.client]]\nname = \"c\"\nids = [\"1.2.3.4\"]\nbogus = 1",
+        "[[filtering.filter_list]]\nid = 1\nurl = \"x\"\nbogus = 1",
+    ] {
+        assert!(
+            crate::Config::from_toml(bad, Path::new("/x.toml")).is_err(),
+            "{bad}"
+        );
+    }
+    let dup = section(
+        "[[filtering.filter_list]]\nid = 1\nurl = \"a\"\n[[filtering.filter_list]]\nid = 1\nurl = \"b\"",
+    );
+    assert!(
+        ListStore::new(Path::new("/tmp"), &dup)
+            .unwrap_err()
+            .contains("twice")
+    );
+    let ftp = section("[[filtering.filter_list]]\nid = 1\nurl = \"ftp://x/y\"");
+    assert!(ListStore::new(Path::new("/tmp"), &ftp).is_err());
+}
+
+#[tokio::test]
+async fn refresh_cycle() {
+    let srv = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("local.txt");
+    std::fs::write(&local, "0.0.0.0 local-blocked.example\n").unwrap();
+    let s = section(&format!(
+        r#"
+[filtering]
+hosts_files = []
+[[filtering.filter_list]]
+id = 1
+url = "{base}/list"
+[[filtering.filter_list]]
+id = 2
+url = "{base}/html"
+[[filtering.filter_list]]
+id = 3
+url = "{local}"
+[[filtering.filter_list]]
+id = 4
+url = "{base}/missing"
+enabled = false
+"#,
+        base = srv.base,
+        local = local.display()
+    ));
+    let service = FilterService::new(dir.path(), s, netronym_proto::Name::root()).unwrap();
+    let blocked = |svc: &FilterService, host: &str| {
+        let f = svc.current();
+        let info = ClientInfo::default();
+        f.decide(
+            f.identify(&info),
+            &info,
+            host,
+            Rtype::A,
+            jiff::Timestamp::now(),
+        )
+        .reason
+            == Reason::BlockList
+    };
+    assert!(!blocked(&service, "ads.example"));
+
+    let report = service.refresh(&http(), false).await;
+    assert_eq!(report[0], (1, RefreshOutcome::Updated { rule_lines: 1 }));
+    assert!(matches!(&report[1], (2, RefreshOutcome::Failed(e)) if e.contains("HTML")));
+    assert_eq!(report[2], (3, RefreshOutcome::Updated { rule_lines: 1 }));
+    assert_eq!(report.len(), 3, "disabled lists are not refreshed");
+    assert!(blocked(&service, "ads.example") && blocked(&service, "local-blocked.example"));
+    let meta = service.store().meta(1).unwrap();
+    assert_eq!(
+        (
+            meta.title.as_deref(),
+            meta.etag.as_deref(),
+            meta.error.as_deref()
+        ),
+        (Some("Test list"), Some("\"34\""), None)
+    );
+    assert!(
+        service
+            .store()
+            .meta(2)
+            .unwrap()
+            .error
+            .unwrap()
+            .contains("HTML")
+    );
+
+    // Not due: no request at all (the failed list waits an hour before retrying).
+    let before = srv.requests.load(Ordering::SeqCst);
+    let report = service.refresh(&http(), false).await;
+    assert!(
+        report.iter().all(|(_, o)| *o == RefreshOutcome::Skipped),
+        "{report:?}"
+    );
+    assert_eq!(srv.requests.load(Ordering::SeqCst), before);
+
+    // Forced: the ETag gives 304.
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Unchanged
+    );
+
+    // New content, then a failure: the copy stays.
+    *srv.body.lock().unwrap() = "||other.example^\n||more.example^\n".to_string();
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Updated { rule_lines: 2 }
+    );
+    assert!(blocked(&service, "other.example") && !blocked(&service, "ads.example"));
+    *srv.body.lock().unwrap() = "<html>portal".to_string();
+    assert!(matches!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Failed(_)
+    ));
+    assert!(blocked(&service, "other.example"));
+    let meta = service.store().meta(1).unwrap();
+    assert!(meta.error.is_some() && meta.rule_lines == 2);
+
+    // A protection pause survives a rebuild; a fresh service loads the copies, unpaused.
+    let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    service.current().pause_protection(Some(until));
+    service.rebuild();
+    assert_eq!(
+        service.current().paused_until().map(|t| t.as_second()),
+        Some(until.as_second())
+    );
+    let fresh =
+        FilterService::new(dir.path(), service.section(), netronym_proto::Name::root()).unwrap();
+    assert!(fresh.current().paused_until().is_none() && blocked(&fresh, "other.example"));
+
+    // A changed URL starts over without the old validators.
+    let mut moved = service.section();
+    moved.lists[0].url = format!("{}/list?v=2", srv.base);
+    let moved = FilterService::new(dir.path(), moved, netronym_proto::Name::root()).unwrap();
+    *srv.body.lock().unwrap() = "||other.example^\n||more.example^\n".to_string();
+    assert!(
+        moved
+            .store()
+            .meta(1)
+            .is_some_and(|m| m.source != moved.store().lists()[0].url)
+    );
+    assert!(matches!(
+        moved.refresh(&http(), false).await[0].1,
+        RefreshOutcome::Updated { .. }
+    ));
+}
+
+#[test]
+fn special_domains_and_rewrite_ptrs() {
+    let s = section(
+        r#"
+[filtering]
+hosts_files = []
+block_firefox_doh = true
+block_icloud_private_relay = true
+rewrites = [{ domain = "nas.lan", answer = "192.168.1.10" }, { domain = "*.lan", answer = "192.168.1.99" }]
+"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = ListStore::new(dir.path(), &s).unwrap();
+    let f = build(&s, &store).unwrap();
+    let info = ClientInfo::default();
+    let eff = f.identify(&info);
+    let now = jiff::Timestamp::now();
+    for name in [
+        "use-application-dns.net",
+        "mask.icloud.com",
+        "mask-h2.icloud.com",
+    ] {
+        let v = f.decide(eff, &info, name, Rtype::A, now);
+        assert_ne!(v.reason, Reason::NotFiltered, "{name}");
+    }
+    let v = f.decide(eff, &info, "10.1.168.192.in-addr.arpa", Rtype::PTR, now);
+    assert_eq!(
+        (v.reason, v.names.clone()),
+        (Reason::Rewritten, vec!["nas.lan".to_string()])
+    );
+    // Wildcard rewrites do not answer PTR queries.
+    let v = f.decide(eff, &info, "99.1.168.192.in-addr.arpa", Rtype::PTR, now);
+    assert_eq!(v.reason, Reason::NotFiltered);
+    let off = section("[filtering]\nhosts_files = []\n");
+    let f = build(&off, &store).unwrap();
+    let eff = f.identify(&info);
+    assert_eq!(
+        f.decide(eff, &info, "use-application-dns.net", Rtype::A, now)
+            .reason,
+        Reason::NotFiltered
+    );
+}

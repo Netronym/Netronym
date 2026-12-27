@@ -1,0 +1,5 @@
+||a.example^
+/^ad[0-9]/
+
+sub.a.example
+ad1.x

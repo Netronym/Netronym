@@ -1,0 +1,1 @@
+_sip._tcp 300 IN SRV 10 60 5060 sip.example.com.

@@ -1,0 +1,4 @@
+@ 300 IN TXT "v=spf1 -all" "second \"quoted\" \\ \001""#,
+        true,
+    ),
+    (r#"@ 300 IN SPF "v=spf1 -all"

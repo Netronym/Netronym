@@ -1,0 +1,30 @@
+[package]
+name = "netronym-filter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Netronym filtering: AdGuard-style rules, client-aware allow/block decisions"
+
+[dependencies]
+netronym-proto = { path = "../netronym-proto" }
+aho-corasick = "1"
+jiff = "0.2"
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+utoipa = { version = "5", optional = true }
+
+[features]
+# OpenAPI schemas for the configuration types (used by netronym-api).
+openapi = ["dep:utoipa"]
+
+[dev-dependencies]
+jiff = "0.2"
+toml = "0.9"
+
+[lints]
+workspace = true

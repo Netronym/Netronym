@@ -1,0 +1,25 @@
+# Netronym lines that differ from AdGuard Home on purpose (each after a comment saying why).
+# docs/DIFFERENCES.md ("Filtering") has the same list.
+
+# $badfilter disables only the rule it repeats (AdGuard's documented meaning); AdGuard Home
+# ignores $dnstype (and $denyallow, $dnsrewrite) when comparing, so it also disables this rule.
+bad2.example A => BlockList | 1:||bad2.example^$dnstype=A | cname=- | rewrite=-
+
+# Hosts-file names match regardless of case; AdGuard Home only matches lowercase names.
+upper.example A => BlockList | 1:0.0.0.0 UPPER.Example@0.0.0.0 | cname=- | rewrite=-
+
+# A comment directly after a hosts-file name ends the name; AdGuard Home also cuts off the
+# character before the '#' ("tight.exampl").
+tight.example A => BlockList | 1:0.0.0.0 tight.example#comment@0.0.0.0 | cname=- | rewrite=-
+
+# A $dnsrewrite exception cancels MX, SRV, SVCB and HTTPS rewrites with the same data; AdGuard
+# Home compares these by pointer, so such exceptions never match.
+rw-mxexc.example MX => NotFiltered |  | cname=- | rewrite=-
+
+# $badfilter also disables $dnsrewrite rules, and a $badfilter rule never acts itself; AdGuard
+# Home applies badfilters only to blocking rules, so its badfilter rule adds a second record.
+rw-bf.example A => NotFiltered |  | cname=- | rewrite=-
+
+# Every $badfilter rule applies; with several matching badfilters AdGuard Home keeps the rules
+# that any one of them leaves alone.
+mbf.example A => NotFiltered |  | cname=- | rewrite=-

@@ -1,0 +1,201 @@
+import { expect, test } from "@playwright/test";
+
+const PASSWORD = "long enough password";
+
+// The tests share one server and run in order: setup first.
+test.describe.configure({ mode: "serial" });
+
+test("first-run setup creates the administrator", async ({ page }) => {
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/setup$/);
+  // From the server itself no setup code is needed.
+  await expect(page.getByLabel("Setup code")).toHaveCount(0);
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByLabel("Repeat the password").fill("different password");
+  await page.getByRole("button", { name: "Create the administrator" }).click();
+  await expect(page.getByText("The passwords differ")).toBeVisible();
+  await page.getByLabel("Repeat the password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Create the administrator" }).click();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByText("Protection")).toBeVisible();
+});
+
+async function login(page: import("@playwright/test").Page) {
+  await page.goto("/login");
+  await page.getByLabel("Username").fill("admin");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+}
+
+test("a wrong password is refused, the right one signs in", async ({ page }) => {
+  await page.goto("/filtering/rules");
+  await expect(page).toHaveURL(/\/login$/);
+  await page.getByLabel("Username").fill("admin");
+  await page.getByLabel("Password", { exact: true }).fill("wrong password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("alert")).toContainText("invalid username or password");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  // Back where the user was going.
+  await expect(page.getByRole("heading", { name: "Custom rules" })).toBeVisible();
+});
+
+test("custom rules block and the checker names the rule", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Custom rules" }).click();
+  await page.getByLabel("Custom rules").fill("||ads.e2e.test^\n@@||ok.ads.e2e.test^");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Rules saved and applied")).toBeVisible();
+
+  await page.getByRole("link", { name: "Check a name" }).click();
+  await page.getByLabel("Domain name").fill("x.ads.e2e.test");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.getByText("Blocked by a rule")).toBeVisible();
+  await expect(page.getByRole("cell", { name: "||ads.e2e.test^" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "custom rules" })).toBeVisible();
+  await page.getByLabel("Domain name").fill("ok.ads.e2e.test");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.getByText("Allowed by a rule")).toBeVisible();
+});
+
+test("rewrites, groups and clients", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "DNS rewrites" }).click();
+  await page.getByRole("button", { name: "Add a rewrite" }).click();
+  await page.getByLabel("Domain", { exact: true }).fill("nas.home.arpa");
+  await page.getByLabel("Answer", { exact: true }).fill("192.168.1.10");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "nas.home.arpa" })).toBeVisible();
+
+  await page.getByRole("link", { name: "Groups" }).click();
+  await page.getByRole("button", { name: "Add a group" }).click();
+  await page.getByRole("textbox", { name: /^Name/ }).fill("kids");
+  const networks = page.getByRole("combobox", { name: "Networks" });
+  await networks.fill("198.51.100.0/24");
+  await networks.press("Enter");
+  await page.getByRole("textbox", { name: "Custom rules" }).fill("||games.e2e.test^");
+  // A rewrite for the group only.
+  await page.getByRole("textbox", { name: "Rewrite domain" }).fill("printer.kids");
+  await page.getByRole("textbox", { name: "Rewrite answer" }).fill("192.0.2.77");
+  await page.getByRole("dialog").getByRole("button", { name: "Add", exact: true }).click();
+  // A response feature: rebinding protection, with one more allowed domain.
+  await page.getByLabel("Rebinding protection").getByText("On").click();
+  const domains = page.getByRole("combobox", { name: "Domains allowed private addresses" });
+  await expect(page.getByText("home.arpa", { exact: true })).toBeVisible();
+  await domains.fill("lan");
+  await domains.press("Enter");
+  await page.getByRole("button", { name: "Save" }).click();
+  const main = page.getByRole("main");
+  await expect(main.getByText("kids", { exact: true })).toBeVisible();
+  await expect(main.getByText("198.51.100.0/24")).toBeVisible();
+  await main.getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByRole("dialog").getByText("lan", { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog").getByText("printer.kids → 192.0.2.77")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("link", { name: "Clients" }).click();
+  await page.getByRole("button", { name: "Add a client" }).click();
+  await page.getByRole("textbox", { name: /^Name/ }).fill("Tablet");
+  const ids = page.getByRole("combobox", { name: "Identifiers" });
+  await ids.fill("198.51.100.7");
+  await ids.press("Enter");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(main.getByRole("cell", { name: "Tablet" })).toBeVisible();
+  await expect(main.getByRole("heading", { name: "Seen on the network" })).toBeVisible();
+
+  // The group's rule applies to the client; others are not filtered.
+  await page.getByRole("link", { name: "Check a name" }).click();
+  await page.getByLabel("Domain name").fill("games.e2e.test");
+  await page.getByLabel("Client address").fill("198.51.100.7");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.getByText("Blocked by a rule")).toBeVisible();
+  await expect(main.getByText("Tablet")).toBeVisible();
+  await page.getByLabel("Client address").fill("192.0.2.1");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.getByText("Not filtered")).toBeVisible();
+
+  // A disabled group stops applying, and says why on its card.
+  await page.getByRole("link", { name: "Groups" }).click();
+  await main.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("dialog").getByRole("switch", { name: "Enabled" }).first().click();
+  await page.getByRole("textbox", { name: "Comment" }).fill("off for the holidays");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(main.getByText("disabled", { exact: true })).toBeVisible();
+  await expect(main.getByText("off for the holidays")).toBeVisible();
+  await page.getByRole("link", { name: "Check a name" }).click();
+  await page.getByLabel("Domain name").fill("games.e2e.test");
+  await page.getByLabel("Client address").fill("198.51.100.7");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.getByText("Not filtered")).toBeVisible();
+});
+
+test("blocked services, pause, dark mode, API token, logout", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Blocked services" }).click();
+  await page.getByPlaceholder("Search services").fill("youtube");
+  await page.getByRole("checkbox", { name: "YouTube" }).check();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved")).toBeVisible();
+  await page.getByRole("link", { name: "Check a name" }).click();
+  await page.getByLabel("Domain name").fill("www.youtube.com");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.getByText("Blocked service", { exact: true })).toBeVisible();
+
+  // A whole category at once, then one service back out of it.
+  await page.getByRole("link", { name: "Blocked services" }).click();
+  await page.getByPlaceholder("Search services").fill("");
+  await page.getByRole("checkbox", { name: "Block every service in gaming" }).check();
+  await page.getByRole("button", { name: "gaming" }).click();
+  await page.getByRole("checkbox", { name: "Steam", exact: true }).uncheck();
+  await expect(page.getByRole("checkbox", { name: "Block every service in gaming" })).toHaveAttribute("data-indeterminate", "true");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved").last()).toBeVisible();
+  const check = async (name: string, client: string, verdict: string) => {
+    await page.getByLabel("Domain name").fill(name);
+    await page.getByLabel("Client address").fill(client);
+    await page.getByRole("button", { name: "Check" }).click();
+    await expect(page.getByText(verdict, { exact: true })).toBeVisible();
+  };
+  await page.getByRole("link", { name: "Check a name" }).click();
+  await check("www.minecraft.net", "192.0.2.1", "Blocked service");
+  await check("store.steampowered.com", "192.0.2.1", "Not filtered");
+
+  // A client can choose its own list, even an empty one: it blocks no service.
+  await page.getByRole("link", { name: "Clients" }).click();
+  await page.getByRole("main").getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("dialog").getByText("Choose here", { exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("main").getByText("no services blocked")).toBeVisible();
+  await page.getByRole("link", { name: "Check a name" }).click();
+  await check("www.minecraft.net", "198.51.100.7", "Not filtered");
+
+  await page.getByRole("link", { name: "Dashboard" }).click();
+  await page.getByRole("button", { name: "Pause" }).click();
+  await page.getByRole("menuitem", { name: "10 minutes" }).click();
+  await expect(page.getByText("Paused", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Resume" }).click();
+  await expect(page.getByText("Active", { exact: true })).toBeVisible();
+
+  const html = page.locator("html");
+  const before = await html.getAttribute("data-mantine-color-scheme");
+  await page.getByRole("button", { name: "Toggle color scheme" }).click();
+  await expect(html).not.toHaveAttribute("data-mantine-color-scheme", before ?? "");
+
+  await page.getByRole("button", { name: "Account" }).click();
+  await page.getByRole("menuitem", { name: "Account and API tokens" }).click();
+  await page.getByRole("button", { name: "New API token" }).click();
+  await page.getByRole("textbox", { name: /^Name/ }).fill("e2e script");
+  await page.getByRole("button", { name: "Create" }).click();
+  const token = await page.locator("pre, code").filter({ hasText: /^nrm_/ }).first().textContent();
+  expect(token).toMatch(/^nrm_/);
+  // The token works for the API.
+  const r = await page.request.get("/api/v1/filtering/rules", { headers: { Authorization: `Bearer ${token}` } });
+  expect(r.status()).toBe(200);
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("cell", { name: "e2e script" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Account" }).click();
+  await page.getByRole("menuitem", { name: "Log out" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+});

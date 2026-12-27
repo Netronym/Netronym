@@ -1,0 +1,53 @@
+# Daily checks for newly published vulnerabilities, without waiting for a push: the RustSec
+# advisories against Cargo.lock, and Trivy against the published images (results in the
+# repository's Security tab).
+name: Security
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [latest, latest-minimal]
+    steps:
+      - name: Is the image published
+        id: published
+        run: |
+          if docker manifest inspect "ghcr.io/netronym/netronym:${{ matrix.tag }}" >/dev/null 2>&1; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ghcr.io/netronym/netronym:${{ matrix.tag }} is not published yet"
+          fi
+      - uses: aquasecurity/trivy-action@v0.36.0
+        if: steps.published.outputs.yes == 'true'
+        with:
+          image-ref: ghcr.io/netronym/netronym:${{ matrix.tag }}
+          format: sarif
+          output: trivy.sarif
+          ignore-unfixed: true
+          severity: MEDIUM,HIGH,CRITICAL
+      - uses: github/codeql-action/upload-sarif@v4
+        if: steps.published.outputs.yes == 'true'
+        with:
+          sarif_file: trivy.sarif
+          category: image-${{ matrix.tag }}

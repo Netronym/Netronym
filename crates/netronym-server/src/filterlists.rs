@@ -1,0 +1,656 @@
+//! Filter lists and the `[filtering]` configuration (AdGuard Home
+//! `internal/filtering/{filter.go,rulelist/*}`).
+//!
+//! ```toml
+//! [filtering]
+//! update_interval_hours = 24       # how often lists are checked; 0: only on request
+//! max_list_size_mb = 256           # larger downloads fail
+//! hosts_files = ["/etc/hosts"]     # answered by the filter (default: /etc/hosts); [] for none
+//! rules = ["||ads.example^"]       # global settings: see netronym-filter's Policy
+//!
+//! [[filtering.filter_list]]
+//! id = 1                           # referenced by `lists = [...]` in groups and clients
+//! name = "AdGuard DNS filter"
+//! url = "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt"
+//! kind = "block"                   # block | allow
+//! enabled = true
+//!
+//! [[filtering.group]]              # and [[filtering.client]]: see netronym-filter
+//! name = "kids"
+//! networks = ["192.168.50.0/24"]
+//! ```
+//!
+//! Downloads are cleaned (comments dropped, HTML pages and binary data refused) and kept in
+//! `<data_dir>/filters/<id>.txt` with `<id>.json` holding the validators (`ETag`,
+//! `Last-Modified`) for conditional requests, the times and the last error. A list that fails to
+//! refresh keeps its previous copy. `url` may also be a local file (relative to the
+//! configuration file), read on every refresh.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use netronym_client::http::{Download, HttpSettings, Validators, download};
+use netronym_filter::listfile::parse_list;
+use netronym_filter::{Filtering, FilteringConfig, HostsTable, ListContent, ListKind};
+use serde::{Deserialize, Serialize};
+
+/// The `[filtering]` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilteringSection {
+    #[serde(
+        default = "default_interval",
+        skip_serializing_if = "is_default_interval"
+    )]
+    pub update_interval_hours: u32,
+    #[serde(
+        default = "default_max_size",
+        skip_serializing_if = "is_default_max_size"
+    )]
+    pub max_list_size_mb: u64,
+    /// `None`: the system's hosts file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts_files: Option<Vec<PathBuf>>,
+    #[serde(default, rename = "filter_list", skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<FilterListConfig>,
+    /// Answer Firefox's DoH canary (`use-application-dns.net`) NXDOMAIN, so Firefox keeps using
+    /// this server instead of its own DNS-over-HTTPS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_firefox_doh: bool,
+    /// Answer iCloud Private Relay's names NXDOMAIN, so Apple devices use this server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_icloud_private_relay: bool,
+    #[serde(flatten)]
+    pub config: FilteringConfig,
+}
+
+/// The rules the special-domain switches add (they apply with protection off, as `$dnsrewrite`
+/// rules do).
+fn special_domain_rules(section: &FilteringSection) -> Vec<String> {
+    let mut out = Vec::new();
+    if section.block_firefox_doh {
+        out.push("|use-application-dns.net^$dnsrewrite=NXDOMAIN".to_string());
+    }
+    if section.block_icloud_private_relay {
+        out.push("|mask.icloud.com^$dnsrewrite=NXDOMAIN".to_string());
+        out.push("|mask-h2.icloud.com^$dnsrewrite=NXDOMAIN".to_string());
+    }
+    out
+}
+
+impl Default for FilteringSection {
+    fn default() -> FilteringSection {
+        FilteringSection {
+            update_interval_hours: default_interval(),
+            max_list_size_mb: default_max_size(),
+            hosts_files: None,
+            lists: Vec::new(),
+            block_firefox_doh: false,
+            block_icloud_private_relay: false,
+            config: FilteringConfig::default(),
+        }
+    }
+}
+
+fn default_interval() -> u32 {
+    24
+}
+
+fn default_max_size() -> u64 {
+    256
+}
+
+fn is_default_interval(v: &u32) -> bool {
+    *v == default_interval()
+}
+
+fn is_default_max_size(v: &u64) -> bool {
+    *v == default_max_size()
+}
+
+fn is_block(k: &ListKind) -> bool {
+    *k == ListKind::Block
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// One filter list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FilterListConfig {
+    pub id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `http://`, `https://`, or a local path.
+    pub url: String,
+    #[serde(default = "block", skip_serializing_if = "is_block")]
+    pub kind: ListKind,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    /// A note for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+fn block() -> ListKind {
+    ListKind::Block
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl FilteringSection {
+    /// Makes local paths absolute against `base` (the configuration file's directory).
+    pub fn resolve_paths(&mut self, base: &Path) {
+        for l in &mut self.lists {
+            if !is_remote(&l.url) {
+                let p = Path::new(l.url.strip_prefix("file://").unwrap_or(&l.url));
+                if p.is_relative() {
+                    l.url = base.join(p).to_string_lossy().into_owned();
+                }
+            }
+        }
+        if let Some(files) = &mut self.hosts_files {
+            for f in files.iter_mut().filter(|f| f.is_relative()) {
+                *f = base.join(&*f);
+            }
+        }
+    }
+
+    /// The hosts files to read.
+    pub fn hosts_paths(&self) -> Vec<PathBuf> {
+        match &self.hosts_files {
+            Some(f) => f.clone(),
+            None if cfg!(unix) => vec![PathBuf::from("/etc/hosts")],
+            None => Vec::new(),
+        }
+    }
+}
+
+fn is_remote(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// What is remembered about a list between refreshes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ListMeta {
+    /// The URL the copy came from; a changed URL refreshes from scratch.
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    /// Unix seconds of the last refresh attempt.
+    #[serde(default)]
+    pub checked: u64,
+    /// Unix seconds of the last change of content.
+    #[serde(default)]
+    pub updated: u64,
+    #[serde(default)]
+    pub rule_lines: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub checksum: u32,
+    /// The last refresh's error, if it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The outcome of refreshing one list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// Not due yet.
+    Skipped,
+    /// The server answered 304, or the content is the same.
+    Unchanged,
+    /// New content.
+    Updated { rule_lines: usize },
+    /// The previous copy (if any) stays.
+    Failed(String),
+}
+
+/// Keeps the copies of the filter lists.
+#[derive(Debug)]
+pub struct ListStore {
+    dir: PathBuf,
+    lists: Vec<FilterListConfig>,
+    interval: Option<Duration>,
+    max_size: usize,
+}
+
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(3600);
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl ListStore {
+    pub fn new(data_dir: &Path, section: &FilteringSection) -> Result<ListStore, String> {
+        let mut ids = std::collections::HashSet::new();
+        for l in &section.lists {
+            if !ids.insert(l.id) {
+                return Err(format!("filter list id {} is used twice", l.id));
+            }
+            if l.id == 0 || l.id >= netronym_filter::filtering::MAX_LIST_ID {
+                return Err(format!("filter list id {} is out of range", l.id));
+            }
+            if l.url.contains("://") && !is_remote(&l.url) && !l.url.starts_with("file://") {
+                return Err(format!("filter list {}: unsupported URL {:?}", l.id, l.url));
+            }
+        }
+        Ok(ListStore {
+            dir: data_dir.join("filters"),
+            lists: section.lists.clone(),
+            interval: (section.update_interval_hours > 0)
+                .then(|| Duration::from_secs(u64::from(section.update_interval_hours) * 3600)),
+            max_size: usize::try_from(section.max_list_size_mb.saturating_mul(1 << 20))
+                .unwrap_or(usize::MAX),
+        })
+    }
+
+    /// The configured lists.
+    pub fn lists(&self) -> &[FilterListConfig] {
+        &self.lists
+    }
+
+    /// The download size limit, bytes.
+    pub fn max_size(&self) -> usize {
+        self.max_size
+    }
+
+    fn text_path(&self, id: u32) -> PathBuf {
+        self.dir.join(format!("{id}.txt"))
+    }
+
+    fn meta_path(&self, id: u32) -> PathBuf {
+        self.dir.join(format!("{id}.json"))
+    }
+
+    /// What is remembered about list `id`.
+    pub fn meta(&self, id: u32) -> Option<ListMeta> {
+        let text = std::fs::read_to_string(self.meta_path(id)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// The cached copies, by id (empty for lists never downloaded).
+    pub fn cached(&self) -> BTreeMap<u32, String> {
+        self.lists
+            .iter()
+            .map(|l| {
+                (
+                    l.id,
+                    std::fs::read_to_string(self.text_path(l.id)).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    fn write_atomic(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        std::fs::write(&tmp, data)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    fn save_meta(&self, id: u32, meta: &ListMeta) {
+        let json = serde_json::to_vec_pretty(meta).unwrap_or_default();
+        if let Err(e) = self.write_atomic(&self.meta_path(id), &json) {
+            tracing::warn!(list = id, error = %e, "cannot save filter list state");
+        }
+    }
+
+    /// Refreshes the enabled lists that are due (all of them with `force`), or only `only`.
+    pub async fn refresh(
+        &self,
+        http: &HttpSettings,
+        force: bool,
+        only: Option<&[u32]>,
+    ) -> Vec<(u32, RefreshOutcome)> {
+        let mut out = Vec::new();
+        for l in &self.lists {
+            if only.is_some_and(|ids| !ids.contains(&l.id)) || (only.is_none() && !l.enabled) {
+                continue;
+            }
+            let outcome = self.refresh_one(l, http, force).await;
+            match &outcome {
+                RefreshOutcome::Failed(e) => {
+                    tracing::warn!(list = l.id, url = %l.url, error = %e, "filter list refresh failed")
+                }
+                RefreshOutcome::Updated { rule_lines } => {
+                    tracing::info!(list = l.id, rule_lines, "filter list updated")
+                }
+                _ => {}
+            }
+            out.push((l.id, outcome));
+        }
+        out
+    }
+
+    async fn refresh_one(
+        &self,
+        l: &FilterListConfig,
+        http: &HttpSettings,
+        force: bool,
+    ) -> RefreshOutcome {
+        let mut meta = self
+            .meta(l.id)
+            .filter(|m| m.source == l.url)
+            .unwrap_or(ListMeta {
+                source: l.url.clone(),
+                ..Default::default()
+            });
+        let have_copy = self.text_path(l.id).exists();
+        let elapsed = now_secs().saturating_sub(meta.checked);
+        let due = force
+            || match (have_copy, &meta.error) {
+                (false, None) => true,
+                // After a failure, retry hourly (sooner than a long interval).
+                (_, Some(_)) => elapsed >= RETRY_AFTER_FAILURE.as_secs(),
+                (true, None) => self.interval.is_some_and(|iv| elapsed >= iv.as_secs()),
+            };
+        if !due {
+            return RefreshOutcome::Skipped;
+        }
+        meta.checked = now_secs();
+        let fetched = if is_remote(&l.url) {
+            let validators = if have_copy {
+                Validators {
+                    etag: meta.etag.clone(),
+                    last_modified: meta.last_modified.clone(),
+                }
+            } else {
+                Validators::default()
+            };
+            match download(&l.url, &validators, http).await {
+                Ok(Download::NotModified) => Ok(None),
+                Ok(Download::Body { body, validators }) => Ok(Some((body, validators))),
+                Err(e) => Err(e.to_string()),
+            }
+        } else {
+            let path = l.url.strip_prefix("file://").unwrap_or(&l.url);
+            match std::fs::metadata(path) {
+                Ok(m) if m.len() as usize > self.max_size => {
+                    Err(format!("{path} exceeds {} bytes", self.max_size))
+                }
+                Ok(_) => std::fs::read(path)
+                    .map(|b| Some((b, Validators::default())))
+                    .map_err(|e| format!("{path}: {e}")),
+                Err(e) => Err(format!("{path}: {e}")),
+            }
+        };
+        let outcome = match fetched {
+            Ok(None) => RefreshOutcome::Unchanged,
+            Ok(Some((body, validators))) => match parse_list(&body) {
+                Err(e) => RefreshOutcome::Failed(e.to_string()),
+                Ok(parsed)
+                    if have_copy
+                        && parsed.checksum == meta.checksum
+                        && parsed.rule_lines == meta.rule_lines =>
+                {
+                    meta.etag = validators.etag;
+                    meta.last_modified = validators.last_modified;
+                    RefreshOutcome::Unchanged
+                }
+                Ok(parsed) => {
+                    match self.write_atomic(&self.text_path(l.id), parsed.text.as_bytes()) {
+                        Err(e) => RefreshOutcome::Failed(format!("saving: {e}")),
+                        Ok(()) => {
+                            meta.etag = validators.etag;
+                            meta.last_modified = validators.last_modified;
+                            meta.updated = meta.checked;
+                            meta.rule_lines = parsed.rule_lines;
+                            meta.title = parsed.title;
+                            meta.checksum = parsed.checksum;
+                            RefreshOutcome::Updated {
+                                rule_lines: parsed.rule_lines,
+                            }
+                        }
+                    }
+                }
+            },
+            Err(e) => RefreshOutcome::Failed(e),
+        };
+        meta.error = match &outcome {
+            RefreshOutcome::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        self.save_meta(l.id, &meta);
+        outcome
+    }
+}
+
+/// Reads the hosts files (missing ones are skipped with a warning).
+pub fn read_hosts(paths: &[PathBuf]) -> (HostsTable, Vec<String>) {
+    let mut table = HostsTable::default();
+    let mut texts = Vec::new();
+    for p in paths {
+        match std::fs::read_to_string(p) {
+            Ok(t) => {
+                table.add(&t);
+                texts.push(t);
+            }
+            Err(e) => tracing::warn!(path = %p.display(), error = %e, "cannot read hosts file"),
+        }
+    }
+    (table, texts)
+}
+
+/// Checks the custom upstream server addresses of every level.
+fn validate_upstreams(config: &FilteringConfig) -> Result<(), String> {
+    let levels = std::iter::once(("global settings".to_string(), &config.global))
+        .chain(
+            config
+                .groups
+                .iter()
+                .map(|g| (format!("group {:?}", g.name), &g.policy)),
+        )
+        .chain(
+            config
+                .clients
+                .iter()
+                .map(|c| (format!("client {:?}", c.name), &c.policy)),
+        );
+    for (what, p) in levels {
+        if let Some(servers) = &p.upstreams {
+            if servers.is_empty() {
+                return Err(format!("{what}: upstreams is empty"));
+            }
+            crate::recursion::parse_upstreams(servers).map_err(|e| format!("{what}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds the filtering state from the cached lists and the hosts files.
+pub fn build(section: &FilteringSection, store: &ListStore) -> Result<Filtering, String> {
+    let cached = store.cached();
+    let contents: Vec<ListContent<'_>> = store
+        .lists()
+        .iter()
+        .map(|l| ListContent {
+            id: l.id,
+            kind: l.kind,
+            enabled: l.enabled,
+            text: cached.get(&l.id).map_or("", String::as_str),
+        })
+        .collect();
+    let (hosts, _) = read_hosts(&section.hosts_paths());
+    let special = special_domain_rules(section);
+    let f = if special.is_empty() {
+        Filtering::new(&section.config, &contents, hosts)?
+    } else {
+        let mut config = section.config.clone();
+        config.global.rules.extend(special);
+        Filtering::new(&config, &contents, hosts)?
+    };
+    for (id, stats) in &f.filter().block.stats().lists {
+        if stats.invalid > 0 && *id < netronym_filter::filtering::MAX_LIST_ID && *id != 0 {
+            tracing::debug!(
+                list = id,
+                invalid = stats.invalid,
+                "filter list has invalid lines"
+            );
+        }
+    }
+    Ok(f)
+}
+
+/// The list store of a [`FilterService`] configuration.
+#[derive(Debug)]
+pub struct StoreRef(Arc<(FilteringSection, ListStore)>);
+
+impl std::ops::Deref for StoreRef {
+    type Target = ListStore;
+
+    fn deref(&self) -> &ListStore {
+        &self.0.1
+    }
+}
+
+/// The current filtering state, rebuilt when lists or hosts files change.
+#[derive(Debug)]
+pub struct FilterService {
+    server_domain: netronym_proto::Name,
+    data_dir: PathBuf,
+    /// The configuration and its list store, replaced together by [`FilterService::reconfigure`].
+    config: RwLock<Arc<(FilteringSection, ListStore)>>,
+    current: RwLock<Arc<Filtering>>,
+    /// Wakes the updater (after a reconfiguration, to fetch new lists at once).
+    wake: tokio::sync::Notify,
+}
+
+impl FilterService {
+    /// `server_domain` names the SOA of blocked answers.
+    pub fn new(
+        data_dir: &Path,
+        section: FilteringSection,
+        server_domain: netronym_proto::Name,
+    ) -> Result<FilterService, String> {
+        let store = ListStore::new(data_dir, &section)?;
+        validate_upstreams(&section.config)?;
+        let current = RwLock::new(Arc::new(build(&section, &store)?));
+        Ok(FilterService {
+            server_domain,
+            data_dir: data_dir.to_path_buf(),
+            config: RwLock::new(Arc::new((section, store))),
+            current,
+            wake: tokio::sync::Notify::new(),
+        })
+    }
+
+    /// The name used in the SOA of blocked answers.
+    pub fn server_domain(&self) -> &netronym_proto::Name {
+        &self.server_domain
+    }
+
+    /// The filtering state for new queries.
+    pub fn current(&self) -> Arc<Filtering> {
+        self.current
+            .read()
+            .map_or_else(|p| p.into_inner().clone(), |g| g.clone())
+    }
+
+    fn config(&self) -> Arc<(FilteringSection, ListStore)> {
+        self.config
+            .read()
+            .map_or_else(|p| p.into_inner().clone(), |g| g.clone())
+    }
+
+    /// The current configuration.
+    pub fn section(&self) -> FilteringSection {
+        self.config().0.clone()
+    }
+
+    /// The list store of the current configuration.
+    pub fn store(&self) -> StoreRef {
+        StoreRef(self.config())
+    }
+
+    /// Replaces the configuration (a reload): the new state is built from the cached lists at
+    /// once (the protection pause carries over), and lists not downloaded yet are fetched by the
+    /// updater right away. On an error nothing changes.
+    pub fn reconfigure(&self, section: FilteringSection) -> Result<bool, String> {
+        if self.config().0 == section {
+            return Ok(false);
+        }
+        let store = ListStore::new(&self.data_dir, &section)?;
+        validate_upstreams(&section.config)?;
+        let f = build(&section, &store)?;
+        f.pause_protection(self.current().paused_until());
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new((section, store));
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(f);
+        self.wake.notify_one();
+        Ok(true)
+    }
+
+    /// Refreshes the lists that are due and rebuilds the state if anything changed. Settings
+    /// (protection pause) carry over to the new state.
+    pub async fn refresh(&self, http: &HttpSettings, force: bool) -> Vec<(u32, RefreshOutcome)> {
+        let config = self.config();
+        let report = config.1.refresh(http, force, None).await;
+        if report
+            .iter()
+            .any(|(_, o)| matches!(o, RefreshOutcome::Updated { .. }))
+        {
+            self.rebuild();
+        }
+        report
+    }
+
+    /// Rebuilds from the cached lists and the hosts files.
+    pub fn rebuild(&self) {
+        let config = self.config();
+        match build(&config.0, &config.1) {
+            Ok(f) => {
+                f.pause_protection(self.current().paused_until());
+                *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(f);
+                tracing::info!(
+                    rules = self.current().filter().block.rule_count(),
+                    "filtering rules reloaded"
+                );
+            }
+            Err(e) => tracing::warn!(error = %e, "filtering not reloaded"),
+        }
+    }
+
+    /// Refreshes on the configured interval (checking every 10 minutes which lists are due, and
+    /// at once after a reconfiguration) and re-reads changed hosts files.
+    pub fn spawn_updater(self: &Arc<Self>, http: HttpSettings) -> tokio::task::JoinHandle<()> {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut hosts_seen = read_hosts(&this.config().0.hosts_paths()).1;
+            let mut tick = tokio::time::interval(Duration::from_secs(600));
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = this.wake.notified() => {}
+                }
+                let config = this.config();
+                let http = HttpSettings {
+                    max_size: config.1.max_size(),
+                    ..http.clone()
+                };
+                let report = config.1.refresh(&http, false, None).await;
+                let lists_changed = report
+                    .iter()
+                    .any(|(_, o)| matches!(o, RefreshOutcome::Updated { .. }));
+                let hosts_now = read_hosts(&config.0.hosts_paths()).1;
+                if lists_changed || hosts_now != hosts_seen {
+                    hosts_seen = hosts_now;
+                    this.rebuild();
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

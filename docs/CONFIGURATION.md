@@ -1,0 +1,1011 @@
+# Configuration reference
+
+Netronym reads one TOML file, `/etc/netronym/netronym.toml` by default (`netronymd -c FILE` or
+`--config FILE` picks another). Every setting is optional; the default is shown in the tables
+below, and a missing file section means all of its defaults. Unknown keys are errors. Relative
+paths are relative to the directory of the configuration file. The web UI and the HTTP API
+write their changes back into this file, keeping comments, order and formatting (`toml_edit`),
+so the file stays the one place settings live. `SIGHUP` (`systemctl reload netronym`) re-reads
+the file: it is checked in full first, and if anything is wrong nothing changes and the error
+is logged; settings that can apply live do so at once, and the log names any changed setting
+that needs a restart. Each section below says which applies. `netronymd --check` validates the
+configuration, the zone store and the zone files, then exits. On the very first start, when the
+file does not exist, `netronymd` writes one from environment variables; see
+[ENVIRONMENT.md](ENVIRONMENT.md).
+
+Types: *address* is `IP:port` (`"0.0.0.0:53"`, `"[::]:53"`); *network* is an address or CIDR
+network (`"192.168.0.0/16"`); an *ACL* is a list of networks where a leading `!` denies
+(`["192.168.0.0/16", "!192.168.1.1"]`, first match wins); *name server address* is any of
+`"1.1.1.1"`, `"[2606:4700::1111]:53"`, `"dns.example (192.0.2.1)"`, `"tcp://..."`,
+`"tls://..."`, `"https://..."`, `"quic://..."`.
+
+## Top level: listeners and server
+
+These keys sit at the top of the file, before any `[section]`.
+
+Reload: `locally_served_zones` and `trusted_proxies` apply live; everything else here needs a
+restart.
+
+Every listener list (here, the encrypted listeners, `[http]` and `[block_page]`) takes
+addresses (`192.0.2.1:53`, `[::]:53`) or `iface:NAME:PORT`, which stands for every address
+the interface has when the configuration is loaded (IPv6 link-local addresses left out); a
+missing interface, or one without addresses, is a configuration error. Addresses added to the
+interface later need a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `listen` | list of addresses | `["0.0.0.0:53", "[::]:53"]` | Addresses to serve plain DNS on, UDP and TCP on each. `[]` serves encrypted DNS only, when one of the encrypted listeners is set (`netronymd healthcheck` needs a plain listener). |
+| `data_dir` | string (path) | `"/var/lib/netronym"` | Server state: the zone store (`<data_dir>/zones`), filter lists, query log, cache file, DHCP leases, users. |
+| `server_domain` | string | none | The server's own domain name, used as the SOA MNAME of zones it creates and as the default TLS server name. Unset: the host name in lower case, or `dns-server-1` when that is not a valid domain name. |
+| `udp_payload_size` | integer | `1232` | EDNS UDP payload size advertised and used. At least 512. |
+| `tcp_receive_timeout_ms` | integer | `10000` | Idle time allowed between requests on a TCP connection, milliseconds. |
+| `tcp_send_timeout_ms` | integer | `10000` | Time allowed to send a TCP response, milliseconds. |
+| `max_concurrent_requests` | integer | `4096` | Requests processed at once across all listeners; UDP requests over the limit are dropped, TCP connections wait. At least 1. |
+| `max_tcp_connections` | integer | `1024` | Open TCP connections across all listeners. At least 1. |
+| `tcp_pipeline_depth` | integer | `32` | Pipelined requests in flight per TCP connection (RFC 7766). At least 1. |
+| `listen_backlog` | integer | `100` | Pending connections per TCP listener. At least 1. |
+| `udp_receive_buffer_kb` | integer | `2048` | Receive buffer of the UDP listener sockets, KiB; 0 keeps the OS default. Otherwise 8 to 65536; Linux caps it at `net.core.rmem_max`. |
+| `udp_send_buffer_kb` | integer | `2048` | Send buffer of the UDP listener sockets, KiB; 0 keeps the OS default. Otherwise 8 to 65536; Linux caps it at `net.core.wmem_max`. |
+| `dnssec_validation` | boolean | `true` | Validate DNSSEC in recursive resolution (RFC 4035). |
+| `root_trust_anchors` | string (path) | none | A `root-anchors.xml` file in IANA's format replacing the built-in root trust anchors. It must hold at least one key digest valid now. |
+| `root_trust_anchor_updates` | boolean | `true` | Follow root KSK rollovers automatically (RFC 5011), keeping learned keys in `<data_dir>/root-anchors.json`. |
+| `cookies` | string | `"on"` | DNS Cookies (RFC 7873): `on` answers cookies, `off` ignores them, `required` makes UDP requests without a valid server cookie get BADCOOKIE or a truncated reply that sends them to TCP. |
+| `cookie_secret` | string | none | Server cookie secret, 32 hex digits; servers behind one anycast address should share it. Unset: random on every start. |
+| `cookie_previous_secret` | string | none | A previous secret, 32 hex digits, still accepted during a rollover (RFC 9018). |
+| `locally_served_zones` | boolean | `true` | Answer special-use names locally: `localhost`, private reverse zones, `home.arpa`, `.test` and similar. |
+| `trusted_proxies` | ACL | `[]` | Proxies and load balancers whose client address information is trusted: an EDNS Client Subnet option with a full-length prefix (/32 or /128) from them names the client. Also the only clients `proxy_listen` serves. |
+
+The encrypted and proxy listeners (`dot_listen`, `doh_listen`, ...) are also top-level keys; see
+[Encrypted DNS listeners](#encrypted-dns-listeners-and-tls).
+
+```toml
+listen = ["0.0.0.0:53", "[::]:53"]
+data_dir = "/var/lib/netronym"
+server_domain = "dns1.example.com"
+udp_payload_size = 1232
+dnssec_validation = true
+root_trust_anchor_updates = true
+cookies = "on"
+cookie_secret = "0123456789abcdef0123456789abcdef"
+listen_backlog = 100
+udp_receive_buffer_kb = 2048
+udp_send_buffer_kb = 2048
+locally_served_zones = true
+trusted_proxies = ["10.0.0.5"]
+```
+
+## [recursion]
+
+The iterative resolver. Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `mode` | string | `"allow-only-for-private-networks"` | Who may use recursion: `deny`, `allow`, `allow-only-for-private-networks` or `use-specified-network-acl`. |
+| `acl` | ACL | `[]` | The networks allowed (or, with `!`, denied) recursion when `mode = "use-specified-network-acl"`. |
+| `qname_minimization` | boolean | `true` | Send only the labels each server needs (RFC 9156). |
+| `randomize_name` | boolean | `false` | Randomize the letter case of names sent upstream (0x20 encoding). |
+| `ipv6` | string | `"disabled"` | Use IPv6 to reach name servers: `disabled`, `enabled` or `preferred`. |
+| `retries` | integer | `2` | Retries per name server. |
+| `timeout_ms` | integer | `1500` | Wait for one name server's answer, milliseconds. |
+| `concurrency` | integer | `2` | Name servers queried at once. At least 1. |
+| `max_stack_count` | integer | `16` | Maximum depth of nested resolutions (for name server names, CNAMEs). At least 1. |
+| `client_timeout_ms` | integer | `2000` | How long a client waits for a resolution before getting SERVFAIL (or a stale answer), milliseconds. |
+| `root_servers` | list of strings | `[]` | Replaces the built-in root hints; `"ip"` or `"ip:port"`. |
+| `local_root` | boolean | `false` | Keep a verified local copy of the root zone and resolve from it (RFC 8806). |
+| `local_root_sources` | list of strings | `[]` | Where to transfer the root zone from (`"ip"` or `"ip:port"`). Empty: ICANN's root zone transfer service and the root servers that allow AXFR. |
+| `max_concurrent_resolutions_per_core` | integer | `100` | Resolutions running at once per CPU core; 50 times as many may wait. At least 1. |
+| `source_ipv4` | address | none | The local IPv4 address queries to name servers and forwarders (all transports) are sent from; it must be an address of this host. Unset: the OS chooses. |
+| `source_ipv6` | address | none | The same for IPv6. |
+
+```toml
+[recursion]
+mode = "use-specified-network-acl"
+acl = ["192.168.0.0/16", "!192.168.1.1"]
+qname_minimization = true
+ipv6 = "disabled"
+local_root = false
+max_concurrent_resolutions_per_core = 100
+```
+
+## [forwarding]
+
+With forwarders set, every name not hosted here is resolved through them instead of from the
+root. Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `forwarders` | list of name server addresses | `[]` | The forwarders, in any name server address form (plain, `tcp://`, `tls://`, `https://`, `quic://`). |
+| `concurrent` | boolean | `true` | Query the forwarders together and take the first answer; `false` tries them in order. |
+| `retries` | integer | `3` | Retries per forwarder. |
+| `timeout_ms` | integer | `2000` | Wait for one forwarder's answer, milliseconds. |
+| `concurrency` | integer | `2` | Forwarders queried at once when `concurrent` is on. At least 1. With more forwarders than this, the fastest (by measured response time) are asked first, and a random order is tried 5% of the time to keep the measurements current: AdGuard Home's load balancing. |
+| `fallback` | list of name server addresses | `[]` | Asked when the forwarders, or resolution from the root, give no answer (SERVFAIL, REFUSED, a timeout). |
+| `private_ptr_upstreams` | list of name server addresses | `[]` | Reverse lookups of private addresses (RFC 1918, CGNAT, link-local, loopback, ULA) go here instead, usually to the router, which knows its DHCP clients' names. These names also name clients in the query log. Zones hosted here still answer first. |
+| `forward_single_label` | boolean | `true` | Forward names without a dot (`nas.`); `false` answers them NXDOMAIN so local names never leak upstream (Pi-hole's `domainNeeded`). |
+| `bogus_nxdomain` | list of addresses or networks | `[]` | Answers holding one of these addresses become NXDOMAIN (for upstreams that answer unknown names with an advertising server). |
+| `local_domains` | list of domains | `[]` | Domains never forwarded or resolved (`lan`, `home.arpa`): names under them that zones, rewrites and hosts files here do not answer get NXDOMAIN (Pi-hole's local domain). |
+
+The settings page has a "Test the upstream servers" button (`POST /api/v1/tools/test-upstreams`)
+that asks each forwarder and fallback server for `example.com`.
+
+```toml
+[forwarding]
+forwarders = ["1.1.1.1", "tls://dns.quad9.net", "https://cloudflare-dns.com/dns-query"]
+concurrent = true
+fallback = ["9.9.9.9"]
+private_ptr_upstreams = ["192.168.1.1"]
+```
+
+## [proxy]
+
+An outgoing proxy for resolution, forwarders and filter list downloads. Off unless the section is present. Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `type` | string | required | `socks5` (carries UDP when the proxy supports UDP ASSOCIATE, so Tor works) or `http` (CONNECT; TCP only, so UDP queries go over TCP). |
+| `address` | string | required | Host name or address with the port. |
+| `username`, `password` | strings | none | Proxy credentials. The password shows as `********` in the settings API. |
+| `bypass` | list of strings | loopback, link-local, `localhost` | Destinations reached directly: addresses, networks and domains (with their subdomains). |
+
+With a proxy, forwarder host names are resolved by the proxy (so `.onion` forwarders work).
+Conditional forwarder zones (FWD records) can still set or turn off their own proxy.
+
+```toml
+[proxy]
+type = "socks5"
+address = "127.0.0.1:9050"
+bypass = ["192.168.0.0/16", "lan"]
+```
+
+## [cache]
+
+The resolver cache. Reload: needs a restart. The Cache page (and `GET /api/v1/cache`) browses
+it by name; a name and everything below it can be removed, or the whole cache flushed.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `maximum_entries` | integer | `10000` | Maximum cached entries; 0 means no limit. |
+| `minimum_ttl` | integer | `10` | Records are cached for at least this many seconds. |
+| `maximum_ttl` | integer | `604800` | Records are cached for at most this many seconds (7 days). |
+| `negative_ttl` | integer | `300` | Seconds NXDOMAIN and NODATA answers without an SOA are cached; with an SOA, its minimum (RFC 2308) applies. |
+| `failure_ttl` | integer | `10` | Seconds failed resolutions (SERVFAIL, failed DNSSEC validation) are cached. |
+| `serve_stale` | boolean | `true` | Answer from expired records when resolution fails (RFC 8767). |
+| `serve_stale_ttl` | integer | `259200` | How long expired records are kept for serve-stale, seconds (3 days). |
+| `serve_stale_answer_ttl` | integer | `30` | TTL given to stale answers, seconds. |
+| `serve_stale_reset_ttl` | integer | `30` | When refreshing a stale answer fails, its stale expiry is pushed out by this many seconds. |
+| `serve_stale_max_wait_ms` | integer | `1800` | How long to wait for a fresh answer before serving stale data, milliseconds. |
+| `prefetch` | boolean | `true` | Refresh popular records before they expire. |
+| `prefetch_eligibility` | integer | `2` | Minimum original TTL, seconds, for an answer to be prefetched. |
+| `prefetch_trigger` | integer | `9` | Prefetch when the remaining TTL drops to this many seconds. |
+| `aggressive_nsec` | boolean | `true` | With DNSSEC validation on, answer NXDOMAIN/NODATA from validated NSEC/NSEC3 records already cached (RFC 8198). |
+| `save` | boolean | `true` | Save the cache to `<data_dir>/cache.bin` on shutdown and load it at start. |
+
+```toml
+[cache]
+maximum_entries = 10000
+serve_stale = true
+prefetch = true
+aggressive_nsec = true
+save = true
+```
+
+## [ecs]
+
+EDNS Client Subnet (RFC 7871) sent to name servers. Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Send the client's subnet upstream. |
+| `ipv4_prefix` | integer | `24` | Prefix length sent for IPv4 clients, 0 to 32. |
+| `ipv6_prefix` | integer | `56` | Prefix length sent for IPv6 clients, 0 to 128. |
+| `ipv4_override` | string | none | An IPv4 network sent instead of the client's (`"203.0.113.0/24"`). |
+| `ipv6_override` | string | none | An IPv6 network sent instead of the client's. |
+
+## [authoritative]
+
+Settings for hosted zones. Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `zone_transfer_allowed_networks` | list of networks | `[]` | Networks allowed to transfer every zone, regardless of zone settings. |
+| `notify_allowed_networks` | list of networks | `[]` | Networks whose NOTIFY is accepted for any secondary zone. |
+| `min_soa_refresh` | integer | `300` | Minimum seconds between refreshes of secondary and stub zones. |
+| `min_soa_retry` | integer | `300` | Minimum seconds between retries of zone refreshes and NOTIFY. |
+| `xfr_tls_ca` | string (path) | none | PEM file of CA certificates trusted for XFR-over-TLS primaries, in addition to the system roots. |
+| `dnssec_timer_interval` | integer | `900` | Seconds between DNSSEC maintenance passes (key state changes, signature refresh). |
+| `default_record_ttl` | integer | `3600` | TTL of records added without one. |
+| `default_ns_record_ttl` | integer | `14400` | TTL of a new primary zone's NS record. |
+| `default_soa_record_ttl` | integer | `900` | TTL and minimum of a new primary zone's SOA. |
+| `responsible_person` | string | none | A new primary zone's SOA RNAME, as a mailbox (`hostmaster@example.com`) or domain. Unset: `hostadmin.<zone>`. |
+| `soa_serial_date_scheme` | boolean | `false` | New primary zones number their SOA serials `YYYYMMDDnn`. |
+
+```toml
+[authoritative]
+zone_transfer_allowed_networks = []
+notify_allowed_networks = []
+min_soa_refresh = 300
+min_soa_retry = 300
+xfr_tls_ca = "ca.pem"
+dnssec_timer_interval = 900
+responsible_person = "hostmaster@example.com"
+soa_serial_date_scheme = false
+```
+
+## [[zone]]
+
+Zones loaded from zone files as primary zones on every start; the file is never written back.
+Zones managed at runtime (web UI, API, `netronymd zone ...`) live in the zone store
+(`<data_dir>/zones`) instead, and `netronymd zone import` moves a zone file there. A zone may
+not be both in the store and in a `[[zone]]`. Reload: needs a restart.
+
+`name` and `file` are required. All other keys are zone options, set next to them; unset options
+keep the zone's defaults (shown for primary zones). The same options can be set on store zones
+with `netronymd zone set`. Options for secondary, stub and catalog zones are accepted here but
+only matter for zones of that kind.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The zone's name. |
+| `file` | string (path) | required | The zone file (RFC 1035 master format). |
+| `query_access` | string | `"allow"` | Who may query the zone: `deny`, `allow`, `allow-only-private-networks`, `allow-only-zone-name-servers`, `use-specified-network-acl`, `allow-zone-name-servers-and-use-specified-network-acl`. |
+| `query_access_acl` | ACL | `[]` | The ACL for the `use-specified-network-acl` query access modes. |
+| `zone_transfer` | string | `"allow-only-zone-name-servers"` | Who may transfer the zone: `deny`, `allow`, `allow-only-zone-name-servers`, `use-specified-network-acl`, `allow-zone-name-servers-and-use-specified-network-acl`. (Non-primary zones default to `deny`.) |
+| `zone_transfer_acl` | ACL | `[]` | The ACL for the `use-specified-network-acl` transfer modes. |
+| `zone_transfer_tsig_key_names` | list of strings | `[]` | When set, transfers must be signed by one of these `[[tsig_key]]` names. |
+| `notify` | string | `"zone-name-servers"` | Where NOTIFY goes on change: `none`, `zone-name-servers`, `specified-name-servers`, `both-zone-and-specified-name-servers`, `separate-name-servers-for-catalog-and-member-zones` (catalog zones). (Non-primary zones default to `none`.) |
+| `notify_name_servers` | list of IP addresses | `[]` | The servers for the `specified` notify modes. |
+| `notify_secondary_catalog_name_servers` | list of IP addresses | `[]` | Catalog zones with `notify = "separate-name-servers-for-catalog-and-member-zones"`: where the catalog itself is announced. |
+| `primary_name_servers` | list of strings | `[]` | Secondary and stub zones: primary addresses (`"192.0.2.1"`, `"ns1.example.com"`, `"192.0.2.1:5353"`). |
+| `primary_zone_transfer_protocol` | string | `"tcp"` | Secondary zones: `tcp` or `tls` (XFR-over-TLS, RFC 9103). |
+| `primary_zone_transfer_tsig_key_name` | string | none | Secondary zones: the TSIG key signing transfers from the primary; `""` for none. |
+| `validate_zone` | boolean | `false` | Secondary zones: verify the ZONEMD digest (RFC 8976) after each transfer. |
+| `publish_zonemd` | boolean | `false` | Primary zones: publish a ZONEMD digest (RFC 8976), updated with every change. |
+| `catalog` | string | none | The catalog zone (RFC 9432) this zone is a member of; `""` to leave it. Members use the catalog's query access, zone transfer and notify settings unless overridden. |
+| `override_catalog_query_access` | boolean | `false` | Keep the zone's own query access instead of the catalog's. |
+| `override_catalog_zone_transfer` | boolean | `false` | Keep the zone's own zone transfer settings instead of the catalog's. |
+| `override_catalog_notify` | boolean | `false` | Keep the zone's own notify settings instead of the catalog's. |
+| `update` | string | `"deny"` | Who may send dynamic updates (RFC 2136); same values as `zone_transfer`. Secondary zones forward updates to the primary. |
+| `update_acl` | ACL | `[]` | The ACL for the `use-specified-network-acl` update modes. |
+| `update_policies` | table | `{}` | TSIG key name → domain (`host.example.com` or `*.example.com`) → allowed record types (`"ANY"` for all). With any policy set, updates must be signed by one of these keys. |
+
+```toml
+[[zone]]
+name = "example.com"
+file = "zones/example.com.zone"
+zone_transfer = "use-specified-network-acl"
+zone_transfer_acl = ["192.0.2.0/24"]
+zone_transfer_tsig_key_names = ["xfr.example.com"]
+notify = "specified-name-servers"
+notify_name_servers = ["192.0.2.2"]
+query_access = "allow"
+update = "use-specified-network-acl"
+update_acl = ["192.0.2.0/24"]
+update_policies = { "xfr.example.com" = { "*.dyn.example.com" = ["A", "AAAA"] } }
+publish_zonemd = true
+```
+
+## [[tsig_key]]
+
+TSIG keys (RFC 8945) for zone transfers, NOTIFY and dynamic updates. Generate one with
+`netronymd tsig generate NAME [ALGORITHM]`. Reload: applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The key name, a domain name; must be unique (case-insensitive). |
+| `algorithm` | string | required | `hmac-md5`, `hmac-sha1`, `hmac-sha224`, `hmac-sha256`, `hmac-sha256-128`, `hmac-sha384`, `hmac-sha384-192`, `hmac-sha512` or `hmac-sha512-256` (case-insensitive). |
+| `secret` | string | required | The secret in base64; a value that is not valid base64 is used as UTF-8 text. Must not be empty. |
+
+```toml
+[[tsig_key]]
+name = "xfr.example.com"
+algorithm = "hmac-sha256"
+secret = "c2VjcmV0LWtleS1mb3ItZXhhbXBsZQ=="
+```
+
+## Encrypted DNS listeners and [tls]
+
+The listener lists are top-level keys. DoT, DoH, DoQ and DoH3 need a `[tls]` section. Reload: the
+listeners and QUIC settings need a restart; changes to `[tls]` apply live (adding or removing
+the section needs a restart), and renewed certificate files are picked up within a minute
+without any reload.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `dot_listen` | list of addresses | `[]` | DNS-over-TLS listeners (RFC 7858), usually port 853. |
+| `doh_listen` | list of addresses | `[]` | DNS-over-HTTPS listeners (RFC 8484), path `/dns-query`, usually port 443. |
+| `doq_listen` | list of addresses | `[]` | DNS-over-QUIC listeners (RFC 9250), UDP, usually port 853. |
+| `doh3_listen` | list of addresses | `[]` | DoH over HTTP/3, UDP, usually port 443; advertised with `Alt-Svc`. |
+| `doh_plain_listen` | list of addresses | `[]` | DoH over plain HTTP for a TLS-terminating reverse proxy listed in `trusted_proxies`. |
+| `http_real_ip_header` | string | `"X-Real-IP"` | The header in which that reverse proxy names the client; `""` for none. |
+| `proxy_listen` | list of addresses | `[]` | UDP and TCP listeners for a load balancer sending PROXY protocol v1/v2 headers; serves only `trusted_proxies`, which must then be set. |
+| `quic_idle_timeout_ms` | integer | `60000` | Idle timeout of QUIC connections, milliseconds. |
+| `quic_max_inbound_streams` | integer | `100` | Concurrent queries per QUIC connection. |
+
+`[tls]`, the certificate of the encrypted listeners:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `certificate` | string (path) | required | PEM file: the certificate, then its chain. |
+| `private_key` | string (path) | required | PEM private key: PKCS#8, PKCS#1 or SEC1. |
+| `server_name` | string | none | The server name; ClientIDs are `<id>.<server_name>`. Unset: `server_domain`. |
+
+A PKCS#12 (`.pfx`) file converts with `openssl pkcs12 -in cert.pfx -nodes`.
+
+```toml
+dot_listen = ["0.0.0.0:853"]
+doh_listen = ["0.0.0.0:443"]
+doq_listen = ["0.0.0.0:853"]
+doh3_listen = ["0.0.0.0:443"]
+quic_idle_timeout_ms = 60000
+quic_max_inbound_streams = 100
+doh_plain_listen = ["127.0.0.1:8054"]
+http_real_ip_header = "X-Real-IP"
+trusted_proxies = ["127.0.0.1"]
+
+[tls]
+certificate = "tls/fullchain.pem"
+private_key = "tls/privkey.pem"
+server_name = "dns.example.com"
+```
+
+With `[tls]` set, the server announces its encrypted listeners through Discovery of Designated
+Resolvers (RFC 9462): SVCB records at `_dns.resolver.arpa` name `server_name` with the ALPN,
+port and DoH path of each listener, so clients that support DDR (Windows 11, iOS, Android)
+upgrade to encrypted DNS by themselves. The Encrypted DNS settings tab shows the certificates
+in use and when they expire (`GET /api/v1/settings/tls-status`); the dashboard warns 14 days
+before a certificate that is not self-signed expires. The Setup guide page
+(`GET /api/v1/setup-guide`) lists the addresses and names to give devices and downloads Apple
+configuration profiles for DoH or DoT (`GET /api/v1/setup-guide/mobileconfig?protocol=doh&client_id=...`).
+
+## [http]
+
+The web UI and the HTTP API (`/api/v1`). Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `listen` | list of addresses | `["0.0.0.0:8053", "[::]:8053"]` | Plain HTTP listeners; `[]` turns plain HTTP off. |
+| `base_path` | string | `""` | Serve the web UI and API under this path (`/netronym`) behind a reverse proxy that passes it on (`https://proxy/netronym/` → `http://netronym:8053/netronym/`). Requests without the prefix are served too, so a proxy that strips it also works. No trailing slash. |
+| `https_listen` | list of addresses | `[]` | HTTPS listeners, usually `["0.0.0.0:8453", "[::]:8453"]`. |
+| `certificate` | string (path) | none | PEM certificate chain for HTTPS; set together with `private_key`. Without both, the `[tls]` certificate is used, else a self-signed one is generated in `<data_dir>/web-tls/`. |
+| `private_key` | string (path) | none | PEM private key for `certificate`. |
+| `redirect_to_https` | boolean | `false` | Plain HTTP answers with a redirect to the first HTTPS listener; requests from trusted proxies are still served. Needs `https_listen`. |
+| `trusted_proxies` | list of networks | `[]` | Reverse proxies whose `real_ip_header` names the client and whose `X-Forwarded-Proto: https` marks the request as secure. |
+| `real_ip_header` | string | `"X-Forwarded-For"` | `X-Forwarded-For` (the rightmost address that is not a trusted proxy is used) or a header holding one address, such as `X-Real-IP`. |
+| `acl` | list of networks | `[]` | Networks that may reach the web UI and API at all (checked on the client address after `trusted_proxies`); empty: everyone; `!` denies. Include the Prometheus server if it scrapes metrics. |
+| `read_only` | boolean | `false` | Refuse every change through the API and the `netronymd` commands that use it (for configuration managed in files); logging in still works. |
+| `frame_ancestors` | list of strings | `[]` | Pages allowed to embed the web UI in a frame (CSP `frame-ancestors` sources such as `https://homeassistant.lan:8123`); empty: none. |
+| `headers` | table | `{}` | Extra response headers, `{ "Strict-Transport-Security" = "max-age=31536000" }`. |
+| `login_attempts` | integer | `5` | Failed logins from an address (IPv6: its /64) before it is blocked; also the wrong one-time codes before a user's second factor is locked. |
+| `login_block_secs` | integer | `300` | How long the block lasts. |
+| `metrics_networks` | list of networks | `[]` | Networks that may read the Prometheus metrics (`GET /api/v1/metrics`) without logging in; `!` denies. Everyone else needs a session or an API token with Dashboard access (`Authorization: Bearer ...`, which Prometheus' `authorization` setting sends). |
+
+**Local files.** Filter lists and hosts files set through the API must be under the
+configuration file's directory or the data directory (hosts files may also be `/etc/hosts`), so
+a filtering editor cannot make the server read other files; write other paths into the
+configuration file.
+
+**Monitoring.** `GET /api/v1/metrics` gives queries by outcome, RCODE, protocol and type, a
+response time histogram, cache entries, zones, loaded rules, DHCP leases, protection state and
+uptime, counted whatever the query log and statistics settings are. `GET /api/v1/system` gives
+the version, uptime, load, memory, disk space, listeners and sizes on disk;
+`GET /api/v1/messages` lists what needs attention (failed list refreshes, settings waiting for
+a restart, low disk or memory, rate-limited clients, queries not logged, failed trust anchor
+refreshes), also shown on the dashboard and as a bell in the header.
+
+```toml
+[http]
+metrics_networks = ["10.0.0.5"]   # the Prometheus server
+```
+
+```toml
+[http]
+listen = ["0.0.0.0:8053", "[::]:8053"]
+https_listen = ["0.0.0.0:8453"]
+redirect_to_https = true
+trusted_proxies = ["127.0.0.1"]
+real_ip_header = "X-Forwarded-For"
+```
+
+### [http.oidc]
+
+Single sign-on with an OpenID Connect provider (Keycloak, Authentik, Entra ID, Google, dex
+...). The login page gets a "Sign in with single sign-on" button. Register Netronym at the
+provider as a confidential client with the redirect URI
+`<address>[base_path]/api/v1/session/oidc/callback`. The authorization code flow with PKCE is
+used; the ID token's signature (RS256/384/512, PS256/384/512, ES256/384, EdDSA), issuer,
+audience, expiry and nonce are checked.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Offer single sign-on. |
+| `issuer` | string | required | The provider's issuer URL (`https://`; `http://` only on loopback). |
+| `client_id` | string | required | |
+| `client_secret` | string | `""` | Shown as `********` in the settings API. |
+| `client_secret_file` | string (path) | none | The secret's file instead (first line). |
+| `metadata_url` | string | none | The discovery document, when not `<issuer>/.well-known/openid-configuration`. |
+| `scopes` | list of strings | `["openid", "profile", "email"]` | Must include `openid`; add the provider's groups scope to get groups. |
+| `username_claim` | string | `"preferred_username"` | The ID token claim that names the user (`email` works too). |
+| `groups_claim` | string | `"groups"` | The claim listing the user's groups. |
+| `allow_signup` | boolean | `false` | Create users at their first sign-in. |
+| `signup_only_mapped` | boolean | `true` | Only users in a group of `group_map` may sign up. |
+| `group_map` | table | `{}` | Provider group → role. With a map, a user's roles are set from it at every sign-in. |
+| `public_url` | string | `""` | This server's address as browsers reach it (`https://dns.example.com`), for the redirect URI; empty: taken from each request. |
+| `ca_file` | string (path) | none | CA certificates (PEM) trusted besides the system's. |
+
+### [http.ldap]
+
+Password logins checked against an LDAP directory (Active Directory, OpenLDAP, FreeIPA ...).
+The search account (or an anonymous bind) finds the user with `user_filter`, then the user's
+DN is bound with the password. Directory users have no password here; local users never
+depend on the directory.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Check logins against the directory. |
+| `server` | string | required | Host name or address. |
+| `port` | integer | 636 with `ldaps`, else 389 | |
+| `tls` | string | `"ldaps"` | `ldaps`, `starttls` or `none` (only on a trusted network). |
+| `ignore_tls_errors` | boolean | `false` | Accept any server certificate (testing only). |
+| `ca_file` | string (path) | none | CA certificates (PEM) trusted besides the system's. |
+| `bind_dn` | string | `""` | The search account; empty: an anonymous search. |
+| `bind_password` | string | `""` | Shown as `********` in the settings API. |
+| `bind_password_file` | string (path) | none | The password's file instead (first line). |
+| `search_base` | string | required | Where users are searched (subtree). |
+| `user_filter` | string | `(&(objectClass=person)(\|(uid={username})(sAMAccountName={username})))` | `{username}` is replaced by the escaped login name; exactly one entry must match. |
+| `group_attribute` | string | `"memberOf"` | The attribute listing the user's groups. |
+| `display_name_attribute` | string | `"displayName"` | Else `cn`. |
+| `allow_signup` | boolean | `false` | Create users at their first login. |
+| `signup_only_mapped` | boolean | `true` | Only users in a group of `group_map` may sign up. |
+| `group_map` | table | `{}` | Group (its DN, or its first RDN value such as `dns-admins`) → role. With a map, a user's roles are set from it at every login. |
+
+```toml
+[http.oidc]
+enabled = true
+issuer = "https://id.example.com/realms/lab"
+client_id = "netronym"
+client_secret_file = "/etc/netronym/oidc-secret"
+scopes = ["openid", "profile", "email", "groups"]
+allow_signup = true
+group_map = { "dns-admins" = "Administrators", "helpdesk" = "Operators" }
+
+[http.ldap]
+enabled = true
+server = "dc1.corp.example"
+bind_dn = "CN=netronym,OU=Services,DC=corp,DC=example"
+bind_password_file = "/etc/netronym/ldap-password"
+search_base = "DC=corp,DC=example"
+user_filter = "(sAMAccountName={username})"
+allow_signup = true
+group_map = { "DNS Admins" = "Administrators" }
+```
+
+## [rate_limit]
+
+Queries per minute per client subnet, counted separately for UDP and TCP and averaged over
+`sample_minutes`. A subnet over its limit gets its UDP queries truncated or dropped and its TCP
+connections closed until the average falls below the limit. Loopback is never limited.
+`ipv4 = []` and `ipv6 = []` turn limiting off. Reload: applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ipv4` | list of tables | `[{ prefix = 32, udp = 600, tcp = 600 }, { prefix = 24, udp = 6000, tcp = 6000 }]` | Limits for IPv4 subnets. Each entry has `prefix` (1 to 32), `udp` and `tcp` (queries per minute; 0 is no limit), all required. |
+| `ipv6` | list of tables | `[{ prefix = 128, udp = 600, tcp = 600 }, { prefix = 64, udp = 1200, tcp = 1200 }, { prefix = 56, udp = 6000, tcp = 6000 }]` | Limits for IPv6 subnets; `prefix` 1 to 128. |
+| `sample_minutes` | integer | `5` | The rate is the average over this many minutes, 1 to 60. |
+| `udp_truncation_percent` | integer | `50` | Share of limited UDP queries answered with TC set (so the client retries over TCP); the rest are dropped. 0 to 100. |
+| `bypass` | list of networks | `[]` | Clients never limited. |
+
+```toml
+[rate_limit]
+ipv4 = [{ prefix = 32, udp = 600, tcp = 600 }, { prefix = 24, udp = 6000, tcp = 6000 }]
+ipv6 = [{ prefix = 128, udp = 600, tcp = 600 }, { prefix = 64, udp = 1200, tcp = 1200 },
+        { prefix = 56, udp = 6000, tcp = 6000 }]
+sample_minutes = 5
+udp_truncation_percent = 50
+bypass = ["192.0.2.0/24"]
+```
+
+## [access]
+
+Requests dropped by client or by question. Dropped requests get no response (TCP connections are
+closed). Reload: applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `allowed_clients` | list of strings | `[]` | When not empty, requests from all other clients are dropped. Addresses, networks or ClientIDs. |
+| `disallowed_clients` | list of strings | `[]` | Requests from these clients are dropped. Addresses, networks or ClientIDs. |
+| `exempt_clients` | list of strings | `[]` | Never dropped by `disallowed_clients` or `blocked_questions`. |
+| `drop_malformed` | boolean | `false` | Drop requests that do not parse or do not have exactly one question. |
+| `blocked_questions` | list of tables | `[]` | Questions whose requests are dropped. Each entry: `name` (none: every name), `subdomains` (boolean, default `false`: also the name's subdomains), `type` (a record type; none: every type). |
+
+```toml
+[access]
+disallowed_clients = ["192.0.2.0/24", "bad-device"]
+exempt_clients = ["10.0.0.0/8"]
+drop_malformed = false
+blocked_questions = [
+  { name = "example.com", subdomains = true },
+  { type = "ANY" },
+  { name = "a.example", type = "A" },
+]
+```
+
+## [[default_records]]
+
+Records that matching hosted zones answer when they have none of their own for a name and type.
+Reload: applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | none | Optional label, used in error messages. |
+| `enabled` | boolean | `true` | Whether the set applies. |
+| `zones` | list of strings | required | `"example.org"` (that zone), `"*.net"` (zones under `net`), `"*"` (every zone). |
+| `records` | list of strings | required | Zone file lines relative to the zone (`@` is its apex). |
+| `ttl` | integer | `3600` | TTL of records written without one. |
+
+```toml
+[[default_records]]
+zones = ["*", "*.net", "example.org"]
+records = ["@ MX 10 mail.example.com.", "www CNAME @"]
+ttl = 3600
+enabled = true
+```
+
+## [filtering]
+
+AdGuard-style allow and block lists, custom rules, rewrites, blocked services, safe search and
+response features, set globally, per group and per client. Reload: applies live (lists not yet
+downloaded are fetched at once). The web UI changes this section through its own API.
+
+Order of decisions for a query: the DNS rewrite table, hosts files, then the rules (allowlists,
+block lists, custom rules) when filtering is on; then blocked services and safe search when
+protection is on.
+
+### List settings
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `update_interval_hours` | integer | `24` | How often filter lists are checked for updates; 0 only on request. |
+| `max_list_size_mb` | integer | `256` | Larger list downloads fail. |
+| `hosts_files` | list of strings (paths) | none | Hosts files answered by the filter. Unset: `/etc/hosts`; `[]` for none. |
+| `protection` | boolean | `true` | The global protection switch. When off, only `$dnsrewrite` rules, the rewrite table and hosts files apply. |
+| `block_firefox_doh` | boolean | `false` | Answer Firefox's DoH canary (`use-application-dns.net`) NXDOMAIN, so Firefox keeps using this server. |
+| `block_icloud_private_relay` | boolean | `false` | Answer `mask.icloud.com` and `mask-h2.icloud.com` NXDOMAIN, so Apple devices use this server instead of iCloud Private Relay. |
+| `filter_list` | list of tables | `[]` | The filter lists, written as `[[filtering.filter_list]]`; see below. |
+| `group` | list of tables | `[]` | Groups, written as `[[filtering.group]]`; see below. |
+| `client` | list of tables | `[]` | Persistent clients, written as `[[filtering.client]]`; see below. |
+
+Downloads are cleaned (comments dropped, HTML and binary data refused) and kept in
+`<data_dir>/filters/`. A list that fails to refresh keeps its previous copy.
+
+`[[filtering.filter_list]]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `id` | integer | required | Unique id, 1 to 1073741823; referenced by `lists` in policies. |
+| `name` | string | none | Display name. |
+| `url` | string | required | `http://` or `https://` URL, or a local file (plain path or `file://`, relative to the configuration file's directory), read on every refresh. |
+| `kind` | string | `"block"` | `block` or `allow`. |
+| `enabled` | boolean | `true` | Disabled lists keep their id valid but are not loaded. |
+| `comment` | string | none | A note for administrators. |
+
+### Policy settings (global, group and client)
+
+These keys can be set directly in `[filtering]` (the global policy), in each
+`[[filtering.group]]` and in each `[[filtering.client]]`. Every one is optional at every level;
+the default shown is the built-in value used when no level sets it.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `filtering` | boolean | `true` | Rule filtering (lists, custom rules, rewrites, hosts files) on or off. |
+| `lists` | list of integers | every enabled list | The filter list ids (allow and block) that apply. Each id must exist. |
+| `rules` | list of strings | `[]` | Custom rules in AdGuard syntax; added to the inherited ones. |
+| `rewrites` | list of tables | `[]` | DNS rewrites `{ domain, answer, enabled }`, added to the inherited ones; see below. Exact (not wildcard) rewrites to an address also answer that address's PTR query. |
+| `blocked_services` | table | none | `{ ids = [...], pause = schedule }`: service ids to block (see `netronymd filter services`) and an optional weekly schedule during which they are not blocked. |
+| `safe_search` | table | off | Safe search; see below. |
+| `blocking_mode` | table | `{ mode = "default" }` | How blocked queries are answered; see below. |
+| `blocked_response_ttl` | integer | `10` | TTL of blocked answers, seconds. |
+| `extended_error` | boolean | `true` | Blocked answers carry the Extended DNS Error "Blocked" (RFC 8914). |
+| `blocking_report` | boolean | `true` | Blocked answers say why: a TXT query gets the reason as a TXT record, and the Extended DNS Error carries it as text. |
+| `upstreams` | list of name server addresses | none | Upstream servers used instead of the server's own resolution. Must not be empty when set. Entries of the form `[/example.com/other.example/]9.9.9.9 1.1.1.1` send those domains (and their subdomains) to those servers, the most specific domain winning; `[/lan/]` with no servers sends a domain to the server's own resolution. Without plain entries, names no domain entry covers use the server's own resolution. |
+| `query_log` | boolean | `true` | Queries are written to the query log. |
+| `statistics` | boolean | `true` | Queries count in the statistics. |
+| `dns64` | table | off | DNS64 (RFC 6147); see below. |
+| `rebinding_protection` | table | off | DNS rebinding protection; see below. |
+| `filter_aaaa` | table | off | AAAA filtering; see below. |
+| `nxdomain_override` | table | off | NXDOMAIN override; see below. |
+
+**Inheritance.** For each setting a client's own value wins, then its group's, then the global
+one, then the built-in default. Table settings (`safe_search`, `blocked_services`,
+`blocking_mode`, `dns64`, ...) are inherited as a whole: the most specific level that sets one
+decides it. `rules` and `rewrites` add up instead: a group's or client's entries come on top of
+the inherited ones, and for rewrites the most specific level that names a domain decides it.
+
+**How a request finds its settings.** A persistent client is matched, in this order, by its
+ClientID (the `<id>` of `<id>.<server_name>` in DoT/DoQ, or of `/dns-query/<id>` in DoH), its
+exact IP address, the most specific network, its MAC address, then its host name (both learned at
+run time; see [`[runtime_clients]`](#runtime_clients)). A client that names a `group` uses that group. A client without a
+`group`, or an address that matches no client at all, belongs to the group whose `networks`
+hold the request's address most specifically; failing that, only the global settings apply.
+
+`[[filtering.group]]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | Unique name. |
+| `networks` | list of strings | `[]` | Networks whose clients without a group of their own belong to the group. A network may belong to one group only. |
+| `tags` | list of strings | `[]` | Tags for `$ctag` rules, given to every member (lowercase letters, digits, `_`). |
+| `enabled` | boolean | `true` | A disabled group is ignored: its networks use the global settings and its clients keep only their own. |
+| `comment` | string | none | A note for administrators. |
+| *policy keys* | | inherited | Any of the policy settings above, over the global ones. |
+
+`[[filtering.client]]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | Unique name; also what `$client` rules can name. |
+| `ids` | list of strings | required | At least one: IP addresses, networks (`192.168.1.0/24`), MAC addresses (`aa:bb:cc:dd:ee:ff`), ClientIDs (1 to 63 letters, digits and hyphens) and host names (`host:laptop.home.arpa`, the name from the hosts files, a DHCP lease or a reverse lookup). Each identifier may belong to one client only. |
+| `group` | string | none | The group whose policy the client inherits; it must exist. |
+| `tags` | list of strings | `[]` | Tags for `$ctag` rules, besides the group's. |
+| `enabled` | boolean | `true` | A disabled client is ignored: its devices are unknown clients (they take the group of their network). |
+| `comment` | string | none | A note for administrators. |
+| *policy keys* | | inherited | Any of the policy settings above, over its group's. |
+
+### Policy tables
+
+`rewrites` entries:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `domain` | string | required | A name, or a wildcard `*.example.org` (matches names below it, not itself). |
+| `answer` | string | required | An IPv4 or IPv6 address (answers A or AAAA), a host name (a CNAME, followed through further rewrites), or `A`/`AAAA` to exempt that type from the domain's other rewrites. |
+| `enabled` | boolean | `true` | Whether the rewrite applies. |
+
+`blocking_mode` is a table with a `mode` key:
+
+| `mode` | Answer |
+| --- | --- |
+| `default` | Adblock-style rules: `0.0.0.0` or `::`, other types empty; hosts-style rules: the rule's address. |
+| `refused` | REFUSED. |
+| `nxdomain` | NXDOMAIN. |
+| `null_ip` | `0.0.0.0` or `::`, other types empty, for every rule. |
+| `custom_ip` | The addresses in `ipv4` and `ipv6` (both optional), other types empty. |
+
+`safe_search` (unset keys take the default, so `{ enabled = true }` covers every engine):
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Point search engines at their safe variants. |
+| `bing`, `duckduckgo`, `ecosia`, `google`, `pixabay`, `yandex`, `youtube` | boolean | `true` | Which engines are covered when enabled. |
+
+Schedules (`blocked_services.pause`):
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `time_zone` | string | none | IANA time zone name; unset: the system's zone. |
+| `sun`, `mon`, `tue`, `wed`, `thu`, `fri`, `sat` | list of strings | `[]` | Ranges `"HH:MM-HH:MM"` for that day; several allowed, a range may run past midnight, `"00:00-24:00"` is the whole day. |
+
+`dns64`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | On when the table is present, unless set to `false`. |
+| `prefix` | string | `"64:ff9b::/96"` | The NAT64 prefix: /32, /40, /48, /56, /64 or /96 (RFC 6052). |
+| `exclude_ipv4` | list of strings | `[]` | IPv4 addresses and networks never mapped. |
+| `exclude_ipv6` | list of strings | `["::ffff:0:0/96"]` | AAAA answers in these networks count as missing and are replaced by mapped ones. |
+
+`rebinding_protection` (private addresses removed from answers for names resolved on the internet;
+answers from conditional forwarders are never changed):
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | On when the table is present, unless set to `false`. |
+| `private_networks` | list of strings | `["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "::/128", "::1/128", "fc00::/7", "fe80::/10"]` | Addresses not accepted from the internet. |
+| `private_domains` | list of strings | `["home.arpa", "internal"]` | Domains (with subdomains) that may resolve to private addresses. |
+
+`filter_aaaa` (an AAAA query for a name that also has A records gets an empty answer):
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | On when the table is present, unless set to `false`. |
+| `ttl` | integer | `30` | TTL of the empty answer (and its SOA minimum), seconds. |
+| `bypass_local_zones` | boolean | `false` | Leave answers from zones hosted here alone. |
+| `bypass_domains` | list of strings | `[]` | Domains (with subdomains) never filtered. |
+| `filter_domains` | list of strings | `[]` | When not empty, only these domains (with subdomains) are filtered. |
+
+`nxdomain_override` (A and AAAA queries for names that do not exist get these addresses):
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | On when the table is present, unless set to `false`. |
+| `ttl` | integer | `300` | TTL of the addresses given, seconds. |
+| `rules` | list of tables | `[]` | Each `{ domain, addresses }`: `domain` is `example.com`, `*.example.com` (its subdomains) or `*` (every name), the most specific match applies; `addresses` is a list of IPv4 and IPv6 addresses. |
+
+```toml
+[filtering]
+update_interval_hours = 24
+max_list_size_mb = 256
+hosts_files = ["/etc/hosts"]
+protection = true
+rules = ["||ads.example^"]
+rewrites = [{ domain = "nas.lan", answer = "192.168.1.10" }]
+blocking_mode = { mode = "default" }
+rebinding_protection = { enabled = true }
+
+[[filtering.filter_list]]
+id = 1
+name = "AdGuard DNS filter"
+url = "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt"
+kind = "block"
+enabled = true
+
+[[filtering.group]]
+name = "kids"
+networks = ["192.168.50.0/24"]
+safe_search = { enabled = true }
+blocked_services = { ids = ["tiktok"], pause = { time_zone = "UTC", sat = ["10:00-12:00"] } }
+
+[[filtering.client]]
+name = "kids-tablet"
+ids = ["192.168.50.20", "aa:bb:cc:dd:ee:ff", "kids-tablet"]
+group = "kids"
+blocking_mode = { mode = "custom_ip", ipv4 = "192.168.1.1" }
+```
+
+## [runtime_clients]
+
+What the server learns about the addresses querying it. MAC addresses come from the kernel's
+neighbour table (Linux; in a container only with host networking) and DHCP leases; names come
+from the hosts files, DHCP leases and reverse lookups of private addresses (RFC 1918, CGNAT, ULA,
+link-local, loopback), asked of this server so local zones answer first. They let clients be
+identified by MAC address or `host:` name, name unconfigured clients in the query log and
+statistics, and are listed on the Clients page (`GET /api/v1/filtering/runtime-clients`).
+
+An address not seen before is looked up in the background, so its first queries may miss its
+MAC address or name; a missing MAC address is asked for again after 5 minutes, a failed reverse
+lookup after 10 minutes, and names from reverse lookups are kept for an hour.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `neighbours` | boolean | `true` | Read the neighbour table for MAC addresses. |
+| `rdns` | boolean | `true` | Look up the names of private addresses. |
+| `refresh_seconds` | integer | `60` | How often the neighbour table and DHCP leases are read (at least 5). |
+
+Applies on reload.
+
+## [block_page]
+
+A small web server that shows a page to browsers sent to it by a blocking mode
+(`blocking_mode = { mode = "custom_ip", ipv4 = "<this server>" }`). Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Run the block page server. |
+| `listen` | list of addresses | `["0.0.0.0:80", "[::]:80"]` | HTTP listeners. |
+| `https_listen` | list of addresses | `["0.0.0.0:443", "[::]:443"]` | HTTPS listeners. |
+| `certificate` | string (path) | none | PEM certificate used for every name; set together with `private_key`. Without both, a local CA signs a certificate per name. |
+| `private_key` | string (path) | none | PEM private key for `certificate`. |
+| `title` | string | `"Website Blocked"` | Page title. |
+| `heading` | string | `"Website Blocked"` | Page heading. |
+| `message` | string | `"This website has been blocked by your network administrator."` | Page text. |
+| `show_reason` | boolean | `true` | Say why the site was blocked, when the client's policy allows it (`blocking_report`). |
+| `page` | string (path) | none | Your own HTML page, with placeholders `{TITLE}`, `{HEADING}`, `{MESSAGE}`, `{REASON}`. |
+
+```toml
+[block_page]
+enabled = true
+listen = ["0.0.0.0:80", "[::]:80"]
+https_listen = ["0.0.0.0:443", "[::]:443"]
+title = "Website Blocked"
+show_reason = true
+```
+
+## [query_log]
+
+The query log, stored in SQLite (`<data_dir>/querylog.db`). Reload: applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Record queries. |
+| `retention_days` | integer | `30` | Days entries are kept; 0 keeps them until `max_entries`. |
+| `max_entries` | integer | none | Maximum entries kept. |
+| `ignored` | list of strings | `[]` | Names (with their subdomains) left out of the query log and the statistics. |
+| `anonymize_client_ip` | boolean | `false` | Log and count clients by network only: IPv4 addresses become /24, IPv6 addresses /48. The log export (`[log_export]`) keeps full addresses. |
+
+Each entry records the client, the question, the outcome (with the deciding rule), the answer,
+the time taken, the server that answered a recursive query (`upstream`) and whether the answer
+was DNSSEC-validated. An upstream answer that is itself a block (only `0.0.0.0`/`::`
+addresses, or an Extended DNS Error 15 Blocked or 17 Filtered) is logged and counted as
+blocked, with the reason `blocked_upstream`. The web UI and `GET /api/v1/querylog` filter on all of these;
+`GET /api/v1/querylog/export` downloads the matches as CSV or JSON Lines (at most 100,000), and
+`netronymd querylog tail [-f]` prints them on the server.
+
+## [statistics]
+
+Per-minute counters for the last hour and per-hour counters for longer. Reload: applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Keep statistics. |
+| `retention_days` | integer | `90` | Days hourly statistics are kept. |
+
+```toml
+[query_log]
+enabled = true
+retention_days = 30
+max_entries = 1000000
+ignored = ["example.lan"]
+
+[statistics]
+enabled = true
+retention_days = 90
+```
+
+## [log_export]
+
+Every logged query as one JSON object, sent to a file, an HTTP endpoint and/or syslog. Queries
+kept out of the query log are not exported. Reload:
+applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `queue` | integer | `100000` | Entries waiting to be exported; when full, new ones are dropped. |
+| `file` | table | none | Export to a file; see `[log_export.file]`. |
+| `http` | table | none | Export over HTTP; see `[log_export.http]`. |
+| `syslog` | table | none | Export to syslog; see `[log_export.syslog]`. |
+
+`[log_export.file]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `path` | string (path) | required | The file, written as JSON Lines. |
+| `max_size_mb` | integer | `100` | Size at which the file is renamed to `.1` (older ones shift up). |
+| `keep` | integer | `5` | Rotated files kept. |
+
+`[log_export.http]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `url` | string | required | The endpoint; each batch is POSTed as a JSON array. |
+| `headers` | table of strings | `{}` | Extra request headers. |
+| `batch` | integer | `500` | Maximum entries per request. |
+
+`[log_export.syslog]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `address` | string | `""` | `IP:port` of the syslog server for `udp` and `tcp`; `host:port` (a name the certificate must carry, or an address) for `tls`. |
+| `protocol` | string | `"udp"` | `udp`, `tcp` (RFC 5424 with octet counting), `tls` (RFC 5425, usually port 6514) or `local` (`/dev/log`). |
+| `ca_file` | string (path) | none | For `tls`: CA certificates (PEM) trusted besides the system's, for a syslog server with a private CA. |
+| `facility` | string | `"local6"` | `kern`, `user`, `mail`, `daemon`, `auth`, `syslog`, `lpr`, `news`, `uucp`, `cron`, `authpriv`, `ftp`, `ntp`, `audit`, `alert`, `clock`, `local0` to `local7`. |
+
+```toml
+[log_export]
+queue = 100000
+
+[log_export.file]
+path = "/var/log/netronym/queries.jsonl"
+max_size_mb = 100
+keep = 5
+
+[log_export.http]
+url = "https://collector.example/dns"
+headers = { Authorization = "Bearer abc123" }
+batch = 500
+
+[log_export.syslog]
+address = "127.0.0.1:514"
+protocol = "udp"
+facility = "local6"
+```
+
+## [update_check]
+
+Once a day (first two minutes after start), Netronym asks GitHub for its latest release. When
+it is newer than this build, the dashboard shows a message linking to the release; nothing is
+downloaded or installed. The request goes through `[proxy]` like list downloads and sends only
+the User-Agent with this version. The dashboard's System card shows the result, and "Check for
+updates" (`POST /api/v1/system/update/check`) checks at once. Reload: applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Check daily. `NETRONYM_UPDATE_CHECK=false` turns it off at the first start. |
+| `url` | string | `"https://api.github.com/repos/Netronym/Netronym/releases/latest"` | A GitHub "latest release" API URL, or a server answering the same JSON (`tag_name`, `html_url`, `published_at`). Drafts and pre-releases are ignored. |
+
+```toml
+[update_check]
+enabled = false
+```
+
+## [log]
+
+The server's own log. It always goes to standard error (the journal under systemd); with `dir`,
+also to one file per day there. Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `dir` | string (path) | none | Directory for daily files `netronym.YYYY-MM-DD.log`. |
+| `max_files` | integer | `30` | Daily files kept; older ones are removed. |
+| `level` | string | none (`info`) | A `tracing` filter: comma-separated `level` or `target=level`, levels `off`, `error`, `warn`, `info`, `debug`, `trace` (`"netronym_server=debug,info"`). The `NETRONYM_LOG` environment variable wins. |
+
+```toml
+[log]
+dir = "/var/log/netronym"
+max_files = 30
+level = "info"
+```
+
+## [dhcp]
+
+The DHCP server, on UDP port 67 (Linux only). Leases with a name in the scope's domain get an A
+record in the hosted zone for that domain and a PTR record in the reverse zone (created as
+primary zones when missing). Leases are saved in `<data_dir>/dhcp/leases.json`. Reload: scope
+changes apply live; turning `enabled` on or off needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Serve DHCP. Needs port 67 (root or `CAP_NET_BIND_SERVICE`), and `CAP_NET_RAW` for ping checks without unprivileged ping. |
+| `scope` | list of tables | `[]` | Scopes, written as `[[dhcp.scope]]`. Names must be unique and ranges must not overlap. |
+
+A request belongs to the scope whose network holds the relay agent's address or, for local
+clients, an address of the interface it arrived on.
+
+**Another DHCP server.** Two DHCP servers on one network hand out conflicting addresses. The
+DHCP page's "Check for other servers" (`POST /api/v1/dhcp/scopes/{name}/probe`) broadcasts a
+DISCOVER from this host on the scope's network and lists the servers that answer within six
+seconds; dnsmasq, common on routers, pings an address for about three seconds before offering it
+(needs port 68; this server's own answer is left out).
+
+`[[dhcp.scope]]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | Unique, 1 to 64 characters. |
+| `enabled` | boolean | `true` | Whether the scope serves. |
+| `range` | list of 2 IPv4 addresses | required | First and last address handed out; inside one subnet, excluding its network and broadcast addresses. |
+| `subnet_mask` | string (IPv4) | required | The subnet mask; at most /30. |
+| `lease_hours` | integer | `24` | Lease time, hours. |
+| `lease_minutes` | integer | `0` | Added to `lease_hours`; the total must be at least one minute. |
+| `offer_delay_ms` | integer | `0` | Wait before offering, milliseconds (lets another server answer first). |
+| `ping_check` | boolean | `false` | Ping an address before offering it. |
+| `ping_timeout_ms` | integer | `1000` | Wait for a ping reply, milliseconds. |
+| `ping_retries` | integer | `2` | Pings per address. |
+| `domain_name` | string | none | Clients are named `<host>.<domain_name>` and, with `dns_updates`, registered in DNS. |
+| `domain_search` | list of strings | `[]` | Domain search list (option 119). |
+| `dns_updates` | boolean | `true` | Add A and PTR records for leases to zones hosted here. |
+| `dns_overwrite` | boolean | `false` | A dynamic lease may take over a name another client registered. |
+| `dns_ttl` | integer | `900` | TTL of the registered records, seconds. |
+| `next_server` | string (IPv4) | none | `siaddr`, the next server for booting; unset: this server. |
+| `server_host_name` | string | none | `sname`, the boot server's host name. |
+| `boot_file_name` | string | none | `file`, the boot file name. |
+| `router` | string (IPv4) | none | Default gateway (option 3). |
+| `dns_servers` | list of IPv4 addresses | none | DNS servers (option 6). Unset: this server's address; `[]`: no DNS servers option. |
+| `wins_servers` | list of IPv4 addresses | `[]` | NetBIOS name servers (option 44). |
+| `ntp_servers` | list of IPv4 addresses | `[]` | NTP servers (option 42). |
+| `static_routes` | list of tables | `[]` | Classless static routes (option 121), each `{ destination = "10.0.0.0/8", router = "192.168.1.254" }`. |
+| `capwap_controllers` | list of IPv4 addresses | `[]` | CAPWAP access controllers (option 138). |
+| `tftp_servers` | list of IPv4 addresses | `[]` | TFTP servers (option 150). |
+| `vendor_info` | table of strings | `{}` | Vendor-specific information (option 43) by vendor class (option 60): key is the exact class, `""` for any, or `substring(vendor-class-identifier,START,LEN)=="VALUE"`; value in hex. |
+| `options` | list of tables | `[]` | Other options, each `{ code, hex }`, sent when the client asks for that code. Codes 0, 50 to 59, 61 and 255 cannot be set. |
+| `exclusions` | list of address pairs | `[]` | Ranges `[first, last]` never handed out. |
+| `reservations` | list of tables | `[]` | Each `{ mac, address, host_name, comments, lease_hours }`: `mac` and `address` required, `host_name` overrides the client's own name, `lease_hours` replaces the scope's lease time for this client. |
+| `allow_only_reserved` | boolean | `false` | Serve only clients with a reservation. |
+| `block_locally_administered` | boolean | `false` | Refuse MAC addresses with the locally administered bit (randomized MACs). |
+| `ignore_client_id` | boolean | `false` | Identify clients by MAC only, not by option 61. |
+| `rapid_commit` | boolean | `false` | Answer a DISCOVER carrying Rapid Commit (option 80) with an ACK at once (RFC 4039). Such addresses are not ping checked first. |
+
+```toml
+[dhcp]
+enabled = true
+
+[[dhcp.scope]]
+name = "lan"
+range = ["192.168.1.100", "192.168.1.199"]
+subnet_mask = "255.255.255.0"
+lease_hours = 24
+router = "192.168.1.1"
+domain_name = "home.arpa"
+domain_search = ["home.arpa"]
+exclusions = [["192.168.1.150", "192.168.1.159"]]
+reservations = [{ mac = "aa:bb:cc:dd:ee:ff", address = "192.168.1.10", host_name = "nas" }]
+static_routes = [{ destination = "10.0.0.0/8", router = "192.168.1.254" }]
+```

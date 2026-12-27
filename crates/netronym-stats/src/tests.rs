@@ -1,0 +1,506 @@
+use super::*;
+
+fn entry(t: i64, client: &str, qname: &str, kind: Kind) -> Entry {
+    Entry {
+        time_ms: t,
+        client: client.parse().unwrap(),
+        client_name: None,
+        group: None,
+        protocol: "udp".into(),
+        qname: qname.into(),
+        qtype: "A".into(),
+        rcode: if kind == Kind::Refused {
+            "REFUSED".into()
+        } else {
+            "NOERROR".into()
+        },
+        kind,
+        reason: (kind == Kind::Blocked).then(|| "block_list".into()),
+        rule: (kind == Kind::Blocked).then(|| "||ads.test^".into()),
+        list: None,
+        upstream: None,
+        dnssec: None,
+        service: None,
+        answer: Some("A 192.0.2.1".into()),
+        elapsed_us: 2000,
+        log: true,
+        count: true,
+    }
+}
+
+#[test]
+fn records_searches_and_summarizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    s.record(entry(
+        now - 1000,
+        "192.0.2.1",
+        "www.example",
+        Kind::Recursive,
+    ));
+    s.record(entry(now - 900, "192.0.2.1", "www.example", Kind::Cached));
+    s.record(entry(now - 800, "192.0.2.2", "ads.test", Kind::Blocked));
+    s.record(Entry {
+        client_name: Some("Tablet".into()),
+        ..entry(now - 700, "192.0.2.3", "100%_sure.test", Kind::Refused)
+    });
+    s.record(Entry {
+        log: false,
+        ..entry(now - 600, "192.0.2.4", "private.test", Kind::Recursive)
+    });
+    s.record(Entry {
+        count: false,
+        ..entry(now - 500, "192.0.2.5", "uncounted.test", Kind::Recursive)
+    });
+    s.flush();
+
+    let all = s.search(&Search::default()).unwrap();
+    let names: Vec<&str> = all.entries.iter().map(|e| e.qname.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "uncounted.test",
+            "100%_sure.test",
+            "ads.test",
+            "www.example",
+            "www.example"
+        ]
+    );
+    assert_eq!(all.next, None);
+    let blocked = s
+        .search(&Search {
+            kind: Some("blocked".into()),
+            ..Search::default()
+        })
+        .unwrap();
+    assert_eq!(blocked.entries.len(), 1);
+    assert_eq!(blocked.entries[0].rule.as_deref(), Some("||ads.test^"));
+    // LIKE wildcards in the name are literal.
+    let pct = s
+        .search(&Search {
+            name: Some("0%_s".into()),
+            ..Search::default()
+        })
+        .unwrap();
+    assert_eq!(pct.entries.len(), 1);
+    assert_eq!(
+        s.search(&Search {
+            name: Some("0_".into()),
+            ..Search::default()
+        })
+        .unwrap()
+        .entries
+        .len(),
+        0
+    );
+    let by_name = s
+        .search(&Search {
+            client: Some("Tablet".into()),
+            ..Search::default()
+        })
+        .unwrap();
+    assert_eq!(by_name.entries[0].client, "192.0.2.3");
+    // Paging.
+    let p1 = s
+        .search(&Search {
+            limit: Some(2),
+            ..Search::default()
+        })
+        .unwrap();
+    assert_eq!(p1.entries.len(), 2);
+    let p2 = s
+        .search(&Search {
+            limit: Some(2),
+            before: p1.next,
+            ..Search::default()
+        })
+        .unwrap();
+    assert_eq!(p2.entries[0].qname, "ads.test");
+    assert!(
+        s.search(&Search {
+            kind: Some("nope".into()),
+            ..Search::default()
+        })
+        .is_err()
+    );
+
+    let sum = s.summary(Span::Hour).unwrap();
+    assert_eq!(sum.totals.total, 5);
+    assert_eq!(
+        (
+            sum.totals.blocked,
+            sum.totals.cached,
+            sum.totals.recursive,
+            sum.totals.refused
+        ),
+        (1, 1, 2, 1)
+    );
+    assert_eq!(sum.series.len(), 60);
+    assert_eq!(sum.series.iter().map(|p| p.total).sum::<u64>(), 5);
+    assert_eq!(
+        sum.top_domains[0],
+        Top {
+            name: "www.example".into(),
+            count: 2
+        }
+    );
+    assert_eq!(sum.top_blocked[0].name, "ads.test");
+    assert!(sum.top_clients.iter().any(|t| t.name == "Tablet"));
+    assert_eq!(sum.clients, 4);
+    assert!((sum.average_ms - 2.0).abs() < 1e-9);
+    let day = s.summary(Span::Day).unwrap();
+    assert_eq!((day.totals.total, day.series.len()), (5, 24));
+
+    // The hour survives a restart.
+    s.shutdown();
+    drop(s);
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    assert_eq!(s.summary(Span::Day).unwrap().totals.total, 5);
+    assert_eq!(s.search(&Search::default()).unwrap().entries.len(), 5);
+
+    s.clear_log();
+    assert!(s.search(&Search::default()).unwrap().entries.is_empty());
+    s.clear_stats();
+    assert_eq!(s.summary(Span::Day).unwrap().totals.total, 0);
+}
+
+#[test]
+fn settings_and_retention() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(
+        dir.path(),
+        Settings {
+            query_log: QueryLogConfig {
+                ignored: vec!["lan".into()],
+                ..QueryLogConfig::default()
+            },
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let now = now_ms();
+    s.record(entry(now, "192.0.2.1", "nas.lan", Kind::Authoritative));
+    s.record(entry(now, "192.0.2.1", "plan", Kind::Recursive));
+    s.flush();
+    let names: Vec<String> = s
+        .search(&Search::default())
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|e| e.qname)
+        .collect();
+    assert_eq!(names, ["plan"]);
+    assert_eq!(s.summary(Span::Hour).unwrap().totals.total, 1);
+
+    assert!(s.reconfigure(Settings {
+        query_log: QueryLogConfig {
+            enabled: false,
+            ..QueryLogConfig::default()
+        },
+        ..Settings::default()
+    }));
+    s.record(entry(now, "192.0.2.1", "after.test", Kind::Recursive));
+    s.flush();
+    assert_eq!(s.search(&Search::default()).unwrap().entries.len(), 1);
+    assert_eq!(s.summary(Span::Hour).unwrap().totals.total, 2);
+    assert!(!s.reconfigure(s.settings()));
+
+    // Retention and the entry limit.
+    let conn = store::open(s.path()).unwrap();
+    let mut c = store::open(s.path()).unwrap();
+    let old: Vec<Box<Entry>> = (0..5)
+        .map(|i| {
+            Box::new(entry(
+                now - 40 * DAY_MS + i,
+                "192.0.2.9",
+                "old.test",
+                Kind::Recursive,
+            ))
+        })
+        .collect();
+    store::insert(&mut c, &old).unwrap();
+    store::save_hour(
+        &conn,
+        floor(now - 100 * DAY_MS, HOUR_MS),
+        &Counts::default(),
+    )
+    .unwrap();
+    let mut settings = Settings::default();
+    store::clean(&conn, &settings, now).unwrap();
+    assert_eq!(s.search(&Search::default()).unwrap().entries.len(), 1);
+    assert!(store::hours(&conn, 0, now - DAY_MS).unwrap().is_empty());
+    let recent: Vec<Box<Entry>> = (0..5)
+        .map(|i| Box::new(entry(now + i, "192.0.2.9", "new.test", Kind::Recursive)))
+        .collect();
+    store::insert(&mut c, &recent).unwrap();
+    settings.query_log.max_entries = Some(3);
+    store::clean(&conn, &settings, now).unwrap();
+    assert_eq!(s.search(&Search::default()).unwrap().entries.len(), 3);
+}
+
+#[test]
+fn top_lists_stay_bounded() {
+    let mut c = Counts::default();
+    for i in 0..30_000 {
+        c.add(&entry(
+            0,
+            "192.0.2.1",
+            &format!("n{i}.test"),
+            Kind::Recursive,
+        ));
+    }
+    c.add(&entry(0, "192.0.2.1", "n29999.test", Kind::Recursive));
+    assert!(c.domains.len() <= 20_000);
+    assert_eq!(counts::top(&c.domains, 1)[0].name, "n29999.test");
+    c.compact(10);
+    assert_eq!(c.domains.len(), 10);
+    assert_eq!(c.total, 30_001);
+}
+
+#[test]
+fn upstream_dnssec_protocol_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    s.record(Entry {
+        upstream: Some("9.9.9.9".into()),
+        dnssec: Some(true),
+        ..entry(now - 300, "192.0.2.1", "signed.test", Kind::Recursive)
+    });
+    s.record(Entry {
+        upstream: Some("https://dns.example/dns-query".into()),
+        dnssec: Some(false),
+        protocol: "tls".into(),
+        ..entry(now - 200, "192.0.2.1", "plain.test", Kind::Recursive)
+    });
+    s.record(entry(now - 100, "192.0.2.2", "ads.test", Kind::Blocked));
+    s.flush();
+    let names = |q: Search| -> Vec<String> {
+        s.search(&q)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| e.qname)
+            .collect()
+    };
+    assert_eq!(
+        names(Search {
+            dnssec: Some("validated".into()),
+            ..Search::default()
+        }),
+        ["signed.test"]
+    );
+    assert_eq!(
+        names(Search {
+            dnssec: Some("unvalidated".into()),
+            ..Search::default()
+        }),
+        ["plain.test"]
+    );
+    assert_eq!(
+        names(Search {
+            upstream: Some("dns.example".into()),
+            ..Search::default()
+        }),
+        ["plain.test"]
+    );
+    assert_eq!(
+        names(Search {
+            protocol: Some("TLS".into()),
+            ..Search::default()
+        }),
+        ["plain.test"]
+    );
+    assert!(
+        s.search(&Search {
+            dnssec: Some("maybe".into()),
+            ..Search::default()
+        })
+        .is_err()
+    );
+    let first = s.search(&Search::default()).unwrap().entries;
+    assert_eq!(first[0].upstream, None);
+    assert_eq!(first[2].dnssec, Some(true));
+    assert_eq!(
+        names(Search {
+            after: Some(first[2].id),
+            ..Search::default()
+        }),
+        ["ads.test", "plain.test"]
+    );
+    let all = s.export(&Search::default(), 2).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(s.export(&Search::default(), 100).unwrap().len(), 3);
+    // The command line reads the same log beside the server.
+    let r = LogReader::open(dir.path()).unwrap();
+    assert_eq!(r.search(&Search::default()).unwrap().entries.len(), 3);
+}
+
+#[test]
+fn anonymized_clients() {
+    assert_eq!(
+        anonymize("192.0.2.77".parse().unwrap()),
+        "192.0.2.0".parse::<IpAddr>().unwrap()
+    );
+    assert_eq!(
+        anonymize("2001:db8:1:2:3:4:5:6".parse().unwrap()),
+        "2001:db8:1::".parse::<IpAddr>().unwrap()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.query_log.anonymize_client_ip = true;
+    let s = Stats::open(dir.path(), settings).unwrap();
+    s.record(entry(
+        now_ms(),
+        "192.0.2.77",
+        "www.example",
+        Kind::Recursive,
+    ));
+    s.flush();
+    assert_eq!(
+        s.search(&Search::default()).unwrap().entries[0].client,
+        "192.0.2.0"
+    );
+    let sum = s.summary(Span::Hour).unwrap();
+    assert_eq!(sum.top_clients[0].name, "192.0.2.0");
+}
+
+#[test]
+fn old_databases_get_the_new_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let c = rusqlite::Connection::open(dir.path().join("querylog.db")).unwrap();
+        c.execute_batch(
+            "CREATE TABLE queries (id INTEGER PRIMARY KEY, time INTEGER NOT NULL,
+             client TEXT NOT NULL, client_name TEXT, grp TEXT, protocol TEXT NOT NULL,
+             qname TEXT NOT NULL, qtype TEXT NOT NULL, rcode TEXT NOT NULL, kind TEXT NOT NULL,
+             reason TEXT, rule TEXT, list INTEGER, service TEXT, answer TEXT,
+             elapsed_us INTEGER NOT NULL);
+             INSERT INTO queries (time, client, protocol, qname, qtype, rcode, kind, elapsed_us)
+             VALUES (1, '192.0.2.1', 'udp', 'old.test', 'A', 'NOERROR', 'recursive', 5);",
+        )
+        .unwrap();
+    }
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    s.record(Entry {
+        upstream: Some("192.0.2.53".into()),
+        ..entry(now_ms(), "192.0.2.1", "new.test", Kind::Recursive)
+    });
+    s.flush();
+    let rows = s.search(&Search::default()).unwrap().entries;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].upstream.as_deref(), Some("192.0.2.53"));
+    assert_eq!(
+        (rows[1].qname.as_str(), rows[1].upstream.as_deref()),
+        ("old.test", None)
+    );
+}
+
+#[test]
+fn blocked_clients_upstreams_ranges_and_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    s.record(entry(now - 3000, "192.0.2.1", "ads.test", Kind::Blocked));
+    s.record(entry(now - 2000, "192.0.2.1", "ads.test", Kind::Blocked));
+    s.record(entry(now - 1500, "192.0.2.2", "ads.test", Kind::Blocked));
+    s.record(Entry {
+        upstream: Some("9.9.9.9".into()),
+        elapsed_us: 4000,
+        ..entry(now - 1000, "192.0.2.2", "a.test", Kind::Recursive)
+    });
+    s.record(Entry {
+        upstream: Some("9.9.9.9".into()),
+        elapsed_us: 2000,
+        ..entry(now - 900, "192.0.2.2", "b.test", Kind::Recursive)
+    });
+    s.record(Entry {
+        upstream: Some("1.1.1.1".into()),
+        elapsed_us: 1000,
+        ..entry(now - 800, "192.0.2.2", "c.test", Kind::Recursive)
+    });
+    s.flush();
+    let sum = s.summary(Span::Hour).unwrap();
+    assert_eq!(
+        sum.top_blocked_clients,
+        [
+            Top {
+                name: "192.0.2.1".into(),
+                count: 2
+            },
+            Top {
+                name: "192.0.2.2".into(),
+                count: 1
+            }
+        ]
+    );
+    assert_eq!(sum.top_upstreams.len(), 2);
+    assert_eq!(
+        (
+            sum.top_upstreams[0].name.as_str(),
+            sum.top_upstreams[0].count
+        ),
+        ("9.9.9.9", 2)
+    );
+    assert!((sum.top_upstreams[0].average_ms - 3.0).abs() < 1e-9);
+    assert_eq!(
+        s.summary_with(Span::Hour, 1).unwrap().top_upstreams.len(),
+        1
+    );
+    // Ranges come from the saved hours plus the hour in progress.
+    let range = s.summary_between(now - 2 * 3_600_000, now, 10).unwrap();
+    assert_eq!(range.totals.total, 6);
+    assert_eq!(range.series.len(), 3);
+    assert!(s.summary_between(now, now - 1, 10).is_err());
+    let long = s.summary_between(now - 30 * 86_400_000, now, 10).unwrap();
+    assert_eq!(long.series.len(), 31, "per day beyond a week");
+    let a = s.client_activity(0, 100).unwrap();
+    assert_eq!(a.len(), 2);
+    assert_eq!(
+        (a[0].client.as_str(), a[0].queries, a[0].blocked),
+        ("192.0.2.2", 4, 1)
+    );
+    assert_eq!(
+        (a[1].client.as_str(), a[1].queries, a[1].blocked),
+        ("192.0.2.1", 2, 2)
+    );
+    assert!(a[1].first_ms < a[1].last_ms);
+}
+
+#[test]
+fn snapshots_for_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    assert!(!snapshot(dir.path(), &out.path().join("none.db"), true).unwrap());
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    s.record(entry(
+        now_ms() - 1000,
+        "192.0.2.1",
+        "www.example",
+        Kind::Recursive,
+    ));
+    s.flush();
+    let full = out.path().join("full.db");
+    assert!(snapshot(dir.path(), &full, true).unwrap());
+    let c = rusqlite::Connection::open(&full).unwrap();
+    let n: i64 = c
+        .query_row("SELECT COUNT(*) FROM queries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+    let trimmed = out.path().join("stats.db");
+    assert!(snapshot(dir.path(), &trimmed, false).unwrap());
+    let c = rusqlite::Connection::open(&trimmed).unwrap();
+    let n: i64 = c
+        .query_row("SELECT COUNT(*) FROM queries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    let tables: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'stats_hours'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 1, "the statistics stay");
+}

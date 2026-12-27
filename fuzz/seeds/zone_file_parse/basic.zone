@@ -1,0 +1,7 @@
+$ORIGIN example.com.
+$TTL 1h
+@ IN SOA ns1 host (1 2 3 4 5) ; c
+	NS ns1
+ns1 A 192.0.2.1
+www 300 CNAME @
+$GENERATE 1-3 h$ A 10.0.0.$

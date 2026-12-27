@@ -1,0 +1,60 @@
+[Unit]
+Description=Netronym DNS server
+Documentation=https://github.com/Netronym/Netronym
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=netronym
+Group=netronym
+# /etc/netronym (the web UI writes settings back), /var/lib/netronym and /var/log/netronym,
+# created and owned by the netronym user.
+ConfigurationDirectory=netronym
+ConfigurationDirectoryMode=0750
+StateDirectory=netronym
+StateDirectoryMode=0750
+LogsDirectory=netronym
+Environment=NETRONYM_DATA_DIR=/var/lib/netronym
+# The environment variables of docs/ENVIRONMENT.md for the first start, e.g.
+# NETRONYM_ADMIN_PASSWORD=..., can go in one of these files:
+EnvironmentFile=-/etc/default/netronym
+EnvironmentFile=-/etc/sysconfig/netronym
+ExecStart=/usr/bin/netronymd --config /etc/netronym/netronym.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+LimitNOFILE=65536
+
+# DNS (53), DHCP (67) and HTTPS (443) ports as an unprivileged user; raw sockets for the DHCP
+# ping check.
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
+
+LockPersonality=true
+MemoryDenyWriteExecute=true
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProtectSystem=strict
+RemoveIPC=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
