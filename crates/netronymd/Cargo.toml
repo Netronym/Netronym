@@ -34,7 +34,7 @@ nix = { version = "0.32", features = ["term"] }
 # mimalloc on every build: musl's allocator is slow under contention, and glibc's spent about
 # a tenth of the CPU at full load (see docs/PERFORMANCE.md).
 [dependencies.mimalloc]
-version = "0.1"
+version = "3.7"
 default-features = false
 
 [dev-dependencies]
