@@ -148,7 +148,7 @@ jobs:
           cat digests.txt
       - name: Sign the images
         run: xargs -r -n1 cosign sign --yes --recursive <digests.txt
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/*.deb
