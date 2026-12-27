@@ -1,0 +1,165 @@
+# A release: push a tag vX.Y.Z (matching the workspace version in Cargo.toml). Builds the .deb,
+# .rpm and tarball for amd64 and arm64 on native runners, builds and tests both container
+# images, pushes them to ghcr.io/netronym/netronym, signs the images and SHA256SUMS with cosign
+# (keyless: this workflow's GitHub identity, recorded in the public Rekor log), adds build
+# provenance attestations, and publishes the GitHub release. Tags with a pre-release part
+# (v1.2.0-rc.1) make a pre-release and don't move :latest. See docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  # A dry run from the Actions tab: builds and tests everything, pushes and publishes nothing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/netronym/netronym
+  # The image label linking the ghcr.io package to this repository.
+  SOURCE: https://github.com/${{ github.repository }}
+  # podman and cosign share one credentials file.
+  REGISTRY_AUTH_FILE: /home/runner/.docker/config.json
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the tag matches the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+          else
+            version="$version-dryrun.${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$version" >>"$GITHUB_ENV"
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q podman dnsutils
+          podman --version
+      - name: Packages
+        run: scripts/package.sh ${{ matrix.arch }}
+      - name: Package checks (Debian and Fedora containers with systemd)
+        run: scripts/package.sh test ${{ matrix.arch }}
+      - name: Images
+        run: |
+          ulimit -n "$(ulimit -Hn)"
+          PODMAN_BUILD_ARGS="--ulimit nofile=65536:65536" scripts/image.sh build ${{ matrix.arch }}
+      - name: Image checks
+        run: scripts/image.sh test ${{ matrix.arch }}
+      - name: Scan the images (Trivy)
+        run: |
+          mkdir -p target/sarif
+          for variant in debian minimal; do
+            sfx=""; [ "$variant" = minimal ] && sfx="-minimal"
+            t=$(podman images --format '{{.Repository}}:{{.Tag}}' \
+              | grep -E "^ghcr.io/netronym/netronym:[^:]*[0-9a-f.]${sfx}-${{ matrix.arch }}$" | head -1)
+            podman save -o "target/scan-$variant.tar" "$t"
+            trivy() { podman run --rm -v "$PWD/target:/target:Z" docker.io/aquasec/trivy:0.69.1 image \
+              --input "/target/scan-$variant.tar" --ignore-unfixed "$@"; }
+            trivy --severity MEDIUM,HIGH,CRITICAL --format sarif --output "/target/sarif/$variant.sarif"
+            trivy --severity HIGH,CRITICAL --format table
+          done
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: target/sarif/debian.sarif
+          category: image-${{ matrix.arch }}
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: target/sarif/minimal.sarif
+          category: image-minimal-${{ matrix.arch }}
+      - name: Push the images for this architecture
+        if: github.ref_type == 'tag'
+        run: |
+          mkdir -p "$(dirname "$REGISTRY_AUTH_FILE")"
+          echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          scripts/image.sh push-arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.arch }}
+          path: |
+            target/dist/*.deb
+            target/dist/*.rpm
+            target/dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@v3
+      - name: Release settings
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >>"$GITHUB_ENV"
+          case "$GITHUB_REF_NAME" in
+            *-*) echo "LATEST=0" >>"$GITHUB_ENV" ;;
+            *) echo "LATEST=1" >>"$GITHUB_ENV" ;;
+          esac
+      - name: Installer, compose files and environment template
+        run: |
+          install -m 0755 packaging/get.sh dist/install.sh
+          install -m 0644 packaging/container/compose.yaml packaging/container/compose.minimal.yaml \
+            packaging/netronym.env dist/
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- *.deb *.rpm *.tar.gz install.sh compose*.yaml netronym.env >SHA256SUMS
+          cat SHA256SUMS
+      - name: Sign the checksums
+        working-directory: dist
+        run: cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - name: Multi-architecture images
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q podman
+          mkdir -p "$(dirname "$REGISTRY_AUTH_FILE")"
+          echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          DIGESTS=digests.txt scripts/image.sh manifest amd64 arm64
+          cat digests.txt
+      - name: Sign the images
+        run: xargs -r -n1 cosign sign --yes --recursive <digests.txt
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          args=(); [ "$LATEST" = 1 ] || args+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" "${args[@]}" --verify-tag --generate-notes \
+            --title "Netronym $VERSION" dist/*.deb dist/*.rpm dist/*.tar.gz \
+            dist/install.sh dist/compose.yaml dist/compose.minimal.yaml dist/netronym.env \
+            dist/SHA256SUMS dist/SHA256SUMS.sigstore.json

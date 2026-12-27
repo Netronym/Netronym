@@ -1,0 +1,3 @@
+# cargo audit, kept in step with deny.toml's [advisories] ignore list (same reasons).
+[advisories]
+ignore = []

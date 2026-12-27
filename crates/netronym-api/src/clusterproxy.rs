@@ -1,0 +1,352 @@
+//! Changes to what the cluster shares, made on a secondary, are forwarded to the primary
+//! : the secondary checks the user's session, then sends the
+//! request to the primary with the cluster token, naming the user; the primary checks that
+//! user's permissions. The secondary syncs before answering, so the change shows at once.
+//!
+//! Forwarded: changes under `/filtering`, `/admin/users`, `/admin/roles`, `/apps`, the
+//! account's password, two-factor and API tokens, deleting API tokens, the shared keys of
+//! `PATCH /settings` (the rest applies here), new primary and forwarder zones and changes to
+//! the cluster's zones. On the primary, the same changes tell the secondaries to sync.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{FromRequestParts, Request, State};
+use axum::http::{Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use netronym_cluster::ClusterState;
+use netronym_cluster::client;
+use netronym_proto::Name;
+use serde_json::Value;
+
+use crate::ApiState;
+use crate::auth::Auth;
+use crate::auth::store::SessionKind;
+use crate::cluster::{TOKEN_HEADER, USER_HEADER};
+use crate::clustersync::{NODE_TIMEOUT, SHARED_BLOCK_PAGE, SHARED_KEYS};
+use crate::error::ApiError;
+
+const MAX_BODY: usize = 64 << 20;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Kind {
+    /// Shared settings (users, filtering, apps).
+    Shared,
+    /// `PATCH /settings`.
+    Settings,
+    /// `POST /zones`.
+    NewZone,
+    /// A change to a zone of the cluster.
+    Zone(Name),
+    Local,
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(h) = s.get(i + 1..i + 3)
+            && let Ok(v) = u8::from_str_radix(h, 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn classify(state: &ApiState, cs: &ClusterState, method: &Method, path: &str) -> Kind {
+    let under = |p: &str| path == p || path.starts_with(&format!("{p}/"));
+    if under("/filtering")
+        || under("/admin/users")
+        || under("/admin/roles")
+        || under("/apps")
+        || path == "/session/password"
+        || under("/session/totp")
+        || under("/session/tokens")
+    {
+        return Kind::Shared;
+    }
+    if *method == Method::DELETE
+        && let Some(id) = path.strip_prefix("/admin/sessions/")
+        && (cs.is_primary()
+            || state.auth.session_kind(&percent_decode(id)) == Some(SessionKind::Api))
+    {
+        return Kind::Shared;
+    }
+    if *method == Method::PATCH && path == "/settings" {
+        return Kind::Settings;
+    }
+    if *method == Method::POST && path == "/zones" {
+        return Kind::NewZone;
+    }
+    if let Some(rest) = path.strip_prefix("/zones/")
+        && !cs.is_primary()
+    {
+        let seg = percent_decode(rest.split('/').next().unwrap_or_default()).to_lowercase();
+        let text = if seg.ends_with('.') {
+            seg
+        } else {
+            format!("{seg}.")
+        };
+        if let (Ok(zone), Ok(catalog), Ok(server)) = (
+            Name::parse(&text),
+            Name::parse(&format!("{}.", cs.catalog_name())),
+            state.server(),
+        ) {
+            let zones = server
+                .zones
+                .zones()
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            let member = zones
+                .apex(&zone)
+                .is_some_and(|a| a.options.catalog.as_ref() == Some(&catalog));
+            if zone == catalog || member {
+                return Kind::Zone(zone);
+            }
+        }
+    }
+    Kind::Local
+}
+
+fn reply_response(r: client::Reply) -> Response {
+    let mut resp = Response::new(Body::from(r.body));
+    *resp.status_mut() = StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    if let Some(ct) = r
+        .content_type
+        .and_then(|c| header::HeaderValue::from_str(&c).ok())
+    {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    resp
+}
+
+/// Sends the request to the primary on behalf of `username`.
+async fn forward(
+    cs: &ClusterState,
+    parts: &axum::http::request::Parts,
+    body: Vec<u8>,
+    username: &str,
+) -> Result<client::Reply, ApiError> {
+    let primary = cs
+        .primary()
+        .ok_or_else(|| ApiError::internal("the cluster has no primary"))?;
+    let path_and_query = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/");
+    let path = path_and_query.trim_start_matches('/');
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    client::send(client::Request {
+        method: parts.method.as_str(),
+        base: &primary.url,
+        path,
+        headers: vec![
+            (TOKEN_HEADER, cs.token.clone()),
+            (USER_HEADER, username.to_string()),
+        ],
+        body: (!body.is_empty()).then_some(body),
+        content_type,
+        pin: primary.certificate_sha256.as_deref(),
+        timeout: NODE_TIMEOUT,
+    })
+    .await
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "bad_gateway",
+            format!("the change goes to the cluster's primary, which could not be reached: {e}"),
+        )
+    })
+}
+
+async fn sync_after(state: &ApiState) {
+    if let Err(e) = crate::clustersync::sync_once(state).await {
+        tracing::warn!(error = %e.message, "syncing with the primary after a forwarded change failed");
+    }
+}
+
+/// Splits a settings patch into its shared and local parts.
+fn split_settings(
+    patch: Value,
+) -> (
+    serde_json::Map<String, Value>,
+    serde_json::Map<String, Value>,
+) {
+    let mut shared = serde_json::Map::new();
+    let mut local = serde_json::Map::new();
+    let Value::Object(map) = patch else {
+        return (shared, local);
+    };
+    for (k, v) in map {
+        if SHARED_KEYS.contains(&k.as_str()) {
+            shared.insert(k, v);
+        } else if k == "block_page"
+            && let Value::Object(page) = v
+        {
+            let (mut sp, mut lp) = (serde_json::Map::new(), serde_json::Map::new());
+            for (pk, pv) in page {
+                if SHARED_BLOCK_PAGE.contains(&pk.as_str()) {
+                    sp.insert(pk, pv);
+                } else {
+                    lp.insert(pk, pv);
+                }
+            }
+            if !sp.is_empty() {
+                shared.insert(k.clone(), Value::Object(sp));
+            }
+            if !lp.is_empty() {
+                local.insert(k, Value::Object(lp));
+            }
+        } else {
+            local.insert(k, v);
+        }
+    }
+    (shared, local)
+}
+
+/// The middleware.
+pub async fn layer(State(state): State<Arc<ApiState>>, req: Request, next: Next) -> Response {
+    let Some(cs) = state.cluster.state() else {
+        return next.run(req).await;
+    };
+    let method = req.method().clone();
+    if matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    let Some(path) = req.uri().path().strip_prefix("/api/v1").map(str::to_string) else {
+        return next.run(req).await;
+    };
+    let kind = classify(&state, &cs, &method, &path);
+    if kind == Kind::Local {
+        return next.run(req).await;
+    }
+    if cs.is_primary() {
+        let resp = next.run(req).await;
+        if resp.status().is_success() && matches!(kind, Kind::Shared | Kind::Settings) {
+            crate::clustersync::notify_secondaries(&state);
+        }
+        return resp;
+    }
+    let (mut parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(b) => b.to_vec(),
+        Err(e) => return ApiError::bad_request(e.to_string()).into_response(),
+    };
+    let auth = match Auth::from_request_parts(&mut parts, &state).await {
+        Ok(a) => a,
+        Err(e) => return e.into_response(),
+    };
+    let user = auth.0.username.clone();
+    match kind {
+        Kind::Shared => match forward(&cs, &parts, bytes, &user).await {
+            Ok(r) => {
+                if (200..300).contains(&r.status) {
+                    sync_after(&state).await;
+                }
+                reply_response(r)
+            }
+            Err(e) => e.into_response(),
+        },
+        Kind::Settings => {
+            let patch: Value = match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                // The handler reports the error.
+                Err(_) => {
+                    return next
+                        .run(Request::from_parts(parts, Body::from(bytes)))
+                        .await;
+                }
+            };
+            let (shared, local) = split_settings(patch);
+            if !shared.is_empty() {
+                let body = serde_json::to_vec(&Value::Object(shared)).unwrap_or_default();
+                match forward(&cs, &parts, body, &user).await {
+                    Ok(r) if (200..300).contains(&r.status) => sync_after(&state).await,
+                    Ok(r) => return reply_response(r),
+                    Err(e) => return e.into_response(),
+                }
+            }
+            let body = serde_json::to_vec(&Value::Object(local)).unwrap_or_default();
+            parts.headers.remove(header::CONTENT_LENGTH);
+            next.run(Request::from_parts(parts, Body::from(body))).await
+        }
+        Kind::NewZone => {
+            let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let shared_kind = matches!(
+                v.get("kind").and_then(|k| k.as_str()),
+                Some("primary" | "forwarder")
+            );
+            let own_catalog = v.pointer("/options/catalog").is_some_and(|c| !c.is_null());
+            if !shared_kind || own_catalog {
+                return next
+                    .run(Request::from_parts(parts, Body::from(bytes)))
+                    .await;
+            }
+            match forward(&cs, &parts, bytes, &user).await {
+                Ok(r) => {
+                    if (200..300).contains(&r.status)
+                        && let Ok(server) = state.server()
+                        && let Ok(catalog) = Name::parse(&format!("{}.", cs.catalog_name()))
+                    {
+                        server.pipeline.refresher().trigger(&catalog);
+                    }
+                    reply_response(r)
+                }
+                Err(e) => e.into_response(),
+            }
+        }
+        Kind::Zone(zone) => match forward(&cs, &parts, bytes, &user).await {
+            Ok(r) => {
+                if (200..300).contains(&r.status)
+                    && let Ok(server) = state.server()
+                {
+                    server.pipeline.refresher().trigger(&zone);
+                }
+                reply_response(r)
+            }
+            Err(e) => e.into_response(),
+        },
+        Kind::Local => unreachable!("handled above"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn settings_split_into_shared_and_local() {
+        let (shared, local) = split_settings(json!({
+            "recursion": {"mode": "deny"},
+            "listen": ["127.0.0.1:53"],
+            "block_page": {"title": "t", "enabled": true}
+        }));
+        assert_eq!(
+            Value::Object(shared),
+            json!({"recursion": {"mode": "deny"}, "block_page": {"title": "t"}})
+        );
+        assert_eq!(
+            Value::Object(local),
+            json!({"listen": ["127.0.0.1:53"], "block_page": {"enabled": true}})
+        );
+    }
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(percent_decode("a%2Eb%20c"), "a.b c");
+        assert_eq!(percent_decode("bad%zz"), "bad%zz");
+    }
+}

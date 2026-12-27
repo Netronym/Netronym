@@ -1,0 +1,6 @@
+192.168.1.30 router.lan
+fd00::30 router.lan
+10.0.0.6 hosts-and-blocked.example
+10.0.0.7 nas.lan
+192.168.1.40 printer.lan Printer.Lan
+10.0.0.8 www.bing.com

@@ -1,0 +1,73 @@
+@ 300 IN URI 10 1 "ftp://ftp1.example.com/public""#,
+        false,
+    ),
+    (
+        "@ 300 IN SSHFP 4 2 123456789ABCDEF67890123456789ABCDEF67890123456789ABCDEF123456789",
+        true,
+    ),
+    (
+        "_443._tcp 300 IN TLSA 3 1 1 0102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F20",
+        true,
+    ),
+    ("@ 300 IN SMIMEA 3 0 1 0102030405", false),
+    (
+        "@ 300 IN APL 1:192.168.32.0/21 !1:192.168.38.0/28 2:2001:db8::/32",
+        false,
+    ),
+    (
+        "@ 300 IN DS 60485 5 1 2BB183AF5F22588179A53B0A98631FAD1A292118",
+        true,
+    ),
+    (
+        "@ 300 IN CDS 60485 5 2 2BB183AF5F22588179A53B0A98631FAD1A2921182BB183AF5F22588179A53B0A",
+        false,
+    ),
+    (
+        "@ 300 IN DNSKEY 257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ==",
+        true,
+    ),
+    ("@ 300 IN CDNSKEY 0 3 0 AA==", false),
+    (
+        "@ 300 IN RRSIG A 13 2 300 20240301000000 20240201000000 12345 example.com. dGVzdHNpZ25hdHVyZQ==",
+        true,
+    ),
+    (
+        "@ 300 IN NSEC host.example.com. A NS SOA MX RRSIG NSEC DNSKEY TYPE1234",
+        true,
+    ),
+    (
+        "@ 300 IN NSEC3 1 1 0 - 2T7B4G4VSA5SMI47K61MV5BV1A22BOJR A RRSIG",
+        true,
+    ),
+    (
+        "@ 300 IN NSEC3 1 0 10 AABBCCDD 2T7B4G4VSA5SMI47K61MV5BV1A22BOJR",
+        true,
+    ),
+    ("@ 300 IN NSEC3PARAM 1 0 0 -", true),
+    (
+        "@ 300 IN ZONEMD 2018031900 1 1 C68090D90A7AED716BC459F9340E3D7C1370D4D24B7E2FC3A1DDC0B9A87153B9A9713B3C9AE5CC27777F98B8E730044C",
+        false,
+    ),
+    (
+        r#"@ 300 IN SVCB 1 . alpn="h2,h3" port=8443 ipv4hint=192.0.2.1,192.0.2.2 ech=AEX+DQBB ipv6hint=2001:db8::1"#,
+        true,
+    ),
+    ("@ 300 IN HTTPS 0 svc.example.net.", true),
+    (
+        r#"@ 300 IN HTTPS 1 . alpn="h2" no-default-alpn mandatory=alpn key65000="x""#,
+        false,
+    ),
+    ("@ 300 IN ANAME www.example.net.", false),
+    (
+        r#"@ 300 IN FWD Https "https://cloudflare-dns.com/dns-query" True None 0"#,
+        false,
+    ),
+    (
+        r#"@ 300 IN FWD Udp "8.8.8.8" False Socks5 "127.0.0.1" 1080 - "secret" 5"#,
+        false,
+    ),
+    (
+        r#"@ 300 IN APP "Split Horizon" "SplitHorizon.SimpleAddress" eyJwdWJsaWMiOlsiMS4yLjMuNCJdfQ=="#,
+        false,
+    ),
+    (r#"@ 300 IN APP "NX Domain" "NxDomain.App" -

@@ -1,0 +1,28 @@
+[package]
+name = "netronym-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "DNS wire protocol (RFC 1035 and extensions) for Netronym"
+
+[dependencies]
+thiserror = { workspace = true }
+data-encoding = { workspace = true }
+idna = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+hmac = "0.13"
+md-5 = "0.11"
+sha1 = "0.11"
+sha2 = "0.11"
+
+
+[dev-dependencies]
+hickory-proto = { version = "0.26", default-features = false, features = ["std", "dnssec-ring"] }
+proptest = "1"
+
+[lints]
+workspace = true

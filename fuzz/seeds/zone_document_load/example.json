@@ -1,0 +1,25 @@
+{
+  "format": "netronym-zone",
+  "version": 1,
+  "name": "example.",
+  "kind": "primary",
+  "disabled": false,
+  "last_modified": 1798027200,
+  "options": {
+    "zone_transfer": "use-specified-network-acl",
+    "zone_transfer_acl": ["192.0.2.0/24", "!192.0.2.1"],
+    "update_policies": { "key": { "*.example": ["A", "AAAA"] } }
+  },
+  "records": [
+    { "rr": "example. 900 IN SOA ns1.example. hostadmin.example. 3 900 300 604800 900", "soa_serial_date_scheme": true },
+    { "rr": "example. 14400 IN NS ns1.example." },
+    { "rr": "www.example. 300 IN A 192.0.2.1", "comments": "web", "expiry_ttl": 86400, "last_modified": 1798027200 },
+    { "rr": "off.example. 300 IN TXT \"a b\" c", "disabled": true },
+    { "rr": "sub.example. 300 IN NS ns.sub.example.", "glue": ["ns.sub.example. 300 IN A 192.0.2.53"] }
+  ],
+  "history": [
+    { "rr": "example. 900 IN SOA ns1.example. hostadmin.example. 2 900 300 604800 900", "deleted_on": 1798027100 },
+    { "rr": "example. 900 IN SOA ns1.example. hostadmin.example. 3 900 300 604800 900", "deleted_on": 1798027100 },
+    { "rr": "www.example. 300 IN A 192.0.2.1", "deleted_on": 1798027100 }
+  ]
+}

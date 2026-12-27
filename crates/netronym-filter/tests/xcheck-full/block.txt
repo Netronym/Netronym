@@ -1,0 +1,8 @@
+! Block list for the full-decision cross-check.
+||ads.example^
+||rewritten-and-blocked.example^
+||hosts-and-blocked.example^
+||blocked-cname-target.example^
+||tiktok.com^$important
+@@||www.youtube.com^
+||rw.example^$dnsrewrite=NOERROR;A;9.9.9.9

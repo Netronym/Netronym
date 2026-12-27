@@ -1,0 +1,98 @@
+! Netronym/AdGuard Home cross-check corpus: block engine (list 1).
+# comments and cosmetic rules are skipped
+example.org##.banner
+##.ad
+||ads.example^
+||ADS2.Example^
+||tracker.example
+|exact.example^
+|exact.example|
+partial.example^
+*.wild.example
+/^ad[0-9]+\./
+/(^|\.)regex-dom\.example$/
+||sub.allowed.example^
+@@||ok.ads.example^
+||important.example^$important
+@@||important.example^
+@@||imp-allow.example^$important
+||imp-allow.example^$important
+||dnstype.example^$dnstype=AAAA
+||notmx.example^$dnstype=~MX
+||client.example^$client=192.168.1.0/24
+||client-name.example^$client='Kid Tablet'
+||client-not.example^$client=~10.0.0.1
+||ctag.example^$ctag=device_tv|os_android
+||ctag-not.example^$ctag=~device_pc
+||denyallow.example^$denyallow=ok.denyallow.example|fine.example
+*$denyallow=com|net|org|example,client=10.10.10.10
+||bad.example^
+||bad.example^$badfilter
+||bad2.example^$dnstype=A
+||bad2.example^$badfilter
+||rw-a.example^$dnsrewrite=1.2.3.4
+||rw-a.example^$dnsrewrite=NOERROR;A;5.6.7.8
+||rw-a.example^$dnsrewrite=NOERROR;AAAA;2001:db8::1
+@@||rw-a.example^$dnsrewrite=5.6.7.8
+||rw-cname.example^$dnsrewrite=target.example
+||rw-self.example^$dnsrewrite=rw-self.example
+||rw-self.example^
+||rw-nx.example^$dnsrewrite=NXDOMAIN
+||rw-refused.example^$dnsrewrite=REFUSED
+||rw-txt.example^$dnsrewrite=NOERROR;TXT;hello world
+||rw-ptr.example^$dnsrewrite=NOERROR;PTR;ptr.example.
+||rw-mx.example^$dnsrewrite=NOERROR;MX;10 mail.example
+||rw-srv.example^$dnsrewrite=NOERROR;SRV;10 60 5060 sip.example
+||rw-exc.example^$dnsrewrite=9.9.9.9
+@@||rw-exc.example^$dnsrewrite
+||rw-imp.example^$dnsrewrite=8.8.8.8,important
+@@||rw-imp.example^$dnsrewrite
+||rw-blocked.example^$dnsrewrite=7.7.7.7
+@@||rw-blocked.example^
+||browser.example^$domain=site.example
+||browser.example^$third-party
+||script.example^$script
+||noscript.example^$~script
+0.0.0.0 hosts.example
+1.2.3.4 hosts-ip.example
+2001:db8::4 hosts-ip.example
+::1 hosts6.example
+127.0.0.1 multi1.example multi2.example # trailing comment
+0.0.0.0 commented.example #comment
+example-plain.example
+||path.example/*
+||sep.example^|
+||under_score.example^
+||trail.example^$important,dnstype=A|AAAA
+://scheme.example
+http://http.example
+|http://pipe-http.example^
+! Netronym differs on purpose from here on (see differences.txt)
+0.0.0.0 UPPER.Example
+0.0.0.0 tight.example#comment
+||rw-mxexc.example^$dnsrewrite=NOERROR;MX;10 mx.example
+@@||rw-mxexc.example^$dnsrewrite=NOERROR;MX;10 mx.example
+/alt1\.example|alt2\.example/
+||rw-bf.example^$dnsrewrite=1.1.1.1
+||rw-bf.example^$dnsrewrite=1.1.1.1,badfilter
+||mbf.example^
+||mbf.example^$important
+||mbf.example^$badfilter
+||mbf.example^$important,badfilter
+
+ads.example
+a.b.ads.example
+ADS.example
+badads.example
+ads.example.com
+ads2.example
+ok.ads.example
+x.ok.ads.example
+tracker.example
+tracker.examples
+tracker.example.net
+exact.example
+sub.exact.example
+partial.example
+impartial.example
+partial.example.org

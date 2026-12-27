@@ -1,0 +1,196 @@
+import { ActionIcon, Badge, Button, Group, Modal, SegmentedControl, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { useForm } from "@mantine/form";
+import { useDisclosure } from "@mantine/hooks";
+import { IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { api, unwrap, type Schemas } from "../../api/client";
+import { useAuth } from "../../auth";
+import { PageHeader } from "../../components/PageHeader";
+import { confirmDelete, showError, showSaved, when } from "../../components/util";
+
+type List = Schemas["ListInfo"];
+
+// A few well-known lists to start from (AdGuard's HostlistsRegistry).
+const SUGGESTED = [
+  { name: "AdGuard DNS filter", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt" },
+  { name: "OISD Small", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_5.txt" },
+  { name: "HaGeZi's Pro Blocklist", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_48.txt" },
+  { name: "Steven Black's List", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_33.txt" },
+];
+
+export function ListsPage() {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const lists = useQuery({ queryKey: ["lists"], queryFn: () => unwrap(api.GET("/filtering/lists")) });
+  const [opened, { open, close }] = useDisclosure();
+  const [editing, setEditing] = useState<List | null>(null);
+  const form = useForm({
+    initialValues: { name: "", url: "", kind: "block" as "block" | "allow", enabled: true, comment: "" },
+    validate: { url: (v) => (v.trim() ? null : t("Enter a URL or a file path")) },
+  });
+  const changed = () => {
+    void qc.invalidateQueries({ queryKey: ["lists"] });
+    void qc.invalidateQueries({ queryKey: ["filtering"] });
+  };
+  const save = useMutation({
+    mutationFn: async (v: typeof form.values) => {
+      const body = { name: v.name.trim() || null, url: v.url.trim(), kind: v.kind, enabled: v.enabled, comment: v.comment.trim() || null };
+      return editing
+        ? unwrap(api.PUT("/filtering/lists/{id}", { params: { path: { id: editing.id } }, body }))
+        : unwrap(api.POST("/filtering/lists", { body }));
+    },
+    onSuccess: (l) => {
+      close();
+      changed();
+      showSaved(l.error ? t("Saved, but the download failed: {{error}}", { error: l.error }) : t("Saved: {{n}} rules", { n: l.rule_lines.toLocaleString() }));
+    },
+    onError: showError,
+  });
+  const toggle = useMutation({
+    mutationFn: (l: List) =>
+      unwrap(api.PUT("/filtering/lists/{id}", { params: { path: { id: l.id } }, body: { name: l.name ?? null, url: l.url, kind: l.kind ?? "block", enabled: !(l.enabled ?? true), comment: l.comment ?? null } })),
+    onSuccess: changed,
+    onError: showError,
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => unwrap(api.DELETE("/filtering/lists/{id}", { params: { path: { id } } })),
+    onSuccess: changed,
+    onError: showError,
+  });
+  const refresh = useMutation({
+    mutationFn: (id?: number) => unwrap(api.POST("/filtering/lists/refresh", { body: { id: id ?? null, force: true } })),
+    onSuccess: (r) => {
+      changed();
+      const failed = r.filter((x) => x.outcome === "failed");
+      if (failed.length) showError(failed.map((f) => `${f.id}: ${f.error}`).join("; "));
+      else showSaved(t("{{n}} lists checked, {{u}} updated", { n: r.length, u: r.filter((x) => x.outcome === "updated").length }));
+    },
+    onError: showError,
+  });
+  const edit = (l: List | null) => {
+    setEditing(l);
+    form.setValues(l ? { name: l.name ?? "", url: l.url, kind: l.kind ?? "block", enabled: l.enabled ?? true, comment: l.comment ?? "" } : { name: "", url: "", kind: "block", enabled: true, comment: "" });
+    open();
+  };
+  const modify = can("filtering", "modify");
+  return (
+    <>
+      <PageHeader
+        title={t("Filter lists")}
+        description={t("Block lists and allowlists, downloaded and kept up to date. Groups and clients can choose which apply.")}
+        actions={
+          modify && (
+            <>
+              <Button variant="default" leftSection={<IconRefresh size={16} />} loading={refresh.isPending && refresh.variables === undefined} onClick={() => refresh.mutate(undefined)}>
+                {t("Update all")}
+              </Button>
+              <Button onClick={() => edit(null)}>{t("Add a list")}</Button>
+            </>
+          )
+        }
+      />
+      <Table.ScrollContainer minWidth={760}>
+        <Table striped highlightOnHover>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>{t("On")}</Table.Th>
+              <Table.Th>{t("Name")}</Table.Th>
+              <Table.Th>{t("Kind")}</Table.Th>
+              <Table.Th>{t("Rules")}</Table.Th>
+              <Table.Th>{t("Updated")}</Table.Th>
+              <Table.Th />
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {(lists.data ?? []).map((l) => (
+              <Table.Tr key={l.id}>
+                <Table.Td>
+                  <Switch checked={l.enabled ?? true} disabled={!modify} onChange={() => toggle.mutate(l)} aria-label={t("Enabled")} />
+                </Table.Td>
+                <Table.Td>
+                  <Text size="sm" fw={500}>
+                    {l.name ?? l.title ?? `#${l.id}`}
+                  </Text>
+                  <Text size="xs" c="dimmed" lineClamp={1} maw={420}>
+                    {l.url}
+                  </Text>
+                  {l.comment && <Text size="xs">{l.comment}</Text>}
+                  {l.error && (
+                    <Text size="xs" c="red">
+                      {l.error}
+                    </Text>
+                  )}
+                </Table.Td>
+                <Table.Td>
+                  <Badge color={l.kind === "allow" ? "green" : "red"} variant="light">
+                    {l.kind === "allow" ? t("allow") : t("block")}
+                  </Badge>
+                </Table.Td>
+                <Table.Td>{l.rule_lines.toLocaleString()}</Table.Td>
+                <Table.Td>{when(l.updated)}</Table.Td>
+                <Table.Td>
+                  {modify && (
+                    <Group gap={4} justify="flex-end" wrap="nowrap">
+                      <Tooltip label={t("Update now")}>
+                        <ActionIcon variant="subtle" loading={refresh.isPending && refresh.variables === l.id} onClick={() => refresh.mutate(l.id)} aria-label={t("Update now")}>
+                          <IconRefresh size={16} />
+                        </ActionIcon>
+                      </Tooltip>
+                      <ActionIcon variant="subtle" onClick={() => edit(l)} aria-label={t("Edit")}>
+                        <IconPencil size={16} />
+                      </ActionIcon>
+                      {can("filtering", "delete") && (
+                        <ActionIcon variant="subtle" color="red" onClick={() => confirmDelete(l.name ?? l.url, () => remove.mutate(l.id))} aria-label={t("Delete")}>
+                          <IconTrash size={16} />
+                        </ActionIcon>
+                      )}
+                    </Group>
+                  )}
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+      {lists.data?.length === 0 && (
+        <Text c="dimmed" ta="center" mt="xl">
+          {t("No filter lists yet.")}
+        </Text>
+      )}
+      <Modal opened={opened} onClose={close} title={editing ? t("Edit filter list") : t("Add a filter list")} size="lg">
+        <form onSubmit={form.onSubmit((v) => save.mutate(v))}>
+          <Stack>
+            {!editing && (
+              <Group gap="xs">
+                {SUGGESTED.map((s) => (
+                  <Button key={s.url} size="compact-xs" variant="light" onClick={() => form.setValues({ name: s.name, url: s.url })}>
+                    {s.name}
+                  </Button>
+                ))}
+              </Group>
+            )}
+            <TextInput label={t("Name")} {...form.getInputProps("name")} />
+            <TextInput label={t("URL or file")} placeholder="https://… or /etc/netronym/my-list.txt" {...form.getInputProps("url")} />
+            <SegmentedControl
+              data={[
+                { value: "block", label: t("Block list") },
+                { value: "allow", label: t("Allowlist") },
+              ]}
+              {...form.getInputProps("kind")}
+            />
+            <TextInput label={t("Comment")} {...form.getInputProps("comment")} />
+            <Switch label={t("Enabled")} {...form.getInputProps("enabled", { type: "checkbox" })} />
+            <Group justify="flex-end">
+              <Button type="submit" loading={save.isPending}>
+                {editing ? t("Save") : t("Add and download")}
+              </Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
+    </>
+  );
+}

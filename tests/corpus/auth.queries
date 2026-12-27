@@ -1,0 +1,59 @@
+# name type [udp|tcp] [edns] [do] [diverges]   (default: udp, no EDNS)
+# `diverges` marks known, intentional differences from the server scripts/difftest.sh compares
+# against (RFC 4592 wildcard handling); they are reported but do not fail the run.
+difftest.example. SOA
+difftest.example. SOA udp edns
+difftest.example. NS
+difftest.example. NS udp edns do
+difftest.example. MX
+difftest.example. TXT
+difftest.example. ANY
+difftest.example. ANY tcp
+difftest.example. AAAA
+ns1.difftest.example. A
+ns1.difftest.example. AAAA tcp edns
+host.difftest.example. ANY tcp
+www.difftest.example. A
+www.difftest.example. AAAA udp edns
+www.difftest.example. CNAME
+web.difftest.example. A
+ext.difftest.example. A
+loop1.difftest.example. A
+loop1.difftest.example. A udp edns
+selfloop.difftest.example. A
+nope.difftest.example. A
+nope.difftest.example. A udp edns do
+mail.difftest.example. MX
+a.b.old.difftest.example. A
+a.old.difftest.example. A
+old.difftest.example. DNAME
+old.difftest.example. A
+foo.wild.difftest.example. TXT diverges
+foo.bar.wild.difftest.example. MX diverges
+foo.wild.difftest.example. A
+sub.*.wild.difftest.example. TXT
+sub.*.wild.difftest.example. MX
+ghost.*.wild.difftest.example. TXT
+*.wild.difftest.example. TXT
+wild.difftest.example. TXT
+ent.deep.difftest.example. A
+deep.difftest.example. A
+child.difftest.example. NS
+child.difftest.example. A
+x.child.difftest.example. A
+ns.child.difftest.example. A
+child.difftest.example. DS
+child.difftest.example. DS udp edns do
+_sip._udp.difftest.example. SRV
+svc.difftest.example. HTTPS
+alias-svc.difftest.example. HTTPS
+caa.difftest.example. CAA
+example.org. A
+difftest.example. RRSIG udp edns
+difftest.example. OPT
+difftest.example. AXFR
+foo.wild2.difftest.example. TXT
+foo.wild3.difftest.example. TXT
+foo.wild4.difftest.example. TXT diverges
+x.ent.wild4.difftest.example. TXT diverges
+ent.wild4.difftest.example. TXT

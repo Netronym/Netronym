@@ -1,0 +1,39 @@
+# Netronym, Debian-based image (has a shell, dig and curl for troubleshooting).
+#
+#   1. Put this file and netronym.env in a folder; in netronym.env, uncomment
+#      NETRONYM_ADMIN_PASSWORD (or use the setup code from `docker compose logs`).
+#   2. docker compose up -d          (or: podman compose up -d)
+#   3. Open http://HOST:8053
+#
+# netronym.env only applies to the first start; after that the web UI and netronym.toml (in
+# the config volume) own the settings. compose.minimal.yaml runs the minimal image instead.
+services:
+  netronym:
+    image: ghcr.io/netronym/netronym:latest
+    container_name: netronym
+    hostname: netronym
+    restart: unless-stopped
+    env_file: netronym.env
+    environment:
+      TZ: Etc/UTC
+    # For the DHCP server, or to see clients' real addresses (Docker's bridge network
+    # hides them), use the host's network instead of the ports below:
+    # network_mode: host
+    ports:
+      - "53:53/udp"
+      - "53:53/tcp"
+      - "8053:8053/tcp"      # web UI and API
+      # - "8453:8453/tcp"  # web UI over HTTPS (NETRONYM_WEB_ENABLE_HTTPS=true)
+      # - "853:853/tcp"      # DNS-over-TLS
+      # - "853:853/udp"      # DNS-over-QUIC
+      # - "443:443/tcp"      # DNS-over-HTTPS
+      # - "443:443/udp"      # DNS-over-HTTP/3
+    volumes:
+      - config:/etc/netronym
+      - data:/var/lib/netronym
+    # The DHCP server's ping check (off by default) needs this:
+    # cap_add: [NET_RAW]
+
+volumes:
+  config:
+  data:

@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/netronym-proto",
+    "crates/netronym-client",
+    "crates/netronym-zone",
+    "crates/netronym-dnssec",
+    "crates/netronym-resolver",
+    "crates/netronym-filter",
+    "crates/netronym-stats",
+    "crates/netronym-dhcp",
+    "crates/netronym-cluster",
+    "crates/netronym-import",
+    "crates/netronym-server",
+    "crates/netronym-apps",
+    "crates/netronym-api",
+    "crates/netronymd",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Netronym/Netronym"
+publish = false
+
+[workspace.dependencies]
+thiserror = "2"
+data-encoding = "2"
+idna = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+# RSA key generation is very slow unoptimized; keep it usable in debug builds and tests.
+# Release builds (packages, the container image): no debug info, function names kept for
+# backtraces; thin LTO.
+[profile.release]
+strip = "debuginfo"
+lto = "thin"
+
+[profile.dev.package.rsa]
+opt-level = 3
+
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
+opt-level = 3
+
+# Argon2 password hashing likewise (19 MiB per hash).
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

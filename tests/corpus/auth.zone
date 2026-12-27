@@ -1,0 +1,41 @@
+; Differential test zone for the authoritative corpus (tests/corpus/auth.queries).
+$ORIGIN difftest.example.
+$TTL 300
+@           SOA   ns1 hostmaster 2026122201 7200 3600 1209600 300
+@           NS    ns1
+@           NS    ns2.difftest.example.
+@           MX    10 mail
+@           MX    20 mail2.other.example.
+@           TXT   "v=spf1 -all"
+ns1         A     192.0.2.53
+ns1         AAAA  2001:db8::53
+ns2         A     192.0.2.54
+mail        A     192.0.2.25
+www         CNAME web
+web         CNAME host
+host        A     192.0.2.80
+host        AAAA  2001:db8::80
+ext         CNAME www.example.org.
+loop1       CNAME loop2
+loop2       CNAME loop1
+selfloop    CNAME selfloop
+old         DNAME new.difftest.example.
+a.new       A     192.0.2.11
+*.wild      TXT   "wildcard"
+*.wild      MX    10 host
+sub.*.wild  TXT   "not a wildcard"
+x.ent.deep  A     192.0.2.12
+child       NS    ns.child
+ns.child    A     192.0.2.99
+_sip._udp   SRV   0 5 5060 host
+svc         HTTPS 1 . alpn=h2
+svc         A     192.0.2.44
+alias-svc   HTTPS 0 svc
+caa         CAA   0 issue "letsencrypt.org"
+*.wild2     TXT   "wildcard under ENT, no descendants"
+wild3       A     192.0.2.13
+*.wild3     TXT   "wildcard with descendants, encloser has data"
+sub.*.wild3 TXT   "not a wildcard"
+*.wild4     TXT   "wildcard with descendants"
+sub.*.wild4 TXT   "not a wildcard"
+q.ent.wild4 A     192.0.2.14

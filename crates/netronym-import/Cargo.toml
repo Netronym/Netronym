@@ -1,0 +1,38 @@
+[package]
+name = "netronym-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Netronym import from Technitium DNS Server, AdGuard Home and Pi-hole"
+
+[dependencies]
+netronym-server = { path = "../netronym-server" }
+netronym-filter = { path = "../netronym-filter" }
+netronym-apps = { path = "../netronym-apps" }
+netronym-proto = { path = "../netronym-proto" }
+netronym-zone = { path = "../netronym-zone" }
+netronym-dnssec = { path = "../netronym-dnssec" }
+netronym-api = { path = "../netronym-api" }
+data-encoding.workspace = true
+jiff = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml = "0.9"
+toml_edit = "0.25"
+yaml-rust2 = "0.13"
+netronym-client = { path = "../netronym-client" }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+regex = "1"
+tar = "0.4"
+flate2 = "1"
+tempfile = "3"
+
+[dev-dependencies]
+
+[lints]
+workspace = true

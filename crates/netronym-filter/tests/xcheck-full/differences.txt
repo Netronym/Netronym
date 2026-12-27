@@ -1,0 +1,1 @@
+# Netronym lines that differ from AdGuard Home on purpose (each after a comment saying why).

@@ -1,0 +1,435 @@
+//! Server settings, backup and restore, restart.
+//!
+//! Settings are `netronym.toml` itself (without `[filtering]`, which has its own endpoints),
+//! read as JSON and changed with JSON merge patches (RFC 7386); the keys are the configuration
+//! file's, documented in `netronym-server/src/config.rs`. Changes are checked like a reload,
+//! applied where that works without a restart, and written back into the file with its
+//! comments kept.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::ApiState;
+use crate::auth::{Access, Auth, Section};
+use crate::backup::{self, Staged};
+use crate::error::{ApiError, ApiResult, ErrorBody};
+
+pub fn router() -> OpenApiRouter<Arc<ApiState>> {
+    let restore = OpenApiRouter::new()
+        .routes(routes!(restore))
+        .routes(routes!(import))
+        .routes(routes!(backup_sections))
+        .layer(DefaultBodyLimit::max(backup::MAX_RESTORE_BYTES as usize));
+    OpenApiRouter::new()
+        .routes(routes!(get_settings, patch_settings))
+        .routes(routes!(get_backup))
+        .routes(routes!(block_page_ca))
+        .routes(routes!(restart))
+        .merge(restore)
+}
+
+/// The settings (the configuration file's keys) with secrets shown as `********`.
+#[utoipa::path(get, path = "/settings", tag = "settings",
+    responses((status = 200, body = Object, description = "netronym.toml as JSON, without [filtering]"),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn get_settings(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+) -> ApiResult<Json<serde_json::Value>> {
+    auth.require(Section::Settings, Access::View)?;
+    let reloader = s.server()?.reloader.clone();
+    let v = tokio::task::spawn_blocking(move || reloader.settings())
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(v))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SettingsResult {
+    /// The settings after the change.
+    #[schema(value_type = Object)]
+    settings: serde_json::Value,
+    /// Settings that changed and apply now.
+    applied: Vec<&'static str>,
+    /// Settings that changed and apply after a restart (`POST /server/restart`).
+    restart_needed: Vec<&'static str>,
+}
+
+/// Changes settings with a JSON merge patch (RFC 7386): objects merge, `null` removes a key
+/// (its default applies), other values replace. `********` keeps a secret as it is.
+#[utoipa::path(patch, path = "/settings", tag = "settings",
+    request_body(content = Object, content_type = "application/merge-patch+json",
+        description = "e.g. {\"cache\": {\"maximum_entries\": 50000}, \"rate_limit\": null}"),
+    responses((status = 200, body = SettingsResult), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn patch_settings(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    body: Bytes,
+) -> ApiResult<Json<SettingsResult>> {
+    auth.require(Section::Settings, Access::Modify)?;
+    let patch: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("invalid JSON: {e}")))?;
+    let reloader = s.server()?.reloader.clone();
+    let (settings, report) = tokio::task::spawn_blocking(move || reloader.edit_settings(&patch))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
+    if !report.applied.is_empty() || !report.restart_needed.is_empty() {
+        tracing::info!(
+            user = %auth.0.username,
+            applied = ?report.applied,
+            restart_needed = ?report.restart_needed,
+            "settings changed"
+        );
+    }
+    Ok(Json(SettingsResult {
+        settings,
+        applied: report.applied,
+        restart_needed: report.restart_needed,
+    }))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct BackupQuery {
+    /// Back up only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+    /// `history` (default: all).
+    #[serde(default)]
+    parts: Option<String>,
+    /// Include the downloaded filter lists (they are fetched again otherwise).
+    #[serde(default)]
+    filter_lists: bool,
+    /// Include the query log and the statistics.
+    #[serde(default)]
+    query_log: bool,
+    /// Include the statistics (without the query log).
+    #[serde(default)]
+    statistics: bool,
+    /// Include the DHCP leases.
+    #[serde(default)]
+    dhcp_leases: bool,
+}
+
+/// A backup (`.tar.gz`) of all sections or the ones in `parts`. It holds secrets (TSIG keys,
+/// password hashes): keep it safe.
+#[utoipa::path(get, path = "/settings/backup", tag = "settings", params(BackupQuery),
+    responses((status = 200, content_type = "application/gzip", body = Vec<u8>),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn get_backup(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<BackupQuery>,
+) -> ApiResult<Response> {
+    auth.require(Section::Settings, Access::Modify)?;
+    let parts = parse_parts(q.parts.as_deref())?;
+    let server = s.server()?;
+    let (zones, store, config, data) = (
+        server.zones.clone(),
+        s.auth.clone(),
+        server.reloader.path().to_path_buf(),
+        server.data_dir.clone(),
+    );
+    let archive = tokio::task::spawn_blocking(move || {
+        zones.flush();
+        store.flush().map_err(|e| e.to_string())?;
+        backup::create(
+            &config,
+            &data,
+            backup::BackupOptions {
+                parts,
+                filter_lists: q.filter_lists,
+                query_log: q.query_log,
+                statistics: q.statistics,
+                dhcp_leases: q.dhcp_leases,
+            },
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(ApiError::internal)?;
+    let name = format!(
+        "attachment; filename=\"netronym-backup-{}.tar.gz\"",
+        jiff::Zoned::now().strftime("%Y%m%d-%H%M%S")
+    );
+    tracing::info!(user = %auth.0.username, bytes = archive.len(), "backup downloaded");
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/gzip".to_string()),
+            (header::CONTENT_DISPOSITION, name),
+        ],
+        archive,
+    )
+        .into_response())
+}
+
+/// The block page's local CA certificate (PEM), created when missing. Devices that trust it
+/// show the block page over HTTPS without a warning.
+#[utoipa::path(get, path = "/settings/block-page-ca", tag = "settings",
+    responses((status = 200, content_type = "application/x-pem-file", body = String),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn block_page_ca(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Response> {
+    auth.require(Section::Settings, Access::View)?;
+    let data = s.server()?.data_dir.clone();
+    let pem = tokio::task::spawn_blocking(move || crate::blockpage::ca_certificate(&data))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(ApiError::internal)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-pem-file"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"netronym-block-page-ca.pem\"",
+            ),
+        ],
+        pem,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RestoreQuery {
+    /// Restart at once to apply it (default: at the next start).
+    #[serde(default)]
+    restart: bool,
+    /// Restore only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+    /// `history` (default:
+    /// every section the backup holds). The other sections stay as they are.
+    #[serde(default)]
+    parts: Option<String>,
+    /// Keep this server's listen addresses and ports (default: take the backup's).
+    #[serde(default)]
+    keep_listeners: bool,
+}
+
+/// `?parts=` as sections (`None`: all).
+fn parse_parts(s: Option<&str>) -> ApiResult<Option<Vec<backup::Part>>> {
+    match s.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(list) => Ok(Some(
+            backup::Part::parse_list(list).map_err(ApiError::bad_request)?,
+        )),
+        None => Ok(None),
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RestoreResult {
+    staged: Staged,
+    /// The restore is applied when netronymd starts.
+    restart_needed: bool,
+}
+
+/// Restores a backup. It is checked, then applied at the next start (`restart=true`: now).
+/// The replaced files are kept as `*.before-restore`; this server's `data_dir` is kept.
+#[utoipa::path(post, path = "/settings/restore", tag = "settings", params(RestoreQuery),
+    request_body(content = Vec<u8>, content_type = "application/gzip"),
+    responses((status = 200, body = RestoreResult), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 413, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn restore(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<RestoreQuery>,
+    body: Bytes,
+) -> ApiResult<Json<RestoreResult>> {
+    auth.require(Section::Settings, Access::Modify)?;
+    auth.require(Section::Administration, Access::Modify)?;
+    let server = s.server()?;
+    let (config, data) = (
+        server.reloader.path().to_path_buf(),
+        server.data_dir.clone(),
+    );
+    let parts = parse_parts(q.parts.as_deref())?;
+    let keep = q.keep_listeners;
+    let staged = tokio::task::spawn_blocking(move || {
+        backup::stage(&body, &config, &data, parts.as_deref(), keep)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(ApiError::bad_request)?;
+    tracing::warn!(user = %auth.0.username, created = %staged.created, "backup staged for restore");
+    let restarting = q.restart && s.request_restart();
+    Ok(Json(RestoreResult {
+        staged,
+        restart_needed: !restarting,
+    }))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ImportQuery {
+    /// The server the file comes from: `technitium` (a backup zip), `adguard`
+    /// (`AdGuardHome.yaml`, or a zip of its folder) or `pihole` (a Teleporter archive).
+    source: String,
+    /// Stage the import (default: only report what it would carry over, and which sections
+    /// it has).
+    #[serde(default)]
+    apply: bool,
+    /// Import only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+    /// `history` (default: every
+    /// section the import has except `users`). The other sections stay as they are.
+    #[serde(default)]
+    parts: Option<String>,
+    /// Keep this server's listen addresses and ports (DNS, encrypted DNS, the web UI and its
+    /// base path) instead of the imported server's (default yes): a container publishes fixed
+    /// ports, and the web UI should stay where it is.
+    #[serde(default = "yes")]
+    keep_listeners: bool,
+    /// With `apply`: restart at once (default: at the next start).
+    #[serde(default)]
+    restart: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ImportResult {
+    report: crate::tools::ImportReport,
+    /// The sections the import has content for.
+    available: Vec<backup::Part>,
+    /// What was staged, with `apply`.
+    staged: Option<Staged>,
+    /// The staged import is applied when netronymd starts.
+    restart_needed: bool,
+}
+
+/// Imports another DNS server's configuration (as `netronymd import-technitium`,
+/// `import-adguard` and `import-pihole` do). Without `apply` it only reports what would be
+/// carried over and which sections the import has; with it, the chosen sections replace this
+/// server's, staged like a restore and applied at the next start.
+#[utoipa::path(post, path = "/settings/import", tag = "settings", params(ImportQuery),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    responses((status = 200, body = ImportResult), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 413, body = ErrorBody), (status = 503, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn import(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<ImportQuery>,
+    body: Bytes,
+) -> ApiResult<Json<ImportResult>> {
+    auth.require(Section::Settings, Access::Modify)?;
+    auth.require(Section::Administration, Access::Modify)?;
+    let tools = s.tools.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "import is not available here",
+        )
+    })?;
+    let server = s.server()?;
+    let (config, data) = (
+        server.reloader.path().to_path_buf(),
+        server.data_dir.clone(),
+    );
+    let apply = q.apply;
+    let requested = parse_parts(q.parts.as_deref())?;
+    let keep_listeners = q.keep_listeners;
+    let source = q.source.clone();
+    let (report, available, staged) = tokio::task::spawn_blocking(move || {
+        let work = data.join("import-work");
+        let _ = std::fs::remove_dir_all(&work);
+        let result = (|| {
+            let (tcfg, tdata) = (work.join("etc/netronym.toml"), work.join("data"));
+            let report = tools.import(&source, &body, &tcfg, &tdata)?;
+            let available = backup::content_parts(&tcfg, &tdata)?;
+            if !apply {
+                return Ok((report, available, None));
+            }
+            let parts: Vec<backup::Part> = match requested {
+                Some(list) => list,
+                None => available
+                    .iter()
+                    .copied()
+                    .filter(|p| *p != backup::Part::Users)
+                    .collect(),
+            };
+            let archive = backup::create(
+                &tcfg,
+                &tdata,
+                backup::BackupOptions {
+                    parts: Some(available.clone()),
+                    dhcp_leases: true,
+                    ..backup::BackupOptions::default()
+                },
+            )?;
+            let staged = backup::stage(&archive, &config, &data, Some(&parts), keep_listeners)?;
+            Ok((report, available, Some(staged)))
+        })();
+        let _ = std::fs::remove_dir_all(&work);
+        result
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e: String| ApiError::bad_request(e))?;
+    let mut restart_needed = false;
+    if staged.is_some() {
+        tracing::warn!(user = %auth.0.username, source = %q.source, "import staged");
+        restart_needed = !(q.restart && s.request_restart());
+    }
+    Ok(Json(ImportResult {
+        report,
+        available,
+        staged,
+        restart_needed,
+    }))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BackupSections {
+    /// The sections the backup holds.
+    available: Vec<backup::Part>,
+}
+
+/// The sections a backup file holds, to choose what to restore.
+#[utoipa::path(post, path = "/settings/backup/sections", tag = "settings",
+    request_body(content = Vec<u8>, content_type = "application/gzip"),
+    responses((status = 200, body = BackupSections), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 413, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn backup_sections(auth: Auth, body: Bytes) -> ApiResult<Json<BackupSections>> {
+    auth.require(Section::Settings, Access::Modify)?;
+    let available = tokio::task::spawn_blocking(move || backup::sections(&body))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(BackupSections { available }))
+}
+
+/// Restarts netronymd (it shuts down cleanly and starts again with the same arguments).
+#[utoipa::path(post, path = "/server/restart", tag = "settings",
+    responses((status = 202, description = "Restarting"), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 503, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn restart(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<StatusCode> {
+    auth.require(Section::Administration, Access::Modify)?;
+    if s.request_restart() {
+        tracing::warn!(user = %auth.0.username, "restart requested");
+        Ok(StatusCode::ACCEPTED)
+    } else {
+        Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "restarting is not available here",
+        ))
+    }
+}

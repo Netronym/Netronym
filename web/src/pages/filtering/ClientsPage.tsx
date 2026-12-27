@@ -1,0 +1,268 @@
+import { Badge, Button, Drawer, Group, Select, Stack, Switch, Table, TagsInput, Text, Textarea, TextInput, Title } from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
+import { useTranslation } from "react-i18next";
+import { api, unwrap, type Schemas } from "../../api/client";
+import { useAuth } from "../../auth";
+import { PageHeader } from "../../components/PageHeader";
+import { PolicyEditor, cleanPolicy } from "../../components/PolicyEditor";
+import { confirmDelete, showError, showSaved } from "../../components/util";
+import { policyOf, policySummary } from "./GroupsPage";
+
+type Client = Schemas["ClientConfig"];
+type RuntimeClient = Schemas["RuntimeClientInfo"];
+
+/// A new client from a runtime client: named by its host name, identified by its address and MAC.
+function fromRuntime(r: RuntimeClient): Client {
+  const ids = [r.ip, ...(r.mac ? [r.mac] : [])];
+  return { name: (r.name ?? "").split(".")[0] || r.ip, ids };
+}
+
+const SOURCES: Record<string, string> = { hosts_file: "hosts file", dhcp: "DHCP", rdns: "reverse DNS", arp: "neighbour table", whois: "WHOIS" };
+
+export function ClientsPage() {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const clients = useQuery({ queryKey: ["clients"], queryFn: () => unwrap(api.GET("/filtering/clients")) });
+  const groups = useQuery({ queryKey: ["groups"], queryFn: () => unwrap(api.GET("/filtering/groups")) });
+  const runtime = useQuery({ queryKey: ["runtime-clients"], queryFn: () => unwrap(api.GET("/filtering/runtime-clients")) });
+  const activity = useQuery({
+    queryKey: ["client-activity"],
+    queryFn: () => unwrap(api.GET("/querylog/clients", { params: { query: {} } })),
+    enabled: can("logs"),
+  });
+  const seen = new Map((activity.data ?? []).map((a) => [a.client, a]));
+  const [opened, { open, close }] = useDisclosure();
+  const [original, setOriginal] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Client>({ name: "", ids: [] });
+  const save = useMutation({
+    mutationFn: (c: Client) =>
+      original
+        ? unwrap(api.PUT("/filtering/clients/{name}", { params: { path: { name: original } }, body: c }))
+        : unwrap(api.POST("/filtering/clients", { body: c })),
+    onSuccess: () => {
+      close();
+      void qc.invalidateQueries({ queryKey: ["clients"] });
+      void qc.invalidateQueries({ queryKey: ["runtime-clients"] });
+      showSaved();
+    },
+    onError: showError,
+  });
+  const remove = useMutation({
+    mutationFn: (name: string) => unwrap(api.DELETE("/filtering/clients/{name}", { params: { path: { name } } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["clients"] }),
+    onError: showError,
+  });
+  const edit = (c: Client | null, isNew = false) => {
+    setOriginal(isNew ? null : (c?.name ?? null));
+    setDraft(c ?? { name: "", ids: [] });
+    open();
+  };
+  const modify = can("filtering", "modify");
+  // "Add as a client" from the query log: /filtering/clients?add=<address>&name=<name>.
+  const [params, setParams] = useSearchParams();
+  const addParam = params.get("add");
+  useEffect(() => {
+    if (!addParam || !modify) return;
+    const known = runtime.data?.find((r) => r.ip === addParam);
+    if (!known && runtime.isLoading) return;
+    edit(fromRuntime(known ?? { ip: addParam, name: params.get("name"), mac: null, source: null, client: null, group: null }), true);
+    setParams({}, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addParam, runtime.data, runtime.isLoading]);
+  return (
+    <>
+      <PageHeader
+        title={t("Clients")}
+        description={t("Devices identified by address, network, MAC address, ClientID (from DoT/DoH/DoQ) or host name (host:name). A client's own settings override its group's.")}
+        actions={modify && <Button onClick={() => edit(null)}>{t("Add a client")}</Button>}
+      />
+      <Table.ScrollContainer minWidth={700}>
+        <Table striped highlightOnHover>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>{t("Name")}</Table.Th>
+              <Table.Th>{t("Identifiers")}</Table.Th>
+              <Table.Th>{t("Group")}</Table.Th>
+              <Table.Th>{t("Own settings")}</Table.Th>
+              <Table.Th />
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {(clients.data ?? []).map((c) => (
+              <Table.Tr key={c.name} opacity={c.enabled === false ? 0.6 : 1}>
+                <Table.Td>
+                  <Text size="sm" fw={500}>
+                    {c.name}{" "}
+                    {c.enabled === false && (
+                      <Badge color="gray" size="xs">
+                        {t("disabled")}
+                      </Badge>
+                    )}
+                  </Text>
+                  {c.comment && (
+                    <Text size="xs" c="dimmed">
+                      {c.comment}
+                    </Text>
+                  )}
+                </Table.Td>
+                <Table.Td>
+                  <Text size="sm" ff="monospace">
+                    {c.ids.join(", ")}
+                  </Text>
+                </Table.Td>
+                <Table.Td>{c.group ? <Badge variant="light">{c.group}</Badge> : <Text c="dimmed" size="sm">{t("by network")}</Text>}</Table.Td>
+                <Table.Td>
+                  <Group gap={4}>
+                    {policySummary(policyOf(c), t).map((s) => (
+                      <Badge key={s} size="sm" variant="outline">
+                        {s}
+                      </Badge>
+                    ))}
+                  </Group>
+                </Table.Td>
+                <Table.Td>
+                  <Group gap={4} justify="flex-end" wrap="nowrap">
+                    {modify && (
+                      <Button size="compact-xs" variant="light" onClick={() => edit(c)}>
+                        {t("Edit")}
+                      </Button>
+                    )}
+                    {can("filtering", "delete") && (
+                      <Button size="compact-xs" variant="subtle" color="red" onClick={() => confirmDelete(c.name, () => remove.mutate(c.name))}>
+                        {t("Delete")}
+                      </Button>
+                    )}
+                  </Group>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+      {clients.data?.length === 0 && (
+        <Text c="dimmed" ta="center" mt="xl">
+          {t("No persistent clients yet.")}
+        </Text>
+      )}
+      <Title order={4} mt="xl">
+        {t("Seen on the network")}
+      </Title>
+      <Text c="dimmed" size="sm" mb="sm">
+        {t("Addresses the server knows from its neighbour table, DHCP leases, hosts files and reverse lookups.")}
+      </Text>
+      <Table.ScrollContainer minWidth={700}>
+        <Table striped highlightOnHover aria-label={t("Seen on the network")}>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>{t("Address")}</Table.Th>
+              <Table.Th>{t("MAC address")}</Table.Th>
+              <Table.Th>{t("Name")}</Table.Th>
+              <Table.Th>{t("Client or group")}</Table.Th>
+              <Table.Th>{t("Last 24 hours")}</Table.Th>
+              <Table.Th />
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {(runtime.data ?? []).map((r) => (
+              <Table.Tr key={r.ip}>
+                <Table.Td ff="monospace">{r.ip}</Table.Td>
+                <Table.Td>
+                  <Text size="sm" ff="monospace">
+                    {r.mac ?? ""}
+                  </Text>
+                  {r.vendor && (
+                    <Text size="xs" c="dimmed">
+                      {r.vendor}
+                    </Text>
+                  )}
+                </Table.Td>
+                <Table.Td>
+                  {r.name}
+                  {r.source && (
+                    <Badge ml="xs" size="xs" variant="outline">
+                      {t(SOURCES[r.source] ?? r.source)}
+                    </Badge>
+                  )}
+                </Table.Td>
+                <Table.Td>
+                  {r.client ? <Badge variant="filled">{r.client}</Badge> : r.group ? <Badge variant="light">{r.group}</Badge> : <Text c="dimmed" size="sm">{t("global settings")}</Text>}
+                </Table.Td>
+                <Table.Td>
+                  {seen.get(r.ip) ? (
+                    <>
+                      <Text size="sm">{t("{{n}} queries, {{b}} blocked", { n: seen.get(r.ip)!.queries.toLocaleString(), b: seen.get(r.ip)!.blocked.toLocaleString() })}</Text>
+                      <Text size="xs" c="dimmed">
+                        {t("last {{time}}", { time: new Date(seen.get(r.ip)!.last_ms).toLocaleString() })}
+                      </Text>
+                    </>
+                  ) : (
+                    <Text size="sm" c="dimmed">—</Text>
+                  )}
+                </Table.Td>
+                <Table.Td>
+                  <Group justify="flex-end">
+                    {modify && !r.client && (
+                      <Button size="compact-xs" variant="light" onClick={() => edit(fromRuntime(r), true)}>
+                        {t("Add as client")}
+                      </Button>
+                    )}
+                  </Group>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+      {runtime.data?.length === 0 && (
+        <Text c="dimmed" ta="center" mt="md">
+          {t("No addresses seen yet.")}
+        </Text>
+      )}
+      <Drawer opened={opened} onClose={close} position="right" size="lg" title={original ? t("Edit client {{name}}", { name: original }) : t("Add a client")}>
+        <Stack>
+          <TextInput label={t("Name")} required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })} />
+          <Switch
+            label={t("Enabled")}
+            description={t("A disabled client is ignored: its devices are treated as unknown clients")}
+            checked={draft.enabled !== false}
+            onChange={(e) => setDraft({ ...draft, enabled: e.currentTarget.checked })}
+          />
+          <Textarea label={t("Comment")} autosize minRows={1} value={draft.comment ?? ""} onChange={(e) => setDraft({ ...draft, comment: e.currentTarget.value })} />
+          <TagsInput
+            label={t("Identifiers")}
+            description={t("IP addresses, networks, MAC addresses, ClientIDs or host:name")}
+            placeholder="192.168.1.20, aa:bb:cc:dd:ee:ff, laptop, host:laptop.home.arpa"
+            value={draft.ids}
+            onChange={(ids) => setDraft({ ...draft, ids })}
+          />
+          <Select
+            label={t("Group")}
+            placeholder={t("The group matching its address")}
+            data={(groups.data ?? []).map((g) => g.name)}
+            value={draft.group ?? null}
+            onChange={(group) => setDraft({ ...draft, group })}
+            clearable
+          />
+          <TagsInput label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
+          <PolicyEditor value={policyOf(draft)} onChange={(p) => setDraft({ name: draft.name, ids: draft.ids, group: draft.group, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
+          <Group justify="flex-end" mt="md">
+            <Button variant="default" onClick={close}>
+              {t("Cancel")}
+            </Button>
+            <Button
+              loading={save.isPending}
+              disabled={!draft.name.trim() || draft.ids.length === 0}
+              onClick={() => save.mutate({ ...cleanPolicy(policyOf(draft)), name: draft.name.trim(), ids: draft.ids, group: draft.group ?? null, tags: draft.tags, enabled: draft.enabled !== false, comment: draft.comment?.trim() || undefined })}
+            >
+              {t("Save")}
+            </Button>
+          </Group>
+        </Stack>
+      </Drawer>
+    </>
+  );
+}

@@ -1,0 +1,152 @@
+//! The dashboard and query log of another node, or of the whole cluster: `?node=NAME` asks that
+//! node on the user's behalf, `?node=cluster` asks every
+//! node and merges the answers.
+
+use std::time::Duration;
+
+use netronym_cluster::{ClusterState, Node, client};
+use serde::de::DeserializeOwned;
+
+use crate::ApiState;
+use crate::cluster::{TOKEN_HEADER, USER_HEADER};
+use crate::error::{ApiError, ApiResult};
+
+/// How long a node may take to answer a dashboard request.
+const VIEW_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub enum Target {
+    /// This node.
+    Local,
+    /// Another node.
+    Node(ClusterState, Node),
+    /// Every node.
+    Cluster(ClusterState),
+}
+
+/// What `node` names: empty or this node's name is this node; `cluster` (in a cluster) is
+/// every node.
+pub fn target(state: &ApiState, node: Option<&str>) -> ApiResult<Target> {
+    let node = node.map(str::trim).unwrap_or_default();
+    if node.is_empty() {
+        return Ok(Target::Local);
+    }
+    let Some(cs) = state.cluster.state() else {
+        return if node.eq_ignore_ascii_case("cluster") {
+            Ok(Target::Local)
+        } else {
+            Err(ApiError::not_found(format!(
+                "no node {node:?}: this server is not in a cluster"
+            )))
+        };
+    };
+    if node.eq_ignore_ascii_case("cluster") {
+        return Ok(Target::Cluster(cs));
+    }
+    let found = cs
+        .nodes
+        .iter()
+        .find(|n| n.name.eq_ignore_ascii_case(node.trim_end_matches('.')))
+        .cloned()
+        .ok_or_else(|| ApiError::not_found(format!("no node {node:?} in the cluster")))?;
+    if found.id == cs.self_id {
+        return Ok(Target::Local);
+    }
+    Ok(Target::Node(cs, found))
+}
+
+/// `GET api/v1/{path_and_query}` on `node` as `username`, decoded.
+pub async fn get<T: DeserializeOwned>(
+    cs: &ClusterState,
+    node: &Node,
+    path_and_query: &str,
+    username: &str,
+) -> Result<T, String> {
+    let r = client::send(client::Request {
+        method: "GET",
+        base: &node.url,
+        path: &format!("api/v1/{}", path_and_query.trim_start_matches('/')),
+        headers: vec![
+            (TOKEN_HEADER, cs.token.clone()),
+            (USER_HEADER, username.to_string()),
+        ],
+        body: None,
+        content_type: None,
+        pin: node.certificate_sha256.as_deref(),
+        timeout: VIEW_TIMEOUT,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if !r.is_success() {
+        return Err(r.error_message());
+    }
+    serde_json::from_slice(&r.body).map_err(|e| format!("{}: {e}", node.name))
+}
+
+/// [`get`] on several nodes at once; the answers in any order.
+pub async fn get_all<T: DeserializeOwned + Send + 'static>(
+    cs: &ClusterState,
+    asks: impl IntoIterator<Item = (Node, String)>,
+    username: &str,
+) -> Vec<(Node, Result<T, String>)> {
+    let mut set = tokio::task::JoinSet::new();
+    for (node, path) in asks {
+        let (cs, user) = (cs.clone(), username.to_string());
+        set.spawn(async move {
+            let r = get::<T>(&cs, &node, &path, &user).await;
+            (node, r)
+        });
+    }
+    let mut out = Vec::new();
+    while let Some(r) = set.join_next().await {
+        if let Ok(r) = r {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// [`get`] for a single node, as an API error.
+pub async fn get_one<T: DeserializeOwned>(
+    cs: &ClusterState,
+    node: &Node,
+    path_and_query: &str,
+    username: &str,
+) -> ApiResult<T> {
+    get(cs, node, path_and_query, username).await.map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "bad_gateway",
+            format!("node {}: {e}", node.name),
+        )
+    })
+}
+
+/// `query` without the `node` and `cursor` parameters (the other nodes answer for
+/// themselves).
+pub fn local_query(query: Option<&str>) -> String {
+    query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|p| {
+            let key = p.split('=').next().unwrap_or_default();
+            !p.is_empty() && key != "node" && key != "cursor" && key != "before"
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queries_for_the_other_nodes() {
+        assert_eq!(
+            local_query(Some("span=day&node=cluster&limit=5")),
+            "span=day&limit=5"
+        );
+        assert_eq!(local_query(Some("node=x&cursor=1:2&before=9")), "");
+        assert_eq!(local_query(None), "");
+        assert_eq!(local_query(Some("nodes=1")), "nodes=1");
+    }
+}

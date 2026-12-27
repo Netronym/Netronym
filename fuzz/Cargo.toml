@@ -1,0 +1,145 @@
+[package]
+name = "netronym-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+netronym-proto = { path = "../crates/netronym-proto" }
+netronym-zone = { path = "../crates/netronym-zone" }
+netronym-client = { path = "../crates/netronym-client" }
+netronym-resolver = { path = "../crates/netronym-resolver" }
+netronym-dnssec = { path = "../crates/netronym-dnssec" }
+netronym-filter = { path = "../crates/netronym-filter" }
+netronym-dhcp = { path = "../crates/netronym-dhcp" }
+netronym-server = { path = "../crates/netronym-server" }
+serde_json = "1"
+netronym-import = { path = "../crates/netronym-import" }
+tokio = { version = "1", features = ["rt", "time"] }
+toml = "0.9"
+
+[[bin]]
+name = "message_parse"
+path = "fuzz_targets/message_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "name_parse"
+path = "fuzz_targets/name_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "presentation_parse"
+path = "fuzz_targets/presentation_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zone_file_parse"
+path = "fuzz_targets/zone_file_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nameserver_address_parse"
+path = "fuzz_targets/nameserver_address_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cache_response"
+path = "fuzz_targets/cache_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zone_document_load"
+path = "fuzz_targets/zone_document_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsig_verify"
+path = "fuzz_targets/tsig_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zone_update"
+path = "fuzz_targets/zone_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dnssec_verify"
+path = "fuzz_targets/dnssec_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dnssec_denial"
+path = "fuzz_targets/dnssec_denial.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "filter_rules"
+path = "fuzz_targets/filter_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proxy_header"
+path = "fuzz_targets/proxy_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dhcp_message"
+path = "fuzz_targets/dhcp_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_technitium"
+path = "fuzz_targets/import_technitium.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_adguard_pihole"
+path = "fuzz_targets/import_adguard_pihole.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pipeline_request"
+path = "fuzz_targets/pipeline_request.rs"
+test = false
+doc = false
+bench = false
+
+# Not a member of the main workspace.
+[workspace]

@@ -1,0 +1,337 @@
+//! Plain HTTP(S) downloads, for filter lists and similar files: `GET` with conditional
+//! request headers (`If-None-Match`, `If-Modified-Since`), redirects and a size limit, over the
+//! same TLS, proxy and name resolution as the DNS transports.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::{http1, http2};
+use hyper::{Method, Request, StatusCode, Uri};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+
+use crate::address::NameServerAddress;
+use crate::client::Ipv6Mode;
+use crate::connection::TransportContext;
+use crate::connection::stream::open_tcp;
+use crate::error::ClientError;
+use crate::proxy::Proxy;
+use crate::resolve::HostResolver;
+use crate::tls::{ALPN_H2, TlsSettings, server_name};
+
+const MAX_REDIRECTS: usize = 5;
+
+/// How downloads are made.
+#[derive(Debug, Clone)]
+pub struct HttpSettings {
+    pub tls: Arc<TlsSettings>,
+    pub resolver: Arc<dyn HostResolver>,
+    pub ipv6_mode: Ipv6Mode,
+    pub proxy: Option<Arc<Proxy>>,
+    /// For the whole download, redirects included.
+    pub timeout: Duration,
+    /// Larger bodies fail.
+    pub max_size: usize,
+    pub user_agent: String,
+}
+
+/// Validators from an earlier download.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Validators {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+/// The result of a download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Download {
+    /// The server says the content hasn't changed (304).
+    NotModified,
+    /// New content, with the validators for next time.
+    Body {
+        body: Vec<u8>,
+        validators: Validators,
+    },
+}
+
+fn http_err(e: impl std::fmt::Display) -> ClientError {
+    ClientError::Http(e.to_string())
+}
+
+/// Downloads `url` (`http://` or `https://`).
+pub async fn download(
+    url: &str,
+    previous: &Validators,
+    settings: &HttpSettings,
+) -> Result<Download, ClientError> {
+    timeout(settings.timeout, download_inner(url, previous, settings))
+        .await
+        .map_err(|_| ClientError::NoResponse(url.to_string()))?
+}
+
+async fn download_inner(
+    url: &str,
+    previous: &Validators,
+    settings: &HttpSettings,
+) -> Result<Download, ClientError> {
+    let mut current = url::Url::parse(url).map_err(http_err)?;
+    for _ in 0..=MAX_REDIRECTS {
+        let response =
+            request_once(&current, Method::GET, None, previous, None, &[], settings).await?;
+        let status = response.status();
+        if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
+            let location = response
+                .headers()
+                .get(hyper::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .ok_or_else(|| {
+                    ClientError::Http(format!("{status} without a Location from {current}"))
+                })?;
+            current = current.join(location).map_err(http_err)?;
+            continue;
+        }
+        if status == StatusCode::NOT_MODIFIED {
+            return Ok(Download::NotModified);
+        }
+        if !status.is_success() {
+            return Err(ClientError::HttpStatus {
+                server: current.to_string(),
+                status: status.as_u16(),
+            });
+        }
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(String::from)
+        };
+        let validators = Validators {
+            etag: header(hyper::header::ETAG),
+            last_modified: header(hyper::header::LAST_MODIFIED),
+        };
+        let body = http_body_util::Limited::new(response.into_body(), settings.max_size)
+            .collect()
+            .await
+            .map_err(|e| {
+                ClientError::Http(format!(
+                    "{current}: {e} (limit {} bytes)",
+                    settings.max_size
+                ))
+            })?
+            .to_bytes();
+        return Ok(Download::Body {
+            body: body.to_vec(),
+            validators,
+        });
+    }
+    Err(ClientError::Http(format!(
+        "more than {MAX_REDIRECTS} redirects from {url}"
+    )))
+}
+
+/// One `GET` to `url` (no redirects), connecting to `connect` instead of resolving the host
+/// (the host still names the server: `Host` header and TLS server name). Returns the status.
+/// Health checks use this.
+pub async fn probe(
+    url: &str,
+    connect: std::net::SocketAddr,
+    settings: &HttpSettings,
+) -> Result<u16, ClientError> {
+    let url = url::Url::parse(url).map_err(http_err)?;
+    timeout(settings.timeout, async {
+        let r = request_once(
+            &url,
+            Method::GET,
+            None,
+            &Validators::default(),
+            Some(connect),
+            &[],
+            settings,
+        )
+        .await?;
+        Ok(r.status().as_u16())
+    })
+    .await
+    .map_err(|_| ClientError::NoResponse(url.to_string()))?
+}
+
+/// `POST`s `body` to `url` (no redirects) and returns the status and the answer's body (at
+/// most `max_size` bytes), whatever the status (an OAuth token endpoint explains errors in it).
+pub async fn post_for_body(
+    url: &str,
+    content_type: &str,
+    body: Vec<u8>,
+    headers: &[(String, String)],
+    settings: &HttpSettings,
+) -> Result<(u16, Vec<u8>), ClientError> {
+    let parsed = url::Url::parse(url).map_err(http_err)?;
+    timeout(settings.timeout, async {
+        let r = request_once(
+            &parsed,
+            Method::POST,
+            Some((content_type, Bytes::from(body))),
+            &Validators::default(),
+            None,
+            headers,
+            settings,
+        )
+        .await?;
+        let status = r.status().as_u16();
+        let body = http_body_util::Limited::new(r.into_body(), settings.max_size)
+            .collect()
+            .await
+            .map_err(|e| ClientError::Http(format!("{url}: {e}")))?
+            .to_bytes();
+        Ok((status, body.to_vec()))
+    })
+    .await
+    .map_err(|_| ClientError::NoResponse(url.to_string()))?
+}
+
+/// `POST`s a JSON body to `url` (no redirects); fails unless the answer is a success.
+pub async fn post_json(
+    url: &str,
+    body: Vec<u8>,
+    settings: &HttpSettings,
+) -> Result<(), ClientError> {
+    post(url, "application/json", body, &[], settings).await
+}
+
+/// `POST`s `body` with `content_type` and extra `headers` to `url` (no redirects); fails unless
+/// the answer is a success.
+pub async fn post(
+    url: &str,
+    content_type: &str,
+    body: Vec<u8>,
+    headers: &[(String, String)],
+    settings: &HttpSettings,
+) -> Result<(), ClientError> {
+    let parsed = url::Url::parse(url).map_err(http_err)?;
+    timeout(settings.timeout, async {
+        let r = request_once(
+            &parsed,
+            Method::POST,
+            Some((content_type, Bytes::from(body))),
+            &Validators::default(),
+            None,
+            headers,
+            settings,
+        )
+        .await?;
+        if r.status().is_success() {
+            Ok(())
+        } else {
+            Err(ClientError::HttpStatus {
+                server: url.to_string(),
+                status: r.status().as_u16(),
+            })
+        }
+    })
+    .await
+    .map_err(|_| ClientError::NoResponse(url.to_string()))?
+}
+
+async fn request_once(
+    url: &url::Url,
+    method: Method,
+    body: Option<(&str, Bytes)>,
+    previous: &Validators,
+    connect: Option<std::net::SocketAddr>,
+    headers: &[(String, String)],
+    settings: &HttpSettings,
+) -> Result<hyper::Response<hyper::body::Incoming>, ClientError> {
+    let https = match url.scheme() {
+        "https" => true,
+        "http" => false,
+        other => return Err(ClientError::Unsupported(format!("{other}:// downloads"))),
+    };
+    let host = url
+        .host_str()
+        .ok_or_else(|| ClientError::Http(format!("no host in {url}")))?;
+    let port = url
+        .port_or_known_default()
+        .unwrap_or(if https { 443 } else { 80 });
+    let connect_host = match connect {
+        Some(a) if a.is_ipv6() => format!("[{}]", a.ip()),
+        Some(a) => a.ip().to_string(),
+        None => url.host_str().unwrap_or_default().to_string(),
+    };
+    let port = connect.map_or(port, |a| a.port());
+    let target = NameServerAddress::parse(&format!("{}://{connect_host}:{port}/", url.scheme()))
+        .map_err(|e| ClientError::Http(format!("{url}: {e}")))?;
+    let ctx = TransportContext {
+        tls: settings.tls.clone(),
+        resolver: settings.resolver.clone(),
+        ipv6: settings.ipv6_mode,
+        source: Default::default(),
+    };
+    let tcp = open_tcp(&target, settings.proxy.as_ref(), &ctx).await?;
+    let authority = match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    };
+    let path = match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_string(),
+    };
+    let build = |absolute: bool| -> Result<Request<Full<Bytes>>, ClientError> {
+        let uri: Uri = if absolute {
+            format!("{}://{authority}{path}", url.scheme())
+        } else {
+            path.clone()
+        }
+        .parse()
+        .map_err(http_err)?;
+        let mut req = Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header(hyper::header::USER_AGENT, &settings.user_agent)
+            .header(hyper::header::ACCEPT, "*/*");
+        if !absolute {
+            req = req.header(hyper::header::HOST, &authority);
+        }
+        if let Some(etag) = &previous.etag {
+            req = req.header(hyper::header::IF_NONE_MATCH, etag);
+        }
+        if let Some(lm) = &previous.last_modified {
+            req = req.header(hyper::header::IF_MODIFIED_SINCE, lm);
+        }
+        if let Some((ct, _)) = &body {
+            req = req.header(hyper::header::CONTENT_TYPE, *ct);
+        }
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let content = body.as_ref().map(|(_, b)| b.clone()).unwrap_or_default();
+        req.body(Full::new(content)).map_err(http_err)
+    };
+    if !https {
+        let (mut send, conn) = http1::handshake(TokioIo::new(tcp))
+            .await
+            .map_err(http_err)?;
+        tokio::spawn(conn);
+        return send.send_request(build(false)?).await.map_err(http_err);
+    }
+    let connector = TlsConnector::from(settings.tls.doh());
+    let tls = connector
+        .connect(server_name(host)?, tcp)
+        .await
+        .map_err(|e| ClientError::Tls(format!("{host}: {e}")))?;
+    if tls.get_ref().1.alpn_protocol() == Some(ALPN_H2) {
+        let (mut send, conn) = http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+            .await
+            .map_err(http_err)?;
+        tokio::spawn(conn);
+        send.send_request(build(true)?).await.map_err(http_err)
+    } else {
+        let (mut send, conn) = http1::handshake(TokioIo::new(tls))
+            .await
+            .map_err(http_err)?;
+        tokio::spawn(conn);
+        send.send_request(build(false)?).await.map_err(http_err)
+    }
+}

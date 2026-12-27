@@ -1,0 +1,36 @@
+[package]
+name = "netronym-cluster"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Netronym clustering: cluster state, the cluster zone and the cluster catalog zone"
+
+[dependencies]
+netronym-proto = { path = "../netronym-proto" }
+netronym-zone = { path = "../netronym-zone" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+data-encoding.workspace = true
+getrandom = "0.4"
+url = "2"
+tokio = { version = "1", features = ["net", "time", "rt"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+ring = "0.17"
+
+[dev-dependencies]
+tempfile = "3"
+netronym-dnssec = { path = "../netronym-dnssec" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+
+[lints]
+workspace = true

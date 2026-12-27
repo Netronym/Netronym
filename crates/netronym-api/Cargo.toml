@@ -1,0 +1,57 @@
+[package]
+name = "netronym-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Netronym HTTP API (/api/v1, OpenAPI), authentication and the embedded web UI"
+
+[dependencies]
+netronym-server = { path = "../netronym-server", features = ["openapi"] }
+netronym-filter = { path = "../netronym-filter", features = ["openapi"] }
+netronym-stats = { path = "../netronym-stats", features = ["openapi"] }
+netronym-dhcp = { path = "../netronym-dhcp", features = ["openapi"] }
+netronym-proto = { path = "../netronym-proto" }
+netronym-cluster = { path = "../netronym-cluster" }
+netronym-client = { path = "../netronym-client" }
+toml_edit = "0.25"
+netronym-zone = { path = "../netronym-zone", features = ["openapi"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+data-encoding.workspace = true
+axum = "0.8"
+utoipa = "5"
+utoipa-axum = "0.2"
+argon2 = "0.5"
+bcrypt = "0.19"
+ring = "0.17"
+url = "2"
+getrandom = "0.4"
+jiff = { version = "0.2", features = ["serde"] }
+tracing = "0.1"
+socket2 = "0.6"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync", "fs"] }
+tar = "0.4"
+flate2 = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["server", "server-auto", "http1", "http2", "tokio", "service"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+time = "0.3"
+tower = { version = "0.5", features = ["util"] }
+rust-embed = { version = "8", features = ["mime-guess", "interpolate-folder-path"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util", "io-util"] }
+tempfile = "3"
+netronym-apps = { path = "../netronym-apps" }
+http-body-util = "0.1"
+
+[lints]
+workspace = true

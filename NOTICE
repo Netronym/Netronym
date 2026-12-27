@@ -1,0 +1,41 @@
+Netronym
+Copyright (C) 2026 Netronym contributors
+
+Netronym is a DNS server written in Rust. It builds on, and contains code derived from,
+the following GPL-3.0 projects, translated to Rust and modified:
+
+  Technitium DNS Server  - https://github.com/TechnitiumSoftware/DnsServer
+  Technitium Library     - https://github.com/TechnitiumSoftware/TechnitiumLibrary
+  Copyright (C) Shreyas Zare (shreyas@technitium.com)
+    The DNS protocol, resolver, cache, zones, DNSSEC, DHCP, clustering and apps.
+
+  AdGuard Home           - https://github.com/AdguardTeam/AdGuardHome
+  urlfilter              - https://github.com/AdguardTeam/urlfilter
+  Copyright (C) AdGuard Software Ltd.
+    The filtering rule engine, rewrites, hosts files, clients and safe search.
+
+Modules derived from these projects name the source files they came from in their
+module documentation.
+
+Bundled data:
+
+  crates/netronym-filter/data/services.json
+    from AdGuard HostlistsRegistry (https://github.com/AdguardTeam/HostlistsRegistry),
+    GPL-3.0.
+  crates/netronym-filter/data/safesearch/
+    from AdGuard Home, GPL-3.0.
+  crates/netronym-api/data/oui.tsv.gz
+    MAC address prefix assignments published by the IEEE Registration Authority.
+  crates/netronym-resolver/src/named.root, root-anchors.xml
+    the root hints and root zone trust anchors published by IANA.
+
+Pi-hole (https://pi-hole.net) is not a source of Netronym's code; Netronym reads its
+configuration and backups to import them, and some features were chosen after comparing
+with it.
+
+Technitium, AdGuard and Pi-hole are trademarks of their respective owners. Netronym is
+not affiliated with or endorsed by them.
+
+Netronym is free software: you can redistribute it and/or modify it under the terms of
+the GNU General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version. See LICENSE.

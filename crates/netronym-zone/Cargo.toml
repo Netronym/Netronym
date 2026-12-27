@@ -1,0 +1,30 @@
+[package]
+name = "netronym-zone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "DNS zone file parsing and authoritative zone storage for Netronym"
+
+[dependencies]
+smallvec = "1"
+netronym-proto = { path = "../netronym-proto" }
+netronym-dnssec = { path = "../netronym-dnssec" }
+thiserror.workspace = true
+fastrand = "2"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+data-encoding.workspace = true
+utoipa = { version = "5", optional = true }
+
+[features]
+openapi = ["dep:utoipa"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

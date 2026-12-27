@@ -1,0 +1,405 @@
+use super::*;
+
+const CONFIG: &str = r#"
+rules = ["||global-custom.example^", "@@||allowed-by-custom.example^"]
+rewrites = [
+  { domain = "nas.lan", answer = "192.168.1.10" },
+  { domain = "printer.lan", answer = "192.168.1.20" },
+]
+
+[[group]]
+name = "kids"
+networks = ["192.168.50.0/24"]
+tags = ["user_child"]
+lists = [1, 2, 3]
+rules = ["||games.example^"]
+rewrites = [{ domain = "nas.lan", answer = "192.168.1.99" }]
+safe_search = { enabled = true }
+blocked_services = { ids = ["tiktok"], pause = { time_zone = "UTC", sat = ["10:00-12:00"] } }
+blocking_mode = { mode = "nxdomain" }
+
+[[group]]
+name = "iot"
+networks = ["192.168.60.0/24"]
+filtering = false
+query_log = false
+
+[[client]]
+name = "Kid Tablet"
+ids = ["kid-tablet", "192.168.50.7"]
+group = "kids"
+tags = ["device_tablet"]
+rules = ["@@||games.example^"]
+blocked_services = { ids = ["youtube"] }
+
+[[client]]
+name = "Admin"
+ids = ["192.168.1.2", "aa:bb:cc:dd:ee:ff"]
+lists = [1]
+"#;
+
+fn lists() -> Vec<ListContent<'static>> {
+    vec![
+        ListContent {
+            id: 1,
+            kind: ListKind::Block,
+            enabled: true,
+            text: "||ads.example^\n0.0.0.0 hosts-blocked.example",
+        },
+        ListContent {
+            id: 2,
+            kind: ListKind::Block,
+            enabled: true,
+            text: "||adult.example^\n||only-tagged.example^$ctag=device_tablet",
+        },
+        ListContent {
+            id: 3,
+            kind: ListKind::Allow,
+            enabled: true,
+            text: "||ads.example^",
+        },
+        ListContent {
+            id: 4,
+            kind: ListKind::Block,
+            enabled: false,
+            text: "||disabled.example^",
+        },
+    ]
+}
+
+fn filtering() -> Filtering {
+    let config: FilteringConfig = toml::from_str(CONFIG).unwrap();
+    let mut hosts = HostsTable::default();
+    hosts.add("192.168.1.30 router.lan\n0.0.0.0 ads.example");
+    Filtering::new(&config, &lists(), hosts).unwrap()
+}
+
+fn at(s: &str) -> Timestamp {
+    s.parse().unwrap()
+}
+
+/// A weekday, outside the kids' pause.
+const WEEKDAY: &str = "2026-12-21T12:00:00Z";
+
+fn decide(f: &Filtering, ip: &str, client_id: Option<&str>, host: &str, qtype: Rtype) -> Verdict {
+    let info = ClientInfo {
+        ip: Some(ip.parse().unwrap()),
+        client_id,
+        mac: None,
+        name: None,
+    };
+    let eff = f.identify(&info);
+    f.decide(eff, &info, host, qtype, at(WEEKDAY))
+}
+
+#[test]
+fn identification_and_inheritance() {
+    let f = filtering();
+    let who = |ip: &str, id: Option<&str>, mac: Option<&[u8]>| {
+        f.identify(&ClientInfo {
+            ip: Some(ip.parse().unwrap()),
+            client_id: id,
+            mac,
+            name: None,
+        })
+    };
+    let kid = who("10.9.9.9", Some("KID-TABLET"), None);
+    assert_eq!(
+        (kid.client.as_deref(), kid.group.as_deref()),
+        (Some("Kid Tablet"), Some("kids"))
+    );
+    assert_eq!(kid.tags, ["device_tablet", "user_child"]);
+    assert_eq!(kid.blocking_mode, BlockingMode::Nxdomain);
+    assert!(kid.safe_search.enabled);
+    assert_eq!(
+        kid.services
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        ["youtube"]
+    );
+    assert!(kid.services_pause.is_none());
+    let member = who("192.168.50.8", None, None);
+    assert_eq!(
+        (member.client.as_deref(), member.group.as_deref()),
+        (None, Some("kids"))
+    );
+    assert_eq!(member.services[0].id, "tiktok");
+    let iot = who("192.168.60.5", None, None);
+    assert!(!iot.filtering && !iot.query_log && iot.statistics);
+    let admin = who(
+        "172.16.0.1",
+        None,
+        Some(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]),
+    );
+    assert_eq!(
+        (admin.client.as_deref(), admin.group.as_deref()),
+        (Some("Admin"), None)
+    );
+    // A client without a group of its own takes the group of the network it asks from, with
+    // its own settings on top; elsewhere it has its own and the global settings.
+    let admin_at_iot = who(
+        "192.168.60.9",
+        None,
+        Some(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]),
+    );
+    assert_eq!(
+        (
+            admin_at_iot.client.as_deref(),
+            admin_at_iot.group.as_deref()
+        ),
+        (Some("Admin"), Some("iot"))
+    );
+    assert!(!admin_at_iot.filtering && !admin_at_iot.query_log);
+    // An explicit group wins over the network.
+    let kid_at_iot = who("192.168.60.9", Some("kid-tablet"), None);
+    assert_eq!(kid_at_iot.group.as_deref(), Some("kids"));
+    assert!(kid_at_iot.filtering);
+    let anyone = who("8.8.8.8", None, None);
+    assert_eq!(
+        (
+            anyone.client.as_deref(),
+            anyone.group.as_deref(),
+            anyone.blocked_response_ttl
+        ),
+        (None, None, 10)
+    );
+    assert_eq!(anyone.blocking_mode, BlockingMode::Default);
+}
+
+#[test]
+fn decision_order() {
+    let f = filtering();
+    let anyone = "8.8.8.8";
+    // Rewrite table, most specific level first.
+    let v = decide(&f, anyone, None, "nas.lan", Rtype::A);
+    assert_eq!(
+        (v.reason, v.addresses[0].to_string()),
+        (Reason::Rewritten, "192.168.1.10".to_string())
+    );
+    let v = decide(&f, "192.168.50.8", None, "nas.lan", Rtype::A);
+    assert_eq!(v.addresses[0].to_string(), "192.168.1.99");
+    assert_eq!(
+        decide(&f, "192.168.50.8", None, "printer.lan", Rtype::A).addresses[0].to_string(),
+        "192.168.1.20"
+    );
+    // Hosts files come before the lists: ads.example is in both.
+    let v = decide(&f, anyone, None, "router.lan", Rtype::A);
+    assert_eq!(
+        (v.reason, v.rules[0].text.as_str()),
+        (Reason::RewrittenHosts, "192.168.1.30 router.lan")
+    );
+    assert_eq!(
+        decide(&f, anyone, None, "30.1.168.192.in-addr.arpa", Rtype::PTR).names,
+        ["router.lan"]
+    );
+    assert_eq!(
+        decide(&f, anyone, None, "ads.example", Rtype::A).reason,
+        Reason::RewrittenHosts
+    );
+    // Lists.
+    let v = decide(&f, anyone, None, "x.adult.example", Rtype::A);
+    assert_eq!((v.reason, v.rules[0].list), (Reason::BlockList, 2));
+    assert!(decide(&f, anyone, None, "global-custom.example", Rtype::A).is_blocked());
+    assert_eq!(
+        decide(&f, anyone, None, "disabled.example", Rtype::A).reason,
+        Reason::NotFiltered
+    );
+    assert_eq!(
+        decide(&f, anyone, None, "allowed-by-custom.example", Rtype::A).reason,
+        Reason::AllowList
+    );
+    // Admin only uses list 1 (plus the global custom rules).
+    assert_eq!(
+        decide(&f, "192.168.1.2", None, "adult.example", Rtype::A).reason,
+        Reason::NotFiltered
+    );
+    assert!(decide(&f, "192.168.1.2", None, "global-custom.example", Rtype::A).is_blocked());
+    // Kids: group rules, the kid's own exception, $ctag, the allowlist.
+    assert!(decide(&f, "192.168.50.8", None, "games.example", Rtype::A).is_blocked());
+    assert_eq!(
+        decide(&f, "192.168.50.7", None, "games.example", Rtype::A).reason,
+        Reason::AllowList
+    );
+    assert!(decide(&f, "192.168.50.7", None, "only-tagged.example", Rtype::A).is_blocked());
+    assert_eq!(
+        decide(&f, "192.168.50.8", None, "only-tagged.example", Rtype::A).reason,
+        Reason::NotFiltered
+    );
+    assert_eq!(
+        decide(&f, "192.168.50.8", None, "games.example", Rtype::A).rules[0].list,
+        GROUP_RULES
+    );
+    // IoT: filtering off, but nothing else configured.
+    assert_eq!(
+        decide(&f, "192.168.60.5", None, "global-custom.example", Rtype::A).reason,
+        Reason::NotFiltered
+    );
+}
+
+#[test]
+fn services_safe_search_and_protection() {
+    let f = filtering();
+    let info = ClientInfo {
+        ip: Some("192.168.50.8".parse().unwrap()),
+        ..Default::default()
+    };
+    let eff = f.identify(&info);
+    let v = f.decide(eff, &info, "www.tiktok.com", Rtype::A, at(WEEKDAY));
+    assert_eq!(
+        (v.reason, v.service.as_deref()),
+        (Reason::BlockedService, Some("tiktok"))
+    );
+    assert!(v.is_blocked());
+    // Saturday 11:00 UTC: paused.
+    assert_eq!(
+        f.decide(
+            eff,
+            &info,
+            "www.tiktok.com",
+            Rtype::A,
+            at("2026-12-26T11:00:00Z")
+        )
+        .reason,
+        Reason::NotFiltered
+    );
+    let kid = ClientInfo {
+        client_id: Some("kid-tablet"),
+        ..Default::default()
+    };
+    let v = f.decide(
+        f.identify(&kid),
+        &kid,
+        "www.youtube.com",
+        Rtype::A,
+        at(WEEKDAY),
+    );
+    assert_eq!(v.service.as_deref(), Some("youtube"));
+    assert_eq!(
+        f.decide(
+            f.identify(&kid),
+            &kid,
+            "www.tiktok.com",
+            Rtype::A,
+            at(WEEKDAY)
+        )
+        .reason,
+        Reason::NotFiltered
+    );
+    let v = f.decide(eff, &info, "www.google.com", Rtype::A, at(WEEKDAY));
+    assert_eq!(
+        (v.reason, v.cname.as_deref()),
+        (Reason::SafeSearch, Some("forcesafesearch.google.com"))
+    );
+    let v = f.decide(eff, &info, "www.yandex.ru", Rtype::A, at(WEEKDAY));
+    assert_eq!(v.addresses[0].to_string(), "213.180.193.56");
+    assert!(
+        f.decide(eff, &info, "www.yandex.ru", Rtype::AAAA, at(WEEKDAY))
+            .addresses
+            .is_empty()
+    );
+
+    // Paused protection: the rewrite table and hosts files still answer, blocking doesn't.
+    f.pause_protection(Some(at("2026-12-21T13:00:00Z")));
+    assert_eq!(
+        f.decide(eff, &info, "games.example", Rtype::A, at(WEEKDAY))
+            .reason,
+        Reason::NotFiltered
+    );
+    assert_eq!(
+        f.decide(eff, &info, "www.tiktok.com", Rtype::A, at(WEEKDAY))
+            .reason,
+        Reason::NotFiltered
+    );
+    assert_eq!(
+        f.decide(eff, &info, "nas.lan", Rtype::A, at(WEEKDAY))
+            .reason,
+        Reason::Rewritten
+    );
+    assert!(
+        f.decide(
+            eff,
+            &info,
+            "games.example",
+            Rtype::A,
+            at("2026-12-21T13:00:00Z")
+        )
+        .is_blocked()
+    );
+    f.pause_protection(None);
+    assert!(
+        f.decide(eff, &info, "games.example", Rtype::A, at(WEEKDAY))
+            .is_blocked()
+    );
+}
+
+#[test]
+fn invalid_configurations() {
+    let bad = |toml_text: &str| {
+        let config: FilteringConfig = toml::from_str(toml_text).unwrap();
+        Filtering::new(&config, &lists(), HostsTable::default()).unwrap_err()
+    };
+    assert!(bad("lists = [9]").contains("no filter list with id 9"));
+    assert!(bad(r#"blocked_services = { ids = ["nope"] }"#).contains("unknown blocked service"));
+    assert!(bad(r#"rules = ["||x.example^$bogus"]"#).contains("custom rule"));
+    assert!(
+        bad("[[client]]\nname = \"a\"\nids = [\"1.2.3.4\"]\ngroup = \"none\"").contains("no group")
+    );
+    assert!(bad("[[group]]\nname = \"g\"\n[[group]]\nname = \"g\"").contains("two groups"));
+    assert!(bad("[[group]]\nname = \"g\"\ntags = [\"Bad\"]").contains("invalid tag"));
+    assert!(
+        bad(r#"rewrites = [{ domain = "a.example", answer = "no way" }]"#)
+            .contains("invalid answer")
+    );
+    let config = FilteringConfig::default();
+    assert!(config.protection && toml::from_str::<FilteringConfig>("").unwrap().protection);
+    let dup = [lists()[0].clone(), lists()[0].clone()];
+    assert!(
+        Filtering::new(&config, &dup, HostsTable::default())
+            .unwrap_err()
+            .contains("twice")
+    );
+    let zero = [ListContent {
+        id: 0,
+        ..lists()[0].clone()
+    }];
+    assert!(
+        Filtering::new(&config, &zero, HostsTable::default())
+            .unwrap_err()
+            .contains("out of range")
+    );
+}
+
+#[test]
+fn disabled_groups_and_clients_are_ignored() {
+    let text = CONFIG
+        .replace("name = \"kids\"\n", "name = \"kids\"\nenabled = false\n")
+        .replace(
+            "name = \"Admin\"\n",
+            "name = \"Admin\"\nenabled = false\ncomment = \"old laptop\"\n",
+        );
+    let config: FilteringConfig = toml::from_str(&text).unwrap();
+    let f = Filtering::new(&config, &lists(), HostsTable::default()).unwrap();
+    let who = |ip: &str, id: Option<&str>| {
+        f.identify(&ClientInfo {
+            ip: Some(ip.parse().unwrap()),
+            client_id: id,
+            mac: None,
+            name: None,
+        })
+    };
+    // The tablet is still a client, without its (disabled) group.
+    let kid = who("10.9.9.9", Some("kid-tablet"));
+    assert_eq!(
+        (kid.client.as_deref(), kid.group.as_deref()),
+        (Some("Kid Tablet"), None)
+    );
+    assert_eq!(kid.blocking_mode, BlockingMode::Default);
+    assert_eq!(
+        who("192.168.50.8", None).group,
+        None,
+        "the kids' network is nobody's"
+    );
+    assert_eq!(who("192.168.1.2", None).client, None, "Admin is disabled");
+    assert_eq!(who("192.168.60.5", None).group.as_deref(), Some("iot"));
+}
