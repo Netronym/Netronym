@@ -4256,6 +4256,75 @@
         ]
       }
     },
+    "/filtering/effective": {
+      "get": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "What a client or group gets after inheritance (client, then group, then global), or the\nglobal settings with neither given.",
+        "operationId": "effective_settings",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "query",
+            "description": "A persistent client's name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "A group's name; with `client`, the group whose networks the client's requests come from\n(for a client without a group of its own).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectiveSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/filtering/global": {
       "get": {
         "tags": [
@@ -12209,6 +12278,103 @@
               "type": "string"
             },
             "description": "DS records for the parent zone, in zone file form."
+          }
+        }
+      },
+      "EffectiveSettings": {
+        "type": "object",
+        "description": "The settings a level ends up with after inheritance.",
+        "required": [
+          "filtering",
+          "lists",
+          "blocking_mode",
+          "blocked_response_ttl",
+          "extended_error",
+          "blocking_report",
+          "query_log",
+          "statistics",
+          "safe_search",
+          "blocked_services",
+          "dns64",
+          "rebinding_protection",
+          "filter_aaaa",
+          "nxdomain_override"
+        ],
+        "properties": {
+          "blocked_response_ttl": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "blocked_services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blocking_mode": {
+            "$ref": "#/components/schemas/BlockingMode"
+          },
+          "blocking_report": {
+            "type": "boolean"
+          },
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dns64": {
+            "type": "boolean"
+          },
+          "extended_error": {
+            "type": "boolean"
+          },
+          "filter_aaaa": {
+            "type": "boolean"
+          },
+          "filtering": {
+            "type": "boolean"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The filter lists that apply."
+          },
+          "nxdomain_override": {
+            "type": "boolean"
+          },
+          "query_log": {
+            "type": "boolean"
+          },
+          "rebinding_protection": {
+            "type": "boolean"
+          },
+          "safe_search": {
+            "$ref": "#/components/schemas/SafeSearch"
+          },
+          "statistics": {
+            "type": "boolean"
+          },
+          "upstreams": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`null`: the server's forwarders."
           }
         }
       },

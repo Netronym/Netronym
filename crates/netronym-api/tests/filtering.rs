@@ -776,3 +776,63 @@ lists = [2, 3, 4]
         .await;
     assert_eq!(again, json!([]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn effective_settings_follow_inheritance() {
+    let config = format!(
+        "{}
+[[filtering.filter_list]]
+id = 2
+url = \"lists/second.txt\"
+[[filtering.group]]
+name = \"kids\"
+networks = [\"198.51.100.0/24\"]
+lists = [2]
+blocking_mode = {{ mode = \"nxdomain\" }}
+[[filtering.client]]
+name = \"Tablet\"
+ids = [\"198.51.100.7\"]
+group = \"kids\"
+blocked_response_ttl = 99
+[[filtering.client]]
+name = \"Roamer\"
+ids = [\"aa:bb:cc:dd:ee:01\"]
+",
+        CONFIG.replace(
+            "rules = [\"||ads.test^\"]",
+            "rules = [\"||ads.test^\"]\nblocked_response_ttl = 30"
+        )
+    );
+    let e = Env::new(&config).await;
+    let get = |q: &'static str| {
+        let e = &e;
+        async move {
+            e.call("GET", &format!("/filtering/effective{q}"), None)
+                .await
+        }
+    };
+    let (status, g) = get("").await;
+    assert_eq!(status, StatusCode::OK, "{g}");
+    assert_eq!(
+        (g["lists"].clone(), g["blocked_response_ttl"].clone()),
+        (json!([1, 2]), json!(30))
+    );
+    assert_eq!(g["blocking_mode"]["mode"], "default");
+    let (_, k) = get("?group=kids").await;
+    assert_eq!(k["lists"], json!([2]));
+    assert_eq!(k["blocking_mode"]["mode"], "nxdomain");
+    assert_eq!(k["blocked_response_ttl"], 30, "from global");
+    let (_, t) = get("?client=Tablet").await;
+    assert_eq!(t["lists"], json!([2]), "from its group");
+    assert_eq!(t["blocking_mode"]["mode"], "nxdomain");
+    assert_eq!(t["blocked_response_ttl"], 99, "its own");
+    // A client without a group: global, or the group of the network it comes from.
+    let (_, r) = get("?client=Roamer").await;
+    assert_eq!(r["lists"], json!([1, 2]));
+    let (_, r) = get("?client=Roamer&group=kids").await;
+    assert_eq!(
+        (r["lists"].clone(), r["group"].clone()),
+        (json!([2]), json!("kids"))
+    );
+    assert_eq!(get("?group=nope").await.0, StatusCode::NOT_FOUND);
+}

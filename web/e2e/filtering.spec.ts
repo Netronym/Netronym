@@ -261,3 +261,32 @@ test("groups and clients show what they inherit, and from where", async ({ page 
   await expect(dialog.getByTestId("inherited").first()).toBeVisible();
   await dialog.getByRole("button", { name: "Cancel" }).click();
 });
+
+test("what a group shows it inherits is what the server gives it", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Groups" }).click();
+  await page.getByRole("button", { name: "Add a group" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: /^Name/ }).fill("compare");
+  const networks = dialog.getByRole("combobox", { name: "Networks" });
+  await networks.fill("203.0.113.0/24");
+  await networks.press("Enter");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  const main = page.getByRole("main");
+  // Groups are cards; the new one is the last.
+  await expect(main.getByText("compare", { exact: true })).toBeVisible();
+  await main.getByRole("button", { name: "Edit" }).last().click();
+  await expect(dialog.getByRole("textbox", { name: /^Name/ })).toHaveValue("compare");
+
+  const shown = {
+    lists: Number(/↳ (\d+) filter lists/.exec((await dialog.getByText(/↳ \d+ filter lists/).textContent()) ?? "")?.[1]),
+    services: Number(/(\d+) services blocked/.exec((await dialog.getByText(/services blocked \(/).textContent()) ?? "")?.[1]),
+    ttl: Number(/Inherit: (\d+)/.exec((await dialog.getByLabel("TTL of blocked answers (seconds)").getAttribute("placeholder")) ?? "")?.[1]),
+    filtering: (await dialog.getByTestId("inherited").first().textContent())?.includes("On"),
+  };
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  const r = await page.request.get("/api/v1/filtering/effective?group=compare");
+  expect(r.status()).toBe(200);
+  const got = await r.json();
+  expect(shown).toEqual({ lists: got.lists.length, services: got.blocked_services.length, ttl: got.blocked_response_ttl, filtering: got.filtering });
+});

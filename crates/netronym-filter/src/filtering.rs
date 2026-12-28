@@ -130,6 +130,20 @@ impl Effective {
     pub fn uses_list(&self, id: ListId) -> bool {
         self.lists.contains(id)
     }
+
+    /// The filter lists that apply (not the levels' custom rules), lowest id first.
+    pub fn filter_lists(&self) -> Vec<ListId> {
+        self.lists
+            .ids()
+            .into_iter()
+            .filter(|&id| id != GLOBAL_RULES && id < MAX_LIST_ID)
+            .collect()
+    }
+
+    /// The blocked services' ids.
+    pub fn blocked_services(&self) -> Vec<String> {
+        self.services.iter().map(|s| s.id.clone()).collect()
+    }
 }
 
 /// The loaded filtering state; rebuilt when the configuration or a list changes.
@@ -271,6 +285,34 @@ impl Filtering {
             protection: config.protection,
             paused_until: AtomicI64::new(0),
         })
+    }
+
+    /// The settings of a configured level: client `client` (in `group` when it has no group of
+    /// its own and its requests come from that group's networks), group `group`, or with
+    /// neither, the global settings. `None` for an unknown or disabled name.
+    pub fn level(&self, client: Option<&str>, group: Option<&str>) -> Option<&Effective> {
+        let gi = match group {
+            Some(g) => Some(self.groups.iter().position(|e| {
+                e.group
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(g))
+            })?),
+            None => None,
+        };
+        match client {
+            Some(c) => {
+                let ci = self.clients.iter().position(|e| {
+                    e.client
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(c))
+                })?;
+                Some(
+                    gi.and_then(|g| self.client_in_group[ci].get(g))
+                        .unwrap_or(&self.clients[ci]),
+                )
+            }
+            None => Some(gi.map_or(&self.global, |g| &self.groups[g])),
+        }
     }
 
     /// The effective settings for a client.

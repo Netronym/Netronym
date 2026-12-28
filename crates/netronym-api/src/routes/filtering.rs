@@ -53,6 +53,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(runtime_clients))
         .routes(routes!(services))
         .routes(routes!(check))
+        .routes(routes!(effective_settings))
 }
 
 impl From<EditError> for ApiError {
@@ -1595,6 +1596,88 @@ fn source_name(server: &Server, id: u32) -> String {
             .map(|l| l.name.clone().unwrap_or_else(|| l.url.clone()))
             .unwrap_or_else(|| format!("list {id}")),
     }
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct EffectiveQuery {
+    /// A persistent client's name.
+    #[serde(default)]
+    client: Option<String>,
+    /// A group's name; with `client`, the group whose networks the client's requests come from
+    /// (for a client without a group of its own).
+    #[serde(default)]
+    group: Option<String>,
+}
+
+/// The settings a level ends up with after inheritance.
+#[derive(Serialize, ToSchema)]
+pub struct EffectiveSettings {
+    client: Option<String>,
+    group: Option<String>,
+    filtering: bool,
+    /// The filter lists that apply.
+    lists: Vec<u32>,
+    blocking_mode: netronym_filter::policy::BlockingMode,
+    blocked_response_ttl: u32,
+    extended_error: bool,
+    blocking_report: bool,
+    /// `null`: the server's forwarders.
+    upstreams: Option<Vec<String>>,
+    query_log: bool,
+    statistics: bool,
+    safe_search: netronym_filter::safesearch::SafeSearch,
+    blocked_services: Vec<String>,
+    dns64: bool,
+    rebinding_protection: bool,
+    filter_aaaa: bool,
+    nxdomain_override: bool,
+}
+
+/// What a client or group gets after inheritance (client, then group, then global), or the
+/// global settings with neither given.
+#[utoipa::path(get, path = "/filtering/effective", tag = "filtering", params(EffectiveQuery),
+    responses((status = 200, body = EffectiveSettings), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn effective_settings(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<EffectiveQuery>,
+) -> ApiResult<Json<EffectiveSettings>> {
+    auth.require(Section::Filtering, Access::View)?;
+    let f = s.server()?.filters.current();
+    let name = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+    };
+    let (client, group) = (name(&q.client), name(&q.group));
+    let e = f
+        .level(client.as_deref(), group.as_deref())
+        .ok_or_else(|| {
+            ApiError::not_found("no such client or group (or it is disabled)".to_string())
+        })?;
+    Ok(Json(EffectiveSettings {
+        client: e.client.clone(),
+        group: e.group.clone(),
+        filtering: e.filtering,
+        lists: e.filter_lists(),
+        blocking_mode: e.blocking_mode,
+        blocked_response_ttl: e.blocked_response_ttl,
+        extended_error: e.extended_error,
+        blocking_report: e.blocking_report,
+        upstreams: e.upstreams.clone(),
+        query_log: e.query_log,
+        statistics: e.statistics,
+        safe_search: e.safe_search,
+        blocked_services: e.blocked_services(),
+        dns64: e.dns64.is_some(),
+        rebinding_protection: e.rebinding.is_some(),
+        filter_aaaa: e.filter_aaaa.is_some(),
+        nxdomain_override: e.nxdomain_override.is_some(),
+    }))
 }
 
 /// Which rule decides a query for a name, for a given client (AdGuard Home's "check host").

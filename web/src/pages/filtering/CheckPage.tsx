@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Card, Code, Group, Select, Stack, Table, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { useForm } from "@mantine/form";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
@@ -40,6 +40,11 @@ export function CheckPage() {
     // Only for a link opened with a name (from the query log).
   }, []);
   const r = check.data;
+  const effective = useQuery({
+    queryKey: ["effective", r?.client ?? null, r?.group ?? null],
+    queryFn: () => unwrap(api.GET("/filtering/effective", { params: { query: { client: r?.client ?? undefined, group: r?.group ?? undefined } } })),
+    enabled: !!r,
+  });
   const reason = r ? (REASONS[r.reason] ?? { color: "gray", label: r.reason }) : null;
   return (
     <>
@@ -111,6 +116,29 @@ export function CheckPage() {
               <Alert variant="light">{t("No rule matched.")}</Alert>
             )}
           </Stack>
+        </Card>
+      )}
+      {r && effective.data && (
+        <Card withBorder padding="lg" mt="md" maw={900} data-testid="effective">
+          <Title order={5}>{t("Settings this client gets")}</Title>
+          <Text size="xs" c="dimmed" mb="sm">
+            {t("After inheritance: its own settings, then its group's, then the global ones.")}
+          </Text>
+          <Group gap="xs">
+            <Badge variant="light" color={effective.data.filtering ? "green" : "gray"}>
+              {effective.data.filtering ? t("filtering on") : t("filtering off")}
+            </Badge>
+            <Badge variant="light">{t("{{n}} filter lists", { n: effective.data.lists.length })}</Badge>
+            <Badge variant="light">{t("{{n}} services blocked", { n: effective.data.blocked_services.length })}</Badge>
+            <Badge variant="light">
+              {t("blocking")}: {effective.data.blocking_mode.mode.replace("_", " ")}, TTL {effective.data.blocked_response_ttl}
+            </Badge>
+            {effective.data.safe_search.enabled && <Badge variant="light">{t("safe search")}</Badge>}
+            <Badge variant="light">
+              {t("upstreams")}: {effective.data.upstreams?.join(", ") || t("the server's forwarders")}
+            </Badge>
+            {!effective.data.query_log && <Badge variant="light" color="gray">{t("not logged")}</Badge>}
+          </Group>
         </Card>
       )}
       {r && (

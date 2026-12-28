@@ -787,6 +787,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/filtering/effective": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What a client or group gets after inheritance (client, then group, then global), or the
+         *     global settings with neither given.
+         */
+        get: operations["effective_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filtering/global": {
         parameters: {
             query?: never;
@@ -2411,6 +2431,29 @@ export interface components {
         DsRecords: {
             /** @description DS records for the parent zone, in zone file form. */
             records: string[];
+        };
+        /** @description The settings a level ends up with after inheritance. */
+        EffectiveSettings: {
+            /** Format: int32 */
+            blocked_response_ttl: number;
+            blocked_services: string[];
+            blocking_mode: components["schemas"]["BlockingMode"];
+            blocking_report: boolean;
+            client?: string | null;
+            dns64: boolean;
+            extended_error: boolean;
+            filter_aaaa: boolean;
+            filtering: boolean;
+            group?: string | null;
+            /** @description The filter lists that apply. */
+            lists: number[];
+            nxdomain_override: boolean;
+            query_log: boolean;
+            rebinding_protection: boolean;
+            safe_search: components["schemas"]["SafeSearch"];
+            statistics: boolean;
+            /** @description `null`: the server's forwarders. */
+            upstreams?: string[] | null;
         };
         Enabled: {
             enabled: boolean;
@@ -6983,6 +7026,49 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    effective_settings: {
+        parameters: {
+            query?: {
+                /** @description A persistent client's name. */
+                client?: string;
+                /**
+                 * @description A group's name; with `client`, the group whose networks the client's requests come from
+                 *     (for a client without a group of its own).
+                 */
+                group?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectiveSettings"];
+                };
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

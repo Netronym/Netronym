@@ -29,6 +29,13 @@ impl ListSet {
     pub fn contains(&self, list: ListId) -> bool {
         self.0.contains(&list)
     }
+
+    /// The lists, lowest id first.
+    pub fn ids(&self) -> Vec<ListId> {
+        let mut v: Vec<ListId> = self.0.iter().copied().collect();
+        v.sort_unstable();
+        v
+    }
 }
 
 impl FromIterator<ListId> for ListSet {
