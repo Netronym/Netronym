@@ -52,7 +52,7 @@ their package manager.
 ## Debian and Ubuntu
 
 ```sh
-V=0.2.1   # the version from the releases page
+V=0.2.2   # the version from the releases page
 curl -fsSLO https://github.com/Netronym/Netronym/releases/download/v$V/netronym_${V}_amd64.deb
 sudo apt install ./netronym_${V}_amd64.deb
 ```
@@ -65,7 +65,7 @@ installing the next version's `.deb` the same way; `sudo apt remove netronym` re
 ## Fedora, RHEL, Rocky, openSUSE
 
 ```sh
-V=0.2.1
+V=0.2.2
 sudo dnf install https://github.com/Netronym/Netronym/releases/download/v$V/netronym-$V-1.x86_64.rpm
 sudo systemctl enable --now netronym
 ```
