@@ -36,6 +36,7 @@ export function GroupsPage() {
   const { can } = useAuth();
   const qc = useQueryClient();
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => unwrap(api.GET("/filtering/groups")) });
+  const global = useQuery({ queryKey: ["global"], queryFn: () => unwrap(api.GET("/filtering/global")) });
   const [opened, { open, close }] = useDisclosure();
   const [original, setOriginal] = useState<string | null>(null);
   const [draft, setDraft] = useState<GroupConfig>({ name: "" });
@@ -141,7 +142,10 @@ export function GroupsPage() {
             onChange={(networks) => setDraft({ ...draft, networks })}
           />
           <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
-          <PolicyEditor value={policyOf(draft)} onChange={(p) => setDraft({ name: draft.name, networks: draft.networks, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
+          <PolicyEditor
+            parents={global.data ? [{ policy: global.data, source: t("global") }] : []}
+            value={policyOf(draft)}
+            onChange={(p) => setDraft({ name: draft.name, networks: draft.networks, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
           <Group justify="flex-end" mt="md">
             <Button variant="default" onClick={close}>
               {t("Cancel")}

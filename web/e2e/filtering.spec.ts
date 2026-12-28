@@ -244,3 +244,20 @@ test("the theme button follows the system's dark theme", async ({ browser }) => 
   await expect(html).toHaveAttribute("data-mantine-color-scheme", "light");
   await context.close();
 });
+
+test("groups and clients show what they inherit, and from where", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Groups" }).click();
+  await page.getByRole("main").getByRole("button", { name: "Edit" }).first().click();
+  const dialog = page.getByRole("dialog");
+  // Filtering is on globally by default; the global blocked services show under Inherit.
+  await expect(dialog.getByTestId("inherited").filter({ hasText: "On (default)" }).first()).toBeVisible();
+  await expect(dialog.getByText(/services blocked \(from global\)/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("link", { name: "Clients" }).click();
+  await page.getByRole("main").getByRole("button", { name: "Edit" }).first().click();
+  await expect(dialog.getByText(/Without a group of its own/)).toBeVisible();
+  await expect(dialog.getByTestId("inherited").first()).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+});

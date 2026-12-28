@@ -1,4 +1,5 @@
 import { cleanPolicy } from "../components/PolicyEditor";
+import { additive, groupByAddress, inherited } from "../components/inherit";
 import { duplicateCount } from "../pages/filtering/ListsPage";
 import { cleanList } from "../components/ListInput";
 import { matchUrls, sortLists } from "../components/FilterListPicker";
@@ -68,5 +69,33 @@ describe("duplicate filter lists", () => {
         { url: "https://lists.example/A.txt" },
       ]),
     ).toBe(1);
+  });
+});
+
+describe("inherited settings", () => {
+  const global = { source: "global", policy: { filtering: true, lists: [1, 2], rules: ["||a^", "||b^"], blocked_response_ttl: 30 } };
+  const group = { source: "group kids", policy: { lists: [3], rules: ["||c^"], blocking_report: false } };
+  it("takes each setting from the most specific level that sets it", () => {
+    expect(inherited([group, global], "lists")).toEqual({ value: [3], source: "group kids" });
+    expect(inherited([group, global], "blocked_response_ttl")).toEqual({ value: 30, source: "global" });
+    expect(inherited([group, global], "blocking_mode")).toBeNull();
+    expect(inherited([], "filtering")).toBeNull();
+  });
+  it("adds up custom rules from every level", () => {
+    expect(additive([group, global], "rules")).toEqual([
+      { source: "group kids", count: 1 },
+      { source: "global", count: 2 },
+    ]);
+    expect(additive([group, global], "rewrites")).toEqual([]);
+  });
+  it("finds a client's group by address, the longest network first", () => {
+    const groups = [
+      { name: "everyone", networks: ["0.0.0.0/0"] },
+      { name: "kids", networks: ["10.35.70.0/24"] },
+      { name: "off", networks: ["10.35.70.5/32"], enabled: false },
+    ];
+    expect(groupByAddress(["laptop", "10.35.70.5"], groups)?.name).toBe("kids");
+    expect(groupByAddress(["192.0.2.1"], groups)?.name).toBe("everyone");
+    expect(groupByAddress(["aa:bb:cc:dd:ee:ff"], groups)).toBeNull();
   });
 });

@@ -11,11 +11,40 @@ import { PolicyEditor, cleanPolicy } from "../../components/PolicyEditor";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 import { policyOf, policySummary } from "./GroupsPage";
 import { ListInput } from "../../components/ListInput";
+import { groupByAddress, type Level } from "../../components/inherit";
+import type { TFunction } from "i18next";
 
 type Client = Schemas["ClientConfig"];
 type RuntimeClient = Schemas["RuntimeClientInfo"];
 
 /// A new client from a runtime client: named by its host name, identified by its address and MAC.
+/**
+ * What a client inherits from: its group if it has one, else the group its address puts it in
+ * (by network, as the server does), then the global settings.
+ */
+function clientParents(
+  c: Client,
+  groups: Schemas["GroupConfig"][],
+  global: Schemas["Policy"] | undefined,
+  t: TFunction,
+): { parents: Level[]; parentsNote?: string } {
+  const levels: Level[] = [];
+  let note: string | undefined;
+  const named = c.group ? groups.find((g) => g.name === c.group) : undefined;
+  const byAddress = named ? null : groupByAddress(c.ids, groups);
+  const group = named ?? byAddress;
+  if (group) {
+    levels.push({ policy: policyOf(group), source: t("group {{name}}", { name: group.name }) });
+  }
+  if (global) levels.push({ policy: global, source: t("global") });
+  if (!c.group) {
+    note = byAddress
+      ? t("Without a group of its own, this client takes the group of the network it queries from: {{group}} for its address here.", { group: byAddress.name })
+      : t("Without a group of its own, this client takes the group of the network it queries from; inherited values below are the global ones.");
+  }
+  return { parents: levels, parentsNote: note };
+}
+
 function fromRuntime(r: RuntimeClient): Client {
   const ids = [r.ip, ...(r.mac ? [r.mac] : [])];
   return { name: (r.name ?? "").split(".")[0] || r.ip, ids };
@@ -29,6 +58,7 @@ export function ClientsPage() {
   const qc = useQueryClient();
   const clients = useQuery({ queryKey: ["clients"], queryFn: () => unwrap(api.GET("/filtering/clients")) });
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => unwrap(api.GET("/filtering/groups")) });
+  const global = useQuery({ queryKey: ["global"], queryFn: () => unwrap(api.GET("/filtering/global")) });
   const runtime = useQuery({ queryKey: ["runtime-clients"], queryFn: () => unwrap(api.GET("/filtering/runtime-clients")) });
   const activity = useQuery({
     queryKey: ["client-activity"],
@@ -258,7 +288,10 @@ export function ClientsPage() {
             clearable
           />
           <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
-          <PolicyEditor value={policyOf(draft)} onChange={(p) => setDraft({ name: draft.name, ids: draft.ids, group: draft.group, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
+          <PolicyEditor
+            {...clientParents(draft, groups.data ?? [], global.data, t)}
+            value={policyOf(draft)}
+            onChange={(p) => setDraft({ name: draft.name, ids: draft.ids, group: draft.group, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
           <Group justify="flex-end" mt="md">
             <Button variant="default" onClick={close}>
               {t("Cancel")}

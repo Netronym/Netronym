@@ -1,6 +1,6 @@
 // Edits a filtering policy (global, a group's or a client's). Every setting may be left to
 // inherit ("default"), which keeps the TOML file small and the levels meaningful.
-import { Alert, Anchor, Button, Checkbox, CloseButton, Divider, Group, NumberInput, SegmentedControl, Select, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
+import { Alert, Anchor, Button, Checkbox, CloseButton, Collapse, Divider, Group, NumberInput, SegmentedControl, Select, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,8 +9,18 @@ import { api, unwrap, type Schemas } from "../api/client";
 import { FilterListPicker } from "./FilterListPicker";
 import { ServicePicker } from "./ServicePicker";
 import { ListInput } from "./ListInput";
+import { additive, inherited, type Level } from "./inherit";
 
 export type Policy = Schemas["Policy"];
+
+/** What an inheriting setting gets, greyed out. */
+function InheritedHint({ text }: { text: string }) {
+  return (
+    <Text size="xs" c="dimmed" fs="italic" data-testid="inherited">
+      ↳ {text}
+    </Text>
+  );
+}
 
 /** At the global level: a setting kept on its own page, summarized with a link there. */
 function ElsewhereLine({ label, summary, to, page }: { label: string; summary: string; to: string; page: string }) {
@@ -42,12 +52,15 @@ function Tri({
   value,
   onChange,
   inherits = true,
+  hint,
 }: {
   label: string;
   description?: string;
   value?: boolean | null;
   onChange: (v: boolean | null) => void;
   inherits?: boolean;
+  /** What inheriting gives, shown while the setting inherits. */
+  hint?: string;
 }) {
   const { t } = useTranslation();
   return (
@@ -61,6 +74,7 @@ function Tri({
             {description}
           </Text>
         )}
+        {inherits && value == null && hint && <InheritedHint text={hint} />}
       </div>
       <SegmentedControl
         size="xs"
@@ -85,12 +99,14 @@ function FeatureMode<T extends { enabled?: boolean }>({
   defaults,
   onChange,
   children,
+  hint,
 }: {
   label: string;
   description: string;
   value?: T | null;
   inherits: boolean;
   defaults: T;
+  hint?: string;
   onChange: (v: T | null) => void;
   children: (v: T, set: (patch: Partial<T>) => void) => React.ReactNode;
 }) {
@@ -106,6 +122,7 @@ function FeatureMode<T extends { enabled?: boolean }>({
           <Text size="xs" c="dimmed">
             {description}
           </Text>
+          {inherits && value == null && hint && <InheritedHint text={hint} />}
         </div>
         <SegmentedControl
           size="xs"
@@ -250,17 +267,56 @@ function RewritesEditor({ value, onChange }: { value: Rewrite[]; onChange: (v: R
 const ENGINES = ["bing", "duckduckgo", "ecosia", "google", "pixabay", "yandex", "youtube"] as const;
 const ALL_ENGINES = { bing: true, duckduckgo: true, ecosia: true, google: true, pixabay: true, yandex: true, youtube: true };
 
-export function PolicyEditor({ value, onChange, inherits = true }: { value: Policy; onChange: (p: Policy) => void; inherits?: boolean }) {
+/**
+ * `parents` are the levels a group or client inherits from, most specific first: what each
+ * inheriting setting gets is shown greyed out, with where it comes from.
+ */
+export function PolicyEditor({
+  value,
+  onChange,
+  inherits = true,
+  parents = [],
+  parentsNote,
+}: {
+  value: Policy;
+  onChange: (p: Policy) => void;
+  inherits?: boolean;
+  parents?: Level[];
+  /** Shown above the settings, e.g. that a client's group depends on its network. */
+  parentsNote?: string;
+}) {
   const { t } = useTranslation();
   const lists = useQuery({ queryKey: ["lists"], queryFn: () => unwrap(api.GET("/filtering/lists")) });
+  const [showInheritedLists, setShowInheritedLists] = useState(false);
+  const [showInheritedServices, setShowInheritedServices] = useState(false);
+  const from = (source?: string) => (source ? t("from {{source}}", { source }) : t("default"));
+  const onOff = (v: boolean) => (v ? t("On") : t("Off"));
+  /** "On (from global)" for a setting that inherits; `undefined` at the global level. */
+  const hint = <K extends keyof Policy>(key: K, show: (v: NonNullable<Policy[K]> | undefined) => string) => {
+    if (!inherits) return undefined;
+    const got = inherited(parents, key);
+    return `${show(got?.value)} (${from(got?.source)})`;
+  };
+  const feature = (key: "dns64" | "rebinding_protection" | "filter_aaaa" | "nxdomain_override") =>
+    hint(key, (v) => onOff(v != null && (v as { enabled?: boolean }).enabled !== false));
+  const enabledIds = (lists.data ?? []).filter((l) => l.enabled !== false).map((l) => l.id);
+  const inheritedLists = inherited(parents, "lists");
+  const inheritedListIds = inheritedLists?.value ?? enabledIds;
+  const inheritedServices = inherited(parents, "blocked_services");
   const set = (patch: Partial<Policy>) => onChange({ ...value, ...patch });
   const mode = value.blocking_mode?.mode ?? (inherits ? "inherit" : "default");
   const ss = value.safe_search;
 
   return (
     <Stack gap="md">
+      {inherits && parentsNote && (
+        <Alert variant="light" color="blue">
+          <Text size="sm">{parentsNote}</Text>
+        </Alert>
+      )}
       <Tri
         inherits={inherits}
+        hint={hint("filtering", (v) => onOff(v ?? true))}
         label={t("Filtering")}
         description={t("Filter lists, custom rules, rewrites and hosts files")}
         value={value.filtering}
@@ -270,7 +326,7 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         <SegmentedControl
           size="xs"
           value={value.lists ? "here" : "inherit"}
-          onChange={(v) => set({ lists: v === "here" ? (lists.data ?? []).filter((l) => l.enabled !== false).map((l) => l.id) : null })}
+          onChange={(v) => set({ lists: v === "here" ? [...inheritedListIds] : null })}
           data={[
             { value: "inherit", label: inherits ? t("Inherit the filter lists") : t("Every enabled list") },
             { value: "here", label: t("Choose the filter lists") },
@@ -280,9 +336,25 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         {value.lists ? (
           <FilterListPicker value={value.lists} onChange={(ids) => set({ lists: ids })} />
         ) : (
-          <Text size="xs" c="dimmed">
-            {inherits ? t("These clients use the filter lists of the level above.") : t("Every enabled filter list applies.")}
-          </Text>
+          <>
+            <Group gap="xs">
+              <Text size="xs" c="dimmed" fs={inherits ? "italic" : undefined} data-testid={inherits ? "inherited" : undefined}>
+                {inherits
+                  ? `↳ ${t("{{n}} filter lists", { n: inheritedListIds.length })} (${from(inheritedLists?.source ?? (parents.length ? t("every enabled list") : undefined))})`
+                  : t("Every enabled filter list applies.")}
+              </Text>
+              {inherits && inheritedListIds.length > 0 && (
+                <Anchor component="button" type="button" size="xs" onClick={() => setShowInheritedLists((x) => !x)}>
+                  {showInheritedLists ? t("Hide") : t("Show")}
+                </Anchor>
+              )}
+            </Group>
+            {inherits && (
+              <Collapse expanded={showInheritedLists}>
+                <FilterListPicker value={inheritedListIds} onChange={() => {}} disabled />
+              </Collapse>
+            )}
+          </>
         )}
       </Stack>
       {!inherits ? (
@@ -294,7 +366,15 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
       <>
       <Textarea
         label={t("Custom rules")}
-        description={t("One per line, in AdGuard syntax; added to the inherited rules.")}
+        description={
+          additive(parents, "rules").length
+            ? t("One per line, in AdGuard syntax. Also applied: {{levels}}.", {
+                levels: additive(parents, "rules")
+                  .map((a) => t("{{n}} rules from {{source}}", { n: a.count, source: a.source }))
+                  .join(", "),
+              })
+            : t("One per line, in AdGuard syntax; added to the inherited rules.")
+        }
         autosize
         minRows={3}
         maxRows={12}
@@ -304,13 +384,24 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         onBlur={() => set({ rules: (value.rules ?? []).map((r) => r.trim()).filter(Boolean) })}
       />
       <RewritesEditor value={value.rewrites ?? []} onChange={(rewrites) => set({ rewrites })} />
+      {additive(parents, "rewrites").length > 0 && (
+        <InheritedHint
+          text={t("Rewrites also applied (after these): {{levels}}", {
+            levels: additive(parents, "rewrites")
+              .map((a) => t("{{n}} from {{source}}", { n: a.count, source: a.source }))
+              .join(", "),
+          })}
+        />
+      )}
       </>
       )}
       <Divider label={t("Blocked answers")} labelPosition="left" />
       <Select
         label={t("Blocking mode")}
         data={[
-          ...(inherits ? [{ value: "inherit", label: t("Inherit") }] : []),
+          ...(inherits
+            ? [{ value: "inherit", label: `${t("Inherit")}: ${hint("blocking_mode", (v) => (v?.mode ?? "default").replace("_", " "))}` }]
+            : []),
           { value: "default", label: t("Default (rule address or 0.0.0.0)") },
           { value: "null_ip", label: t("Null address (0.0.0.0, ::)") },
           { value: "nxdomain", label: "NXDOMAIN" },
@@ -348,13 +439,13 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
       )}
       <NumberInput
         label={t("TTL of blocked answers (seconds)")}
-        placeholder={inherits ? t("Inherit") : "10"}
+        placeholder={inherits ? `${t("Inherit")}: ${hint("blocked_response_ttl", (v) => String(v ?? 10))}` : "10"}
         min={0}
         value={value.blocked_response_ttl ?? ""}
         onChange={(v) => set({ blocked_response_ttl: v === "" ? null : Number(v) })}
       />
-      <Tri inherits={inherits} label={t("Extended DNS Error")} description={t("Blocked answers say \"Blocked\" (RFC 8914)")} value={value.extended_error} onChange={(extended_error) => set({ extended_error })} />
-      <Tri inherits={inherits} label={t("Blocking report")} description={t("TXT queries for blocked names say which rule blocked them")} value={value.blocking_report} onChange={(blocking_report) => set({ blocking_report })} />
+      <Tri inherits={inherits} hint={hint("extended_error", (v) => onOff(v ?? true))} label={t("Extended DNS Error")} description={t("Blocked answers say \"Blocked\" (RFC 8914)")} value={value.extended_error} onChange={(extended_error) => set({ extended_error })} />
+      <Tri inherits={inherits} hint={hint("blocking_report", (v) => onOff(v ?? true))} label={t("Blocking report")} description={t("TXT queries for blocked names say which rule blocked them")} value={value.blocking_report} onChange={(blocking_report) => set({ blocking_report })} />
       <Divider label={t("Blocked services")} labelPosition="left" />
       {!inherits ? (
         <ElsewhereLine
@@ -377,9 +468,24 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         />
       )}
       {inherits && !value.blocked_services ? (
-        <Text size="xs" c="dimmed">
-          {t("These clients block what the level above blocks. Choose here to set their own list (it can also be empty: block none).")}
-        </Text>
+        <>
+          <Group gap="xs">
+            <InheritedHint
+              text={`${t("{{n}} services blocked", { n: inheritedServices?.value.ids?.length ?? 0 })} (${from(inheritedServices?.source)})`}
+            />
+            {(inheritedServices?.value.ids?.length ?? 0) > 0 && (
+              <Anchor component="button" type="button" size="xs" onClick={() => setShowInheritedServices((x) => !x)}>
+                {showInheritedServices ? t("Hide") : t("Show")}
+              </Anchor>
+            )}
+          </Group>
+          <Collapse expanded={showInheritedServices}>
+            <ServicePicker value={inheritedServices?.value.ids ?? []} onChange={() => {}} disabled />
+          </Collapse>
+          <Text size="xs" c="dimmed">
+            {t("Choose here to set their own list (it can also be empty: block none).")}
+          </Text>
+        </>
       ) : (
         <ServicePicker
           value={value.blocked_services?.ids ?? []}
@@ -395,6 +501,15 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         </>
       )}
       <Divider label={t("Safe search")} labelPosition="left" />
+      {inherits && ss == null && (
+        <InheritedHint
+          text={`${hint("safe_search", (v) =>
+            v?.enabled
+              ? t("enforced: {{engines}}", { engines: ENGINES.filter((e) => v[e] !== false).join(", ") })
+              : t("not enforced"),
+          )}`}
+        />
+      )}
       <Switch
         label={inherits ? t("Set safe search here (otherwise inherited)") : t("Safe search")}
         checked={ss != null && (inherits || ss.enabled === true)}
@@ -434,6 +549,9 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
             onChange={(v) => set({ upstreams: v.length ? v : null })}
             clearable
           />
+          {(value.upstreams?.length ?? 0) === 0 && (
+            <InheritedHint text={hint("upstreams", (v) => (v?.length ? v.join(", ") : t("the server's forwarders"))) ?? ""} />
+          )}
         </>
       ) : (
         (value.upstreams?.length ?? 0) > 0 && (
@@ -454,6 +572,7 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         label="DNS64"
         description={t("AAAA answers made from A records for IPv6-only clients behind NAT64 (RFC 6147)")}
         value={value.dns64}
+        hint={feature("dns64")}
         inherits={inherits}
         defaults={DNS64_DEFAULTS}
         onChange={(dns64) => set({ dns64 })}
@@ -470,6 +589,7 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         label={t("Rebinding protection")}
         description={t("Private addresses are removed from answers resolved on the internet")}
         value={value.rebinding_protection}
+        hint={feature("rebinding_protection")}
         inherits={inherits}
         defaults={REBINDING_DEFAULTS}
         onChange={(rebinding_protection) => set({ rebinding_protection })}
@@ -485,6 +605,7 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         label={t("AAAA filtering")}
         description={t("AAAA queries get an empty answer when the name has A records, so clients use IPv4")}
         value={value.filter_aaaa}
+        hint={feature("filter_aaaa")}
         inherits={inherits}
         defaults={AAAA_DEFAULTS}
         onChange={(filter_aaaa) => set({ filter_aaaa })}
@@ -502,6 +623,7 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         label={t("NXDOMAIN override")}
         description={t("A and AAAA queries for names that do not exist get these addresses")}
         value={value.nxdomain_override}
+        hint={feature("nxdomain_override")}
         inherits={inherits}
         defaults={NX_DEFAULTS}
         onChange={(nxdomain_override) => set({ nxdomain_override })}
@@ -516,8 +638,8 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
       {inherits ? (
         <>
           <Divider label={t("Logging")} labelPosition="left" />
-          <Tri inherits={inherits} label={t("Query log")} description={t("Off: these clients' queries are not logged")} value={value.query_log} onChange={(query_log) => set({ query_log })} />
-          <Tri inherits={inherits} label={t("Statistics")} description={t("Off: these clients' queries are not counted")} value={value.statistics} onChange={(statistics) => set({ statistics })} />
+          <Tri inherits={inherits} hint={hint("query_log", (v) => onOff(v ?? true))} label={t("Query log")} description={t("Off: these clients' queries are not logged")} value={value.query_log} onChange={(query_log) => set({ query_log })} />
+          <Tri inherits={inherits} hint={hint("statistics", (v) => onOff(v ?? true))} label={t("Statistics")} description={t("Off: these clients' queries are not counted")} value={value.statistics} onChange={(statistics) => set({ statistics })} />
         </>
       ) : (
         (value.query_log === false || value.statistics === false) && (
