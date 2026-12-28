@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use netronym_client::http::{Download, HttpSettings, Validators, download};
@@ -283,9 +283,11 @@ impl ListStore {
     }
 
     /// The cached copies, by id (empty for lists never downloaded).
+    /// The cached copies of the enabled lists (disabled lists are not read: no rules use them).
     pub fn cached(&self) -> BTreeMap<u32, String> {
         self.lists
             .iter()
+            .filter(|l| l.enabled)
             .map(|l| {
                 (
                     l.id,
@@ -485,6 +487,27 @@ fn validate_upstreams(config: &FilteringConfig) -> Result<(), String> {
     Ok(())
 }
 
+static RETURN_FREED_MEMORY: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets how to give freed memory back to the operating system after a rebuild (the allocator
+/// keeps it otherwise, so each rebuild left the server bigger). netronymd sets it.
+pub fn set_return_freed_memory(f: fn()) {
+    let _ = RETURN_FREED_MEMORY.set(f);
+}
+
+/// [`build`] on a thread of its own: the lists' text and the building's scratch space go to
+/// that thread's heap, which the allocator gives back when the thread ends, instead of staying
+/// in a server thread's heap after every rebuild.
+fn build_off_thread(config: &Arc<(FilteringSection, ListStore)>) -> Result<Filtering, String> {
+    let config = config.clone();
+    std::thread::Builder::new()
+        .name("filter-build".into())
+        .spawn(move || build(&config.0, &config.1))
+        .map_err(|e| format!("cannot start the filter build: {e}"))?
+        .join()
+        .map_err(|_| "the filter build panicked".to_string())?
+}
+
 /// Builds the filtering state from the cached lists and the hosts files.
 pub fn build(section: &FilteringSection, store: &ListStore) -> Result<Filtering, String> {
     let cached = store.cached();
@@ -539,6 +562,7 @@ pub struct FilterService {
     /// The configuration and its list store, replaced together by [`FilterService::reconfigure`].
     config: RwLock<Arc<(FilteringSection, ListStore)>>,
     current: RwLock<Arc<Filtering>>,
+    rebuilding: Mutex<()>,
     /// Wakes the updater (after a reconfiguration, to fetch new lists at once).
     wake: tokio::sync::Notify,
 }
@@ -558,6 +582,7 @@ impl FilterService {
             data_dir: data_dir.to_path_buf(),
             config: RwLock::new(Arc::new((section, store))),
             current,
+            rebuilding: Mutex::new(()),
             wake: tokio::sync::Notify::new(),
         })
     }
@@ -599,10 +624,19 @@ impl FilterService {
         }
         let store = ListStore::new(&self.data_dir, &section)?;
         validate_upstreams(&section.config)?;
-        let f = build(&section, &store)?;
+        let config = Arc::new((section, store));
+        let f = build_off_thread(&config)?;
+        let (section, store) = Arc::try_unwrap(config).map_err(|_| "filtering busy".to_string())?;
         f.pause_protection(self.current().paused_until());
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new((section, store));
-        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(f);
+        let old = std::mem::replace(
+            &mut *self.current.write().unwrap_or_else(|e| e.into_inner()),
+            Arc::new(f),
+        );
+        drop(old);
+        if let Some(f) = RETURN_FREED_MEMORY.get() {
+            f();
+        }
         self.wake.notify_one();
         Ok(true)
     }
@@ -623,11 +657,21 @@ impl FilterService {
 
     /// Rebuilds from the cached lists and the hosts files.
     pub fn rebuild(&self) {
+        // One rebuild at a time: each holds the lists' text and a new engine next to the
+        // current one.
+        let _one = self.rebuilding.lock().unwrap_or_else(|e| e.into_inner());
         let config = self.config();
-        match build(&config.0, &config.1) {
+        match build_off_thread(&config) {
             Ok(f) => {
                 f.pause_protection(self.current().paused_until());
-                *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(f);
+                let old = std::mem::replace(
+                    &mut *self.current.write().unwrap_or_else(|e| e.into_inner()),
+                    Arc::new(f),
+                );
+                drop(old);
+                if let Some(f) = RETURN_FREED_MEMORY.get() {
+                    f();
+                }
                 tracing::info!(
                     rules = self.current().filter().block.rule_count(),
                     "filtering rules reloaded"

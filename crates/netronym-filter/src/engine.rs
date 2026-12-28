@@ -5,15 +5,20 @@
 //! remaining patterns by the literal each must contain (an Aho-Corasick search over the URL);
 //! only regex rules are checked for every request. Each request
 //! carries the set of lists that apply to its client, so one engine serves every group.
+//!
+//! A rule in several lists is kept once and knows all of them. The name indexes hold only
+//! rule ids, found by the name's hash and confirmed against the rule's own name.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::net::IpAddr;
 
 use aho_corasick::AhoCorasick;
+use hashbrown::{DefaultHashBuilder, HashTable};
 use netronym_proto::Rtype;
 
 use crate::pattern::{Matcher, domain_candidates};
-use crate::rule::{HostRule, ListId, NetworkRule, Rule, RuleError};
+use crate::rule::{HostRule, ListId, NetworkRule, Rule, RuleError, add_list};
 
 /// The lists that apply to a request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,8 +67,10 @@ impl<'a> Request<'a> {
         }
     }
 
-    fn uses(&self, list: ListId) -> bool {
-        self.lists.is_none_or(|l| l.contains(list))
+    /// Whether any of `lists` applies.
+    fn uses_any(&self, mut lists: impl Iterator<Item = ListId>) -> bool {
+        self.lists
+            .is_none_or(|l| lists.any(|list| l.contains(list)))
     }
 }
 
@@ -93,9 +100,11 @@ const MAX_ERRORS_KEPT: usize = 10;
 #[derive(Debug, Default)]
 pub struct Engine {
     host_rules: Vec<HostRule>,
-    host_index: HashMap<Box<str>, Vec<u32>>,
+    /// Hosts rules by name: `(i, n)` is the `n`th name of rule `i`.
+    host_index: HashTable<(u32, u32)>,
     net_rules: Vec<NetworkRule>,
-    domain_index: HashMap<Box<str>, Vec<u32>>,
+    /// `||domain^` rules by domain.
+    domain_index: HashTable<u32>,
     /// Other rules by the literal they need: `literals` finds pattern `i`, whose rules are
     /// `by_literal[i]`.
     literals: Option<AhoCorasick>,
@@ -103,6 +112,7 @@ pub struct Engine {
     /// Rules without such a literal (regexes, `*$client=...`).
     other: Vec<u32>,
     stats: EngineStats,
+    hasher: NameHasher,
 }
 
 /// The rules matching a request.
@@ -159,70 +169,158 @@ impl<'e> MatchResult<'e> {
     }
 }
 
+/// Hashes names and rule texts for the indexes, which hold only rule ids and compare the
+/// rules' own names on lookup.
+#[derive(Debug, Default)]
+struct NameHasher {
+    state: DefaultHashBuilder,
+    /// Every name hashes alike (to test that collisions are told apart).
+    #[cfg(test)]
+    collide: bool,
+}
+
+impl NameHasher {
+    fn hash(&self, s: &str) -> u64 {
+        #[cfg(test)]
+        if self.collide {
+            return 0;
+        }
+        self.state.hash_one(s)
+    }
+}
+
+/// While building: a rule by its text is host rule `i` (`i`) or network rule `i` (`i | NET`).
+const NET: u32 = 1 << 31;
+
+fn rule_text<'a>(hosts: &'a [HostRule], nets: &'a [NetworkRule], key: u32) -> &'a str {
+    if key & NET == 0 {
+        &hosts[key as usize].text
+    } else {
+        &nets[(key & !NET) as usize].text
+    }
+}
+
+fn host_name(hosts: &[HostRule], (rule, n): (u32, u32)) -> &str {
+    hosts[rule as usize]
+        .hostnames()
+        .nth(n as usize)
+        .unwrap_or_default()
+}
+
 impl Engine {
-    /// Builds the index from `(list, text)` pairs; invalid lines are counted and skipped.
+    /// Builds the index from `(list, text)` pairs; invalid lines are counted and skipped. A rule
+    /// in several lists (the same text) is kept once, with all its lists.
     pub fn new<'t>(lists: impl IntoIterator<Item = (ListId, &'t str)>) -> Engine {
-        let mut e = Engine::default();
+        Engine::build(lists, NameHasher::default())
+    }
+
+    fn build<'t>(lists: impl IntoIterator<Item = (ListId, &'t str)>, hasher: NameHasher) -> Engine {
+        let mut host_rules: Vec<HostRule> = Vec::new();
+        let mut host_index: HashTable<(u32, u32)> = HashTable::new();
+        let mut net_rules: Vec<NetworkRule> = Vec::new();
+        let mut domain_index: HashTable<u32> = HashTable::new();
+        let mut by_literal: Vec<Vec<u32>> = Vec::new();
+        let mut other = Vec::new();
+        let mut stats = EngineStats::default();
         let mut literal_ids: HashMap<String, usize> = HashMap::new();
+        let mut by_text: HashTable<u32> = HashTable::new();
         for (list, text) in lists {
-            let stats = e.stats.lists.entry(list).or_default();
+            let stats = stats.lists.entry(list).or_default();
             for line in text.lines() {
-                match Rule::parse(line, list) {
-                    Ok(None) => {}
+                let line = line.trim();
+                let text_hash = hasher.hash(line);
+                if let Some(&key) = by_text.find(text_hash, |&k| {
+                    rule_text(&host_rules, &net_rules, k) == line
+                }) {
+                    if key & NET == 0 {
+                        let r = &mut host_rules[key as usize];
+                        add_list(r.list, &mut r.also, list);
+                    } else {
+                        let r = &mut net_rules[(key & !NET) as usize];
+                        add_list(r.list, &mut r.also, list);
+                    }
+                    stats.rules += 1;
+                    continue;
+                }
+                let key = match Rule::parse(line, list) {
+                    Ok(None) => continue,
                     Ok(Some(Rule::Host(h))) => {
-                        let id = e.host_rules.len() as u32;
-                        for name in &h.hostnames {
-                            e.host_index
-                                .entry(name.as_str().into())
-                                .or_default()
-                                .push(id);
+                        let id = host_rules.len() as u32;
+                        host_rules.push(h);
+                        for (n, name) in host_rules[id as usize].hostnames().enumerate() {
+                            host_index.insert_unique(hasher.hash(name), (id, n as u32), |&e| {
+                                hasher.hash(host_name(&host_rules, e))
+                            });
                         }
-                        e.host_rules.push(h);
-                        stats.rules += 1;
+                        id
                     }
                     Ok(Some(Rule::Network(r))) if r.is_host_level() => {
-                        let id = e.net_rules.len() as u32;
+                        let id = net_rules.len() as u32;
                         match &r.matcher {
-                            Matcher::Domain(d) => e
-                                .domain_index
-                                .entry(d.as_str().into())
-                                .or_default()
-                                .push(id),
-                            Matcher::Regex {
-                                shortcut: Some(s), ..
-                            } => {
-                                let next = e.by_literal.len();
-                                let i = *literal_ids.entry(s.clone()).or_insert(next);
+                            Matcher::Regex(m) if m.shortcut.is_some() => {
+                                let s = m.shortcut.as_deref().unwrap_or_default();
+                                let next = by_literal.len();
+                                let i = *literal_ids.entry(s.to_string()).or_insert(next);
                                 if i == next {
-                                    e.by_literal.push(Vec::new());
+                                    by_literal.push(Vec::new());
                                 }
-                                e.by_literal[i].push(id);
+                                by_literal[i].push(id);
                             }
-                            _ => e.other.push(id),
+                            Matcher::DomainAt { .. } | Matcher::Domain(_) => {}
+                            _ => other.push(id),
                         }
-                        e.net_rules.push(*r);
-                        stats.rules += 1;
+                        net_rules.push(*r);
+                        if let Some(d) = net_rules[id as usize].domain() {
+                            domain_index.insert_unique(hasher.hash(d), id, |&i| {
+                                hasher.hash(net_rules[i as usize].domain().unwrap_or_default())
+                            });
+                        }
+                        id | NET
                     }
-                    Ok(Some(Rule::Network(_))) => stats.ignored += 1,
+                    Ok(Some(Rule::Network(_))) => {
+                        stats.ignored += 1;
+                        continue;
+                    }
                     Err(err) => {
                         stats.invalid += 1;
                         if stats.errors.len() < MAX_ERRORS_KEPT {
-                            stats.errors.push((line.trim().to_string(), err));
+                            stats.errors.push((line.to_string(), err));
                         }
+                        continue;
                     }
-                }
+                };
+                stats.rules += 1;
+                by_text.insert_unique(text_hash, key, |&k| {
+                    hasher.hash(rule_text(&host_rules, &net_rules, k))
+                });
             }
         }
-        e.host_index.shrink_to_fit();
-        e.domain_index.shrink_to_fit();
-        if !literal_ids.is_empty() {
+        drop(by_text);
+        host_rules.shrink_to_fit();
+        net_rules.shrink_to_fit();
+        host_index.shrink_to_fit(|&e| hasher.hash(host_name(&host_rules, e)));
+        domain_index
+            .shrink_to_fit(|&i| hasher.hash(net_rules[i as usize].domain().unwrap_or_default()));
+        let literals = if literal_ids.is_empty() {
+            None
+        } else {
             let mut patterns = vec![String::new(); literal_ids.len()];
             for (lit, i) in literal_ids {
                 patterns[i] = lit;
             }
-            e.literals = AhoCorasick::new(&patterns).ok();
+            AhoCorasick::new(&patterns).ok()
+        };
+        Engine {
+            host_rules,
+            host_index,
+            net_rules,
+            domain_index,
+            literals,
+            by_literal,
+            other,
+            stats,
+            hasher,
         }
-        e
     }
 
     /// Counts by list.
@@ -230,7 +328,7 @@ impl Engine {
         &self.stats
     }
 
-    /// Number of rules in use.
+    /// Number of rules in use (a rule in several lists counts once).
     pub fn rule_count(&self) -> usize {
         self.host_rules.len() + self.net_rules.len()
     }
@@ -247,15 +345,22 @@ impl Engine {
         }
         let url = format!("http://{host}");
         let mut ids: Vec<u32> = Vec::new();
-        let applies = |r: &NetworkRule| req.uses(r.list) && r.matches_modifiers(req, &host);
+        let applies = |r: &NetworkRule| req.uses_any(r.lists()) && r.matches_modifiers(req, &host);
+        let mut found: Vec<u32> = Vec::new();
         for key in domain_candidates(&host) {
-            if let Some(found) = self.domain_index.get(key) {
-                ids.extend(
-                    found
-                        .iter()
-                        .filter(|&&i| applies(&self.net_rules[i as usize])),
-                );
-            }
+            found.clear();
+            found.extend(
+                self.domain_index
+                    .iter_hash(self.hasher.hash(key))
+                    .copied()
+                    .filter(|&i| self.net_rules[i as usize].domain() == Some(key)),
+            );
+            found.sort_unstable();
+            ids.extend(
+                found
+                    .iter()
+                    .filter(|&&i| applies(&self.net_rules[i as usize])),
+            );
         }
         let mut others: Vec<u32> = self.other.clone();
         if let Some(ac) = &self.literals {
@@ -267,7 +372,9 @@ impl Engine {
         others.dedup();
         ids.extend(others.into_iter().filter(|&i| {
             let r = &self.net_rules[i as usize];
-            req.uses(r.list) && r.matcher.matches(&host, &url) && r.matches_modifiers(req, &host)
+            req.uses_any(r.lists())
+                && r.matcher.matches(&r.text, &host, &url)
+                && r.matches_modifiers(req, &host)
         }));
         // Ties go to the earlier rule: the longest matching `||domain^`, then list order.
         let mut seen = HashSet::new();
@@ -295,12 +402,9 @@ impl Engine {
             network,
             ..Default::default()
         };
-        if res.basic.is_none()
-            && let Some(found) = self.host_index.get(host.as_str())
-        {
-            for &i in found {
-                let h = &self.host_rules[i as usize];
-                if req.uses(h.list) {
+        if res.basic.is_none() {
+            for h in self.host_rules_for(&host) {
+                if req.uses_any(h.lists()) {
                     if h.ip.is_ipv4() {
                         res.host_v4.push(h);
                     } else {
@@ -311,14 +415,97 @@ impl Engine {
         }
         res
     }
+
+    /// The hosts rules for `host` (lowercase, no trailing dot) in every list; a name given
+    /// twice on a hosts line counts twice, in the rule's order.
+    fn host_rules_for(&self, host: &str) -> Vec<&HostRule> {
+        let mut found: Vec<(u32, u32)> = self
+            .host_index
+            .iter_hash(self.hasher.hash(host))
+            .copied()
+            .filter(|&e| host_name(&self.host_rules, e) == host)
+            .collect();
+        found.sort_unstable();
+        found
+            .into_iter()
+            .map(|(i, _)| &self.host_rules[i as usize])
+            .collect()
+    }
+
+    /// Every rule that matches `hostname` in any list, whatever the clients and their lists
+    /// (`$client` and `$ctag` rules only match with that client information): for finding
+    /// which lists hold rules for a name.
+    pub fn rules_for(&self, hostname: &str, qtype: Rtype) -> Vec<TracedRule> {
+        let host = hostname
+            .strip_suffix('.')
+            .unwrap_or(hostname)
+            .to_ascii_lowercase();
+        let mut out: Vec<TracedRule> = self
+            .matches(&Request::new(&host, qtype))
+            .network
+            .into_iter()
+            .map(|r| TracedRule {
+                text: r.text.to_string(),
+                lists: r.lists().collect(),
+                allow: r.allow,
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        for h in self.host_rules_for(&host) {
+            if seen.insert(std::ptr::from_ref(h)) {
+                out.push(TracedRule {
+                    text: h.text.to_string(),
+                    lists: h.lists().collect(),
+                    allow: false,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// A rule found by [`Engine::rules_for`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TracedRule {
+    /// The rule as written.
+    pub text: String,
+    /// Every list holding it.
+    pub lists: Vec<ListId>,
+    /// An exception (`@@`).
+    pub allow: bool,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn rules_for_lists_every_rule_and_all_its_lists() {
+        let e = Engine::new([
+            (1, "||ads.example^\n0.0.0.0 x.ads.example"),
+            (2, "||ads.example^\n@@||x.ads.example^"),
+            (3, "x.ads.example\n||other.example^"),
+        ]);
+        let mut found = e.rules_for("X.Ads.Example.", Rtype::A);
+        found.sort_by(|a, b| a.text.cmp(&b.text));
+        let summary: Vec<(&str, Vec<ListId>, bool)> = found
+            .iter()
+            .map(|r| (r.text.as_str(), r.lists.clone(), r.allow))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("0.0.0.0 x.ads.example", vec![1], false),
+                ("@@||x.ads.example^", vec![2], true),
+                ("x.ads.example", vec![3], false),
+                ("||ads.example^", vec![1, 2], false),
+            ]
+        );
+        assert!(e.rules_for("nothing.example", Rtype::A).is_empty());
+    }
+
     fn texts<'a>(rules: impl IntoIterator<Item = &'a NetworkRule>) -> Vec<&'a str> {
-        rules.into_iter().map(|r| r.text.as_str()).collect()
+        rules.into_iter().map(|r| &*r.text).collect()
     }
 
     #[test]
@@ -336,15 +523,18 @@ mod tests {
             (1, 1)
         );
         let r = e.matches(&Request::new("Sub.Ads.Example.", Rtype::A));
-        assert_eq!(r.basic.unwrap().text, "||ads.example^$important");
+        assert_eq!(r.basic.unwrap().text.as_ref(), "||ads.example^$important");
         let r = e.matches(&Request::new("good.ads.example", Rtype::A));
-        assert_eq!(r.basic.unwrap().text, "||ads.example^$important");
+        assert_eq!(r.basic.unwrap().text.as_ref(), "||ads.example^$important");
         let only1: ListSet = [1].into_iter().collect();
         let req = Request {
             lists: Some(&only1),
             ..Request::new("good.ads.example", Rtype::A)
         };
-        assert_eq!(e.matches(&req).basic.unwrap().text, "@@||good.ads.example^");
+        assert_eq!(
+            e.matches(&req).basic.unwrap().text.as_ref(),
+            "@@||good.ads.example^"
+        );
         let r = e.matches(&Request::new("tracker.example", Rtype::A));
         assert!(r.basic.is_none());
         assert_eq!((r.host_v4.len(), r.host_v6.len()), (1, 1));
@@ -357,6 +547,119 @@ mod tests {
                 .matched()
         );
         assert!(!e.matches(&Request::new("", Rtype::A)).matched());
+    }
+
+    #[test]
+    fn duplicates_across_lists() {
+        let lists = [
+            (
+                1,
+                "||a.example^\n||a.example^\nbad$unknown\n||x.org^$domain=a.com\n0.0.0.0 h.example",
+            ),
+            (
+                2,
+                "  ||a.example^ \nbad$unknown\n||x.org^$domain=a.com\n0.0.0.0 h.example\n||b.example^",
+            ),
+        ];
+        let e = Engine::new(lists);
+        let stats = |l: ListId| {
+            let s = &e.stats().lists[&l];
+            (s.rules, s.invalid, s.ignored, s.errors.len())
+        };
+        assert_eq!((stats(1), stats(2)), ((3, 1, 1, 1), (3, 1, 1, 1)));
+        assert_eq!(e.rule_count(), 3);
+        let r = e.matches(&Request::new("a.example", Rtype::A));
+        assert_eq!(r.network.len(), 1);
+        assert_eq!(r.basic.unwrap().lists().collect::<Vec<_>>(), [1, 2]);
+        let only2: ListSet = [2].into_iter().collect();
+        assert_eq!(r.basic.unwrap().list_in(Some(&only2)), 2);
+        assert_eq!(r.basic.unwrap().list_in(None), 1);
+        let h = e.matches(&Request::new("h.example", Rtype::A));
+        assert_eq!(h.host_v4.len(), 1);
+        assert_eq!(h.host_v4[0].lists().collect::<Vec<_>>(), [1, 2]);
+        let only3: ListSet = [3].into_iter().collect();
+        let req = Request {
+            lists: Some(&only3),
+            ..Request::new("a.example", Rtype::A)
+        };
+        assert!(!e.matches(&req).matched());
+    }
+
+    #[test]
+    fn colliding_hashes_are_told_apart() {
+        let lists = [
+            (
+                1,
+                "||a.example^\n||b.example^$important\n0.0.0.0 h.example h2.example h.example\n\
+                 ||a.example^$dnstype=AAAA\n::1 h2.example\nX.example",
+            ),
+            (
+                2,
+                "||b.example^$important\n0.0.0.0 h.example h2.example h.example\n@@||a.example^",
+            ),
+        ];
+        let normal = Engine::new(lists);
+        let colliding = Engine::build(
+            lists,
+            NameHasher {
+                collide: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(colliding.rule_count(), normal.rule_count());
+        let only1: ListSet = [1].into_iter().collect();
+        for host in [
+            "a.example",
+            "x.a.example",
+            "b.example",
+            "h.example",
+            "h2.example",
+            "x.example",
+            "c.example",
+            "example",
+        ] {
+            for (qtype, lists) in [(Rtype::A, None), (Rtype::AAAA, Some(&only1))] {
+                let req = Request {
+                    lists,
+                    ..Request::new(host, qtype)
+                };
+                let (n, c) = (normal.matches(&req), colliding.matches(&req));
+                fn hosts(r: &MatchResult<'_>) -> Vec<String> {
+                    r.host_v4
+                        .iter()
+                        .chain(&r.host_v6)
+                        .map(|h| h.text.to_string())
+                        .collect()
+                }
+                assert_eq!(texts(n.network.clone()), texts(c.network.clone()), "{host}");
+                assert_eq!(n.basic.map(|r| &*r.text), c.basic.map(|r| &*r.text));
+                assert_eq!(hosts(&n), hosts(&c), "{host}");
+            }
+        }
+        let r = colliding.matches(&Request::new("h.example", Rtype::A));
+        assert_eq!(r.host_v4.len(), 2);
+        let r = colliding.matches(&Request::new("x.example", Rtype::A));
+        assert_eq!(r.host_v4[0].text.as_ref(), "X.example");
+        let r = colliding.matches(&Request::new("a.example", Rtype::AAAA));
+        assert_eq!(r.network.len(), 3);
+    }
+
+    #[test]
+    fn badfilter_across_lists() {
+        let e = Engine::new([
+            (1, "||e.example/*\n@@||f.example^$important\n||g.example^"),
+            (
+                2,
+                "||e.example^$badfilter\n@@||f.example^$important,badfilter\n||g.example^$dnstype=A,badfilter",
+            ),
+        ]);
+        assert!(!e.matches(&Request::new("e.example", Rtype::A)).matched());
+        assert!(
+            e.matches(&Request::new("f.example", Rtype::A))
+                .network
+                .is_empty()
+        );
+        assert!(e.matches(&Request::new("g.example", Rtype::A)).matched());
     }
 
     #[test]
@@ -420,6 +723,6 @@ mod tests {
             texts(r.dns_rewrites()),
             ["||s.example^$dnsrewrite=REFUSED,important"]
         );
-        assert_eq!(r.basic.unwrap().text, "@@||s.example^");
+        assert_eq!(r.basic.unwrap().text.as_ref(), "@@||s.example^");
     }
 }

@@ -11526,7 +11526,8 @@
         "required": [
           "reason",
           "blocked",
-          "rules"
+          "rules",
+          "traced"
         ],
         "properties": {
           "addresses": {
@@ -11590,6 +11591,13 @@
               "null"
             ],
             "description": "The blocked service, for `blocked_service`."
+          },
+          "traced": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TracedRuleInfo"
+            },
+            "description": "Every rule for the name in every enabled list and custom rules, with all the lists\nholding each one: to find where a block comes from, or which lists would block the name\nfor other clients."
           }
         }
       },
@@ -13252,6 +13260,13 @@
           "source"
         ],
         "properties": {
+          "also": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleSource"
+            },
+            "description": "The same rule in other lists that apply to this client."
+          },
           "list_id": {
             "type": "integer",
             "format": "int32",
@@ -14858,6 +14873,24 @@
           }
         }
       },
+      "RuleSource": {
+        "type": "object",
+        "required": [
+          "list_id",
+          "source"
+        ],
+        "properties": {
+          "list_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "`custom rules`, a list's name or URL, `hosts files` ..."
+          }
+        }
+      },
       "Rules": {
         "type": "object",
         "required": [
@@ -16038,6 +16071,55 @@
           "uri": {
             "type": "string",
             "description": "`otpauth://` URI."
+          }
+        }
+      },
+      "TracedList": {
+        "type": "object",
+        "required": [
+          "list_id",
+          "source",
+          "applies"
+        ],
+        "properties": {
+          "applies": {
+            "type": "boolean",
+            "description": "Whether the client's settings use this list."
+          },
+          "list_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "`custom rules`, a list's name or URL ..."
+          }
+        }
+      },
+      "TracedRuleInfo": {
+        "type": "object",
+        "description": "A rule for the name in some list, whether or not it applies to this client.",
+        "required": [
+          "text",
+          "allow",
+          "lists"
+        ],
+        "properties": {
+          "allow": {
+            "type": "boolean",
+            "description": "An exception (`@@`) or an allowlist rule: it lets the name through."
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TracedList"
+            },
+            "description": "Every list holding the rule."
+          },
+          "text": {
+            "type": "string",
+            "description": "The rule as written."
           }
         }
       },

@@ -1,7 +1,9 @@
-import { Alert, Badge, Button, Card, Code, Group, Select, Stack, Table, Text, TextInput } from "@mantine/core";
+import { Alert, Badge, Button, Card, Code, Group, Select, Stack, Table, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useMutation } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { useSearchParams } from "react-router";
 import { api, unwrap } from "../../api/client";
 import { PageHeader } from "../../components/PageHeader";
 import { showError } from "../../components/util";
@@ -19,8 +21,9 @@ const REASONS: Record<string, { color: string; label: string }> = {
 
 export function CheckPage() {
   const { t } = useTranslation();
+  const [params] = useSearchParams();
   const form = useForm({
-    initialValues: { name: "", type: "A", client: "", client_id: "" },
+    initialValues: { name: params.get("name") ?? "", type: params.get("type") ?? "A", client: params.get("client") ?? "", client_id: "" },
     validate: { name: (v) => (v.trim() ? null : t("Enter a domain name")) },
   });
   const check = useMutation({
@@ -32,6 +35,10 @@ export function CheckPage() {
       ),
     onError: showError,
   });
+  useEffect(() => {
+    if (params.get("name")) check.mutate(form.values);
+    // Only for a link opened with a name (from the query log).
+  }, []);
   const r = check.data;
   const reason = r ? (REASONS[r.reason] ?? { color: "gray", label: r.reason }) : null;
   return (
@@ -84,7 +91,18 @@ export function CheckPage() {
                       <Table.Td>
                         <Code>{m.text}</Code>
                       </Table.Td>
-                      <Table.Td>{m.source}</Table.Td>
+                      <Table.Td>
+                        <Group gap={4}>
+                          <Badge variant="light" color={r.blocked ? "red" : "gray"}>
+                            {m.source}
+                          </Badge>
+                          {(m.also ?? []).map((a) => (
+                            <Badge key={a.list_id} variant="light" color={r.blocked ? "red" : "gray"}>
+                              {a.source}
+                            </Badge>
+                          ))}
+                        </Group>
+                      </Table.Td>
                     </Table.Tr>
                   ))}
                 </Table.Tbody>
@@ -93,6 +111,53 @@ export function CheckPage() {
               <Alert variant="light">{t("No rule matched.")}</Alert>
             )}
           </Stack>
+        </Card>
+      )}
+      {r && (
+        <Card withBorder padding="lg" mt="md" maw={900}>
+          <Title order={5}>{t("Every rule for this name, in every list")}</Title>
+          <Text size="xs" c="dimmed" mb="sm">
+            {t("Including lists this client doesn't use (outlined), so you can see which lists would block it for others, or which to drop.")}
+          </Text>
+          {(r.traced ?? []).length === 0 ? (
+            <Text size="sm" c="dimmed">
+              {t("No list has a rule for this name.")}
+            </Text>
+          ) : (
+            <Table>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>{t("Rule")}</Table.Th>
+                  <Table.Th>{t("Lists")}</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {r.traced.map((x) => (
+                  <Table.Tr key={x.text}>
+                    <Table.Td>
+                      <Code>{x.text}</Code>
+                      {x.allow && (
+                        <Badge ml="xs" size="xs" color="green" variant="light">
+                          {t("allow")}
+                        </Badge>
+                      )}
+                    </Table.Td>
+                    <Table.Td>
+                      <Group gap={4}>
+                        {x.lists.map((l) => (
+                          <Tooltip key={l.list_id} label={l.applies ? t("Used by this client") : t("Not used by this client")}>
+                            <Badge variant={l.applies ? "light" : "outline"} color={l.applies ? (x.allow ? "green" : "red") : "gray"}>
+                              {l.source}
+                            </Badge>
+                          </Tooltip>
+                        ))}
+                      </Group>
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          )}
         </Card>
       )}
     </>

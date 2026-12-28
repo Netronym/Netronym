@@ -52,11 +52,16 @@ test("custom rules block and the checker names the rule", async ({ page }) => {
   await page.getByLabel("Domain name").fill("x.ads.e2e.test");
   await page.getByRole("button", { name: "Check" }).click();
   await expect(page.getByText("Blocked by a rule")).toBeVisible();
-  await expect(page.getByRole("cell", { name: "||ads.e2e.test^" })).toBeVisible();
-  await expect(page.getByRole("cell", { name: "custom rules" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "||ads.e2e.test^" }).first()).toBeVisible();
+  await expect(page.getByRole("cell", { name: "custom rules" }).first()).toBeVisible();
   await page.getByLabel("Domain name").fill("ok.ads.e2e.test");
   await page.getByRole("button", { name: "Check" }).click();
   await expect(page.getByText("Allowed by a rule")).toBeVisible();
+  // Every rule for the name and where it lives, also when opened from a link (the query log).
+  await expect(page.getByText("Every rule for this name, in every list")).toBeVisible();
+  await page.goto("/filtering/check?name=x.ads.e2e.test&client=192.0.2.1");
+  await expect(page.getByText("Blocked by a rule")).toBeVisible();
+  await expect(page.getByRole("cell", { name: "||ads.e2e.test^" }).last()).toBeVisible();
 });
 
 test("rewrites, groups and clients", async ({ page }) => {

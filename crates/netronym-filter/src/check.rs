@@ -10,7 +10,7 @@ use std::net::IpAddr;
 
 use netronym_proto::{Rcode, Rdata, Rtype};
 
-use crate::engine::{Engine, MatchResult, Request};
+use crate::engine::{Engine, ListSet, MatchResult, Request};
 use crate::rule::{HostRule, ListId, NetworkRule};
 
 /// Why a query was or wasn't filtered.
@@ -38,8 +38,10 @@ pub enum Reason {
 /// A rule behind a decision, for the query log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchedRule {
-    /// The list it came from.
+    /// The list it came from: the first of the rule's lists that applies.
     pub list: ListId,
+    /// The rule's other lists that apply too (the same rule in several lists).
+    pub also: Vec<ListId>,
     /// The rule as written.
     pub text: String,
     /// For hosts rules answering an A or AAAA query, the address.
@@ -50,27 +52,44 @@ impl MatchedRule {
     pub(crate) fn text(list: ListId, text: impl Into<String>) -> MatchedRule {
         MatchedRule {
             list,
+            also: Vec::new(),
             text: text.into(),
             ip: None,
         }
     }
 
-    pub(crate) fn network(r: &NetworkRule) -> MatchedRule {
+    /// `lists` are the request's: the rule reports the first of its lists in use.
+    pub(crate) fn network(r: &NetworkRule, lists: Option<&ListSet>) -> MatchedRule {
+        let list = r.list_in(lists);
         MatchedRule {
-            list: r.list,
-            text: r.text.clone(),
+            list,
+            also: others_in(r.lists(), list, lists),
+            text: r.text.to_string(),
             ip: None,
         }
     }
 
     /// With `answer`, the rule's address answers the query.
-    fn host(r: &HostRule, answer: bool) -> MatchedRule {
+    fn host(r: &HostRule, answer: bool, lists: Option<&ListSet>) -> MatchedRule {
+        let list = r.list_in(lists);
         MatchedRule {
-            list: r.list,
-            text: r.text.clone(),
+            list,
+            also: others_in(r.lists(), list, lists),
+            text: r.text.to_string(),
             ip: answer.then_some(r.ip),
         }
     }
+}
+
+/// The rule's lists other than `first` that `set` uses (all of them without a set).
+fn others_in(
+    lists: impl Iterator<Item = ListId>,
+    first: ListId,
+    set: Option<&ListSet>,
+) -> Vec<ListId> {
+    lists
+        .filter(|&l| l != first && set.is_none_or(|s| s.contains(l)))
+        .collect()
 }
 
 /// The answer `$dnsrewrite` rules give.
@@ -139,16 +158,16 @@ impl Filter {
             let m = self.allow.matches(req);
             if m.matched() {
                 let rules = match (m.basic, m.host_v4.is_empty()) {
-                    (Some(b), _) => vec![MatchedRule::network(b)],
+                    (Some(b), _) => vec![MatchedRule::network(b, req.lists)],
                     (None, false) => m
                         .host_v4
                         .iter()
-                        .map(|h| MatchedRule::host(h, false))
+                        .map(|h| MatchedRule::host(h, false, req.lists))
                         .collect(),
                     (None, true) => m
                         .host_v6
                         .iter()
-                        .map(|h| MatchedRule::host(h, false))
+                        .map(|h| MatchedRule::host(h, false, req.lists))
                         .collect(),
                 };
                 return Verdict {
@@ -161,7 +180,7 @@ impl Filter {
         let m = self.block.matches(req);
         let rewrites = m.dns_rewrites();
         if !rewrites.is_empty() {
-            let v = rewrite_verdict(&rewrites);
+            let v = rewrite_verdict(&rewrites, req.lists);
             // A CNAME rewrite of a name to itself does nothing.
             if v.cname.as_deref() != Some(host.as_str()) {
                 return v;
@@ -170,13 +189,13 @@ impl Filter {
         if !m.matched() || !protection {
             return Verdict::default();
         }
-        block_verdict(req.qtype, &m)
+        block_verdict(req.qtype, req.lists, &m)
     }
 }
 
 /// AdGuard Home `processDNSRewrites`: the first CNAME rewrite or non-NOERROR code decides;
 /// otherwise the NOERROR records are collected.
-fn rewrite_verdict(rewrites: &[&NetworkRule]) -> Verdict {
+fn rewrite_verdict(rewrites: &[&NetworkRule], lists: Option<&ListSet>) -> Verdict {
     let mut answer = RewriteAnswer::default();
     let mut rules = Vec::new();
     for r in rewrites {
@@ -184,7 +203,7 @@ fn rewrite_verdict(rewrites: &[&NetworkRule]) -> Verdict {
         if let Some(cname) = &rw.cname {
             return Verdict {
                 reason: Reason::RewrittenRule,
-                rules: vec![MatchedRule::network(r)],
+                rules: vec![MatchedRule::network(r, lists)],
                 cname: Some(cname.clone()),
                 ..Default::default()
             };
@@ -192,7 +211,7 @@ fn rewrite_verdict(rewrites: &[&NetworkRule]) -> Verdict {
         if rw.rcode != Rcode::NOERROR {
             return Verdict {
                 reason: Reason::RewrittenRule,
-                rules: vec![MatchedRule::network(r)],
+                rules: vec![MatchedRule::network(r, lists)],
                 rewrite: Some(RewriteAnswer {
                     rcode: rw.rcode,
                     records: Vec::new(),
@@ -203,7 +222,7 @@ fn rewrite_verdict(rewrites: &[&NetworkRule]) -> Verdict {
         if let (Some(t), Some(v)) = (rw.rtype, &rw.value) {
             answer.records.push((t, v.clone()));
         }
-        rules.push(MatchedRule::network(r));
+        rules.push(MatchedRule::network(r, lists));
     }
     Verdict {
         reason: Reason::RewrittenRule,
@@ -214,7 +233,7 @@ fn rewrite_verdict(rewrites: &[&NetworkRule]) -> Verdict {
 }
 
 /// AdGuard Home `matchHostProcessDNSResult`.
-fn block_verdict(qtype: Rtype, m: &MatchResult<'_>) -> Verdict {
+fn block_verdict(qtype: Rtype, lists: Option<&ListSet>, m: &MatchResult<'_>) -> Verdict {
     if let Some(b) = m.basic {
         let reason = if b.allow {
             Reason::AllowList
@@ -223,7 +242,7 @@ fn block_verdict(qtype: Rtype, m: &MatchResult<'_>) -> Verdict {
         };
         return Verdict {
             reason,
-            rules: vec![MatchedRule::network(b)],
+            rules: vec![MatchedRule::network(b, lists)],
             ..Default::default()
         };
     }
@@ -231,15 +250,15 @@ fn block_verdict(qtype: Rtype, m: &MatchResult<'_>) -> Verdict {
         Rtype::A if !m.host_v4.is_empty() => m
             .host_v4
             .iter()
-            .map(|h| MatchedRule::host(h, true))
+            .map(|h| MatchedRule::host(h, true, lists))
             .collect(),
         Rtype::AAAA if !m.host_v6.is_empty() => m
             .host_v6
             .iter()
-            .map(|h| MatchedRule::host(h, true))
+            .map(|h| MatchedRule::host(h, true, lists))
             .collect(),
         _ => match m.host_v4.first().or(m.host_v6.first()) {
-            Some(h) => vec![MatchedRule::host(h, false)],
+            Some(h) => vec![MatchedRule::host(h, false, lists)],
             None => return Verdict::default(),
         },
     };
@@ -307,5 +326,42 @@ mod tests {
             Rcode::NXDOMAIN
         );
         assert_eq!(v("other.example", Rtype::A, true), Verdict::default());
+    }
+
+    #[test]
+    fn rule_in_several_lists_reports_a_list_in_use() {
+        let shared = "||a.example^\n0.0.0.0 h.example\n||rw.example^$dnsrewrite=1.2.3.4";
+        let f = Filter {
+            allow: Engine::new([(100, "||ok.example^"), (101, "||ok.example^")]),
+            block: Engine::new([(1, shared), (2, "||b.example^"), (3, shared)]),
+        };
+        let only3: ListSet = [3].into_iter().collect();
+        let only2: ListSet = [2].into_iter().collect();
+        let only101: ListSet = [101].into_iter().collect();
+        let check = |host: &str, qtype: Rtype, lists: Option<&ListSet>| {
+            let req = Request {
+                lists,
+                ..Request::new(host, qtype)
+            };
+            f.check(&req, true)
+        };
+        for (host, qtype) in [
+            ("a.example", Rtype::A),
+            ("h.example", Rtype::A),
+            ("h.example", Rtype::MX),
+            ("rw.example", Rtype::A),
+        ] {
+            let v = check(host, qtype, Some(&only3));
+            assert_eq!(v.rules.len(), 1, "{host}");
+            assert_eq!(v.rules[0].list, 3, "{host}");
+            assert_eq!(check(host, qtype, None).rules[0].list, 1, "{host}");
+            assert_eq!(
+                check(host, qtype, Some(&only2)),
+                Verdict::default(),
+                "{host}"
+            );
+        }
+        let v = check("ok.example", Rtype::A, Some(&only101));
+        assert_eq!((v.reason, v.rules[0].list), (Reason::AllowList, 101));
     }
 }

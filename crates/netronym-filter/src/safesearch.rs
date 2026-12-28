@@ -76,11 +76,15 @@ impl SafeSearch {
         if !self.enabled {
             return None;
         }
-        let m = engine().matches(&Request::new(host, netronym_proto::Rtype::A));
+        self.rewrite_in(engine(), host)
+    }
+
+    fn rewrite_in<'e>(&self, engine: &'e Engine, host: &str) -> Option<(&'e DnsRewrite, &'e str)> {
+        let m = engine.matches(&Request::new(host, netronym_proto::Rtype::A));
         m.dns_rewrites()
             .into_iter()
-            .find(|r| self.covers(r.list as usize))
-            .and_then(|r| r.dnsrewrite.as_ref().map(|d| (d, r.text.as_str())))
+            .find(|r| r.lists().any(|l| self.covers(l as usize)))
+            .and_then(|r| r.dnsrewrite.as_deref().map(|d| (d, &*r.text)))
     }
 }
 
@@ -113,5 +117,33 @@ mod tests {
         };
         assert!(no_google.check("www.google.de").is_none());
         assert!(no_google.check("www.youtube.com").is_some());
+    }
+
+    #[test]
+    fn rule_in_several_engines() {
+        let e = Engine::new([
+            (0, "||x.example^$dnsrewrite=safe.example"),
+            (3, "||x.example^$dnsrewrite=safe.example"),
+        ]);
+        let only_google = SafeSearch {
+            enabled: true,
+            bing: false,
+            duckduckgo: false,
+            ecosia: false,
+            google: true,
+            pixabay: false,
+            yandex: false,
+            youtube: false,
+        };
+        let (rw, text) = only_google.rewrite_in(&e, "x.example").unwrap();
+        assert_eq!(
+            (rw.cname.as_deref(), text),
+            (Some("safe.example"), "||x.example^$dnsrewrite=safe.example")
+        );
+        let neither = SafeSearch {
+            google: false,
+            ..only_google
+        };
+        assert!(neither.rewrite_in(&e, "x.example").is_none());
     }
 }

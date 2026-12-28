@@ -125,6 +125,13 @@ pub struct Effective {
     services_pause: Option<Schedule>,
 }
 
+impl Effective {
+    /// Whether the rules of list `id` (a filter list, or the custom rules of a level) apply.
+    pub fn uses_list(&self, id: ListId) -> bool {
+        self.lists.contains(id)
+    }
+}
+
 /// The loaded filtering state; rebuilt when the configuration or a list changes.
 #[derive(Debug)]
 pub struct Filtering {
@@ -415,6 +422,22 @@ impl Filtering {
 
     /// The rules alone for a name or address in a response (AdGuard Home `CheckHostRules`, used
     /// against CNAME cloaking): nothing when filtering or protection is off.
+    /// Every rule for `host` in every list (block and allow), with the lists holding each.
+    pub fn trace(&self, host: &str, qtype: Rtype) -> Vec<crate::engine::TracedRule> {
+        let mut out = self.filter.block.rules_for(host, qtype);
+        out.extend(
+            self.filter
+                .allow
+                .rules_for(host, qtype)
+                .into_iter()
+                .map(|mut r| {
+                    r.allow = true;
+                    r
+                }),
+        );
+        out
+    }
+
     pub fn check_rules(
         &self,
         eff: &Effective,

@@ -2179,6 +2179,12 @@ export interface components {
             rules: components["schemas"]["MatchedRuleInfo"][];
             /** @description The blocked service, for `blocked_service`. */
             service?: string | null;
+            /**
+             * @description Every rule for the name in every enabled list and custom rules, with all the lists
+             *     holding each one: to find where a block comes from, or which lists would block the name
+             *     for other clients.
+             */
+            traced: components["schemas"]["TracedRuleInfo"][];
         };
         /** @description What a class does, for the API. */
         ClassInfo: {
@@ -2756,6 +2762,8 @@ export interface components {
             username: string;
         };
         MatchedRuleInfo: {
+            /** @description The same rule in other lists that apply to this client. */
+            also?: components["schemas"]["RuleSource"][];
             /** Format: int32 */
             list_id: number;
             /** @description Where the rule comes from: `custom rules`, a list's name, `hosts files` ... */
@@ -3320,6 +3328,12 @@ export interface components {
              */
             days: number;
         };
+        RuleSource: {
+            /** Format: int32 */
+            list_id: number;
+            /** @description `custom rules`, a list's name or URL, `hosts files` ... */
+            source: string;
+        };
         Rules: {
             /**
              * @description One rule per entry, in AdGuard syntax (`||ads.example^`, `@@||ok.example^`, hosts
@@ -3706,6 +3720,23 @@ export interface components {
             secret: string;
             /** @description `otpauth://` URI. */
             uri: string;
+        };
+        TracedList: {
+            /** @description Whether the client's settings use this list. */
+            applies: boolean;
+            /** Format: int32 */
+            list_id: number;
+            /** @description `custom rules`, a list's name or URL ... */
+            source: string;
+        };
+        /** @description A rule for the name in some list, whether or not it applies to this client. */
+        TracedRuleInfo: {
+            /** @description An exception (`@@`) or an allowlist rule: it lets the name through. */
+            allow: boolean;
+            /** @description Every list holding the rule. */
+            lists: components["schemas"]["TracedList"][];
+            /** @description The rule as written. */
+            text: string;
         };
         TsigKeyRequest: {
             /** @description Default `hmac-sha256`. */

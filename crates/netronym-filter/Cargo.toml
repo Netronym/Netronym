@@ -11,6 +11,7 @@ description = "Netronym filtering: AdGuard-style rules, client-aware allow/block
 [dependencies]
 netronym-proto = { path = "../netronym-proto" }
 aho-corasick = "1"
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
 jiff = "0.2"
 regex = "1"
 serde.workspace = true

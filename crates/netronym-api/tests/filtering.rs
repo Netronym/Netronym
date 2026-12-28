@@ -600,3 +600,77 @@ async fn local_files_must_be_in_safe_places() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_names_every_list_behind_a_block() {
+    let config = format!(
+        "{CONFIG}
+[[filtering.filter_list]]
+id = 2
+name = \"Shared\"
+url = \"lists/shared.txt\"
+[[filtering.filter_list]]
+id = 3
+url = \"lists/third.txt\"
+[[filtering.group]]
+name = \"kids\"
+networks = [\"198.51.100.0/24\"]
+lists = [2, 3]
+"
+    );
+    let e = Env::with_files(
+        &config,
+        &[
+            ("lists/local.txt", "||tracker.test^\n"),
+            ("lists/shared.txt", "||tracker.test^\n"),
+            (
+                "lists/third.txt",
+                "||tracker.test^\n0.0.0.0 x.tracker.test\n",
+            ),
+        ],
+    )
+    .await;
+    // The kids use lists 2 and 3: the rule is reported from 2, also in 3, not 1.
+    let (status, c) = e
+        .call(
+            "GET",
+            "/filtering/check?name=x.tracker.test&client=198.51.100.7",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert_eq!(c["reason"], "block_list", "{c}");
+    assert_eq!(c["rules"][0]["text"], "||tracker.test^");
+    assert_eq!(c["rules"][0]["list_id"], 2);
+    assert_eq!(c["rules"][0]["source"], "Shared");
+    let unnamed = |v: &serde_json::Value| v.as_str().unwrap().ends_with("lists/third.txt");
+    assert_eq!(c["rules"][0]["also"].as_array().unwrap().len(), 1);
+    assert_eq!(c["rules"][0]["also"][0]["list_id"], 3);
+    assert!(unnamed(&c["rules"][0]["also"][0]["source"]), "{c}");
+    // Every rule for the name, in every list, and whether each list applies to this client.
+    let traced = c["traced"].as_array().unwrap();
+    let shared = traced
+        .iter()
+        .find(|r| r["text"] == "||tracker.test^")
+        .unwrap();
+    let lists: Vec<(u64, bool)> = shared["lists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                l["list_id"].as_u64().unwrap(),
+                l["applies"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(lists, [(1, false), (2, true), (3, true)]);
+    assert_eq!(shared["lists"][0]["source"], "Local");
+    assert!(unnamed(&shared["lists"][2]["source"]));
+    let hosts = traced
+        .iter()
+        .find(|r| r["text"] == "0.0.0.0 x.tracker.test")
+        .unwrap();
+    assert_eq!(hosts["lists"][0]["list_id"], 3);
+    assert_eq!(hosts["allow"], false);
+}

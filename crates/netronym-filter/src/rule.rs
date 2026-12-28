@@ -7,12 +7,14 @@
 //! Only network rules that make sense for a host name are kept ("host-level" rules: no
 //! `$domain`, no browser-only modifiers); [`NetworkRule::is_host_level`] tells them apart.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
 use netronym_proto::Rtype;
 
+use crate::engine::ListSet;
 use crate::pattern::Matcher;
 use crate::rewrite::DnsRewrite;
 
@@ -114,40 +116,83 @@ pub(crate) fn is_domain_name(name: &str) -> bool {
 pub struct HostRule {
     /// `0.0.0.0` for a bare domain name.
     pub ip: IpAddr,
-    /// The names, lowercased.
-    pub hostnames: Vec<String>,
     /// The rule as written.
-    pub text: String,
-    /// The list it came from.
+    pub text: Box<str>,
+    /// The first list it came from.
     pub list: ListId,
+    /// The other lists holding the same rule, in order.
+    pub(crate) also: Box<[ListId]>,
+    /// The text lowercased, when that differs from the text (the names come from it).
+    lower: Option<Box<str>>,
+}
+
+/// The fields of a hosts line, up to a `#` that isn't the first character.
+fn host_fields(line: &str) -> impl Iterator<Item = &str> + Clone {
+    let body = match line.find('#') {
+        Some(i) if i > 0 => &line[..i],
+        _ => line,
+    };
+    body.split([' ', '\t']).filter(|f| !f.is_empty())
 }
 
 impl HostRule {
     fn parse(line: &str, list: ListId) -> Option<HostRule> {
-        let body = match line.find('#') {
-            Some(i) if i > 0 => &line[..i],
-            _ => line,
-        };
-        let mut fields = body.split([' ', '\t']).filter(|f| !f.is_empty());
+        let mut fields = host_fields(line);
         let first = fields.next()?;
-        let rest: Vec<String> = fields.map(str::to_ascii_lowercase).collect();
-        let (ip, hostnames) = if rest.is_empty() {
+        let ip = if fields.next().is_none() {
             if !is_domain_name(first) {
                 return None;
             }
-            (
-                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-                vec![first.to_ascii_lowercase()],
-            )
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         } else {
-            (first.parse().ok()?, rest)
+            first.parse().ok()?
         };
         Some(HostRule {
             ip,
-            hostnames,
-            text: line.to_string(),
+            text: line.into(),
             list,
+            also: Box::default(),
+            lower: line
+                .bytes()
+                .any(|b| b.is_ascii_uppercase())
+                .then(|| line.to_ascii_lowercase().into()),
         })
+    }
+
+    /// The names, lowercased.
+    pub fn hostnames(&self) -> impl Iterator<Item = &str> {
+        let mut fields = host_fields(self.lower.as_deref().unwrap_or(&self.text));
+        let first = fields.next();
+        let bare = fields.clone().next().is_none();
+        first.filter(|_| bare).into_iter().chain(fields)
+    }
+
+    /// The lists holding the rule: [`HostRule::list`] first.
+    pub fn lists(&self) -> impl Iterator<Item = ListId> + '_ {
+        std::iter::once(self.list).chain(self.also.iter().copied())
+    }
+
+    /// The first of the rule's lists in `set`, else [`HostRule::list`].
+    pub fn list_in(&self, set: Option<&ListSet>) -> ListId {
+        first_list_in(self.lists(), self.list, set)
+    }
+}
+
+fn first_list_in(
+    mut lists: impl Iterator<Item = ListId>,
+    first: ListId,
+    set: Option<&ListSet>,
+) -> ListId {
+    set.and_then(|s| lists.find(|&l| s.contains(l)))
+        .unwrap_or(first)
+}
+
+/// Adds `list` to a rule's lists (`first` and `also`) unless it is there already.
+pub(crate) fn add_list(first: ListId, also: &mut Box<[ListId]>, list: ListId) {
+    if first != list && !also.contains(&list) {
+        let mut v = std::mem::take(also).into_vec();
+        v.push(list);
+        *also = v.into_boxed_slice();
     }
 }
 
@@ -277,6 +322,20 @@ pub(crate) struct Modifiers {
     pub restricted_clients: Option<Clients>,
 }
 
+/// What a rule without modifiers has.
+static NO_MODIFIERS: Modifiers = Modifiers {
+    has_domains: false,
+    permitted_types: 0,
+    restricted_types: 0,
+    permitted_dnstypes: Vec::new(),
+    restricted_dnstypes: Vec::new(),
+    denyallow: Vec::new(),
+    permitted_tags: BTreeSet::new(),
+    restricted_tags: BTreeSet::new(),
+    permitted_clients: None,
+    restricted_clients: None,
+};
+
 impl Modifiers {
     fn has_restrictions(&self) -> bool {
         self.has_domains
@@ -294,18 +353,38 @@ impl Modifiers {
 #[derive(Debug)]
 pub struct NetworkRule {
     /// The rule as written.
-    pub text: String,
-    /// The list it came from.
+    pub text: Box<str>,
+    /// The first list it came from.
     pub list: ListId,
+    /// The other lists holding the same rule, in order.
+    pub(crate) also: Box<[ListId]>,
     /// An exception (`@@`).
     pub allow: bool,
     /// The `$dnsrewrite` value, if any.
-    pub dnsrewrite: Option<DnsRewrite>,
-    pub(crate) pattern: String,
+    pub dnsrewrite: Option<Box<DnsRewrite>>,
     pub(crate) enabled: u32,
     pub(crate) disabled: u32,
-    pub(crate) mods: Modifiers,
+    /// `None` when the rule has no such modifiers.
+    mods: Option<Box<Modifiers>>,
     pub(crate) matcher: Matcher,
+}
+
+/// The pattern and the options of a rule without its `@@`.
+fn split_rule(body: &str) -> (&str, Cow<'_, str>) {
+    if body.len() > 1 && body.starts_with('/') && body.ends_with('/') && !body.contains("replace=")
+    {
+        (body, Cow::Borrowed(""))
+    } else {
+        split_options(body)
+    }
+}
+
+/// The pattern as matched: `/*` at the end stands for `^`.
+fn normalize_pattern(pattern: &str) -> Cow<'_, str> {
+    match pattern.strip_suffix("/*") {
+        Some(p) => Cow::Owned(format!("{p}^")),
+        None => Cow::Borrowed(pattern),
+    }
 }
 
 impl NetworkRule {
@@ -317,43 +396,77 @@ impl NetworkRule {
             Some(b) => (b, true),
             None => (text, false),
         };
-        let (pattern, options) = if body.len() > 1
-            && body.starts_with('/')
-            && body.ends_with('/')
-            && !body.contains("replace=")
-        {
-            (body.to_string(), String::new())
-        } else {
-            split_options(body)
-        };
+        let (original, options) = split_rule(body);
         let mut rule = NetworkRule {
-            text: text.to_string(),
+            text: Box::default(),
             list,
+            also: Box::default(),
             allow,
             dnsrewrite: None,
-            pattern,
             enabled: 0,
             disabled: 0,
-            mods: Modifiers::default(),
+            mods: None,
             matcher: Matcher::Nothing,
         };
         rule.load_options(&options)?;
-        let original = rule.pattern.clone();
-        if let Some(p) = rule.pattern.strip_suffix("/*") {
-            rule.pattern = format!("{p}^");
-        }
-        let too_wide = matches!(original.as_str(), "||" | "|" | "*" | "") || original.len() < 3;
-        if too_wide && !rule.mods.has_restrictions() {
+        let too_wide = matches!(original, "||" | "|" | "*" | "") || original.len() < 3;
+        if too_wide && !rule.mods().has_restrictions() {
             return Err(RuleError::new("the rule matches too much"));
         }
-        rule.matcher = Matcher::new(&rule.pattern);
+        rule.matcher = Matcher::new(&normalize_pattern(original));
+        if let Matcher::Domain(d) = &rule.matcher {
+            // The domain starts after `[@@]||`; it can be taken from the text when it is
+            // lowercase there.
+            let start = text.len() - body.len() + 2;
+            let end = start + d.len();
+            if text.get(start..end) == Some(&***d)
+                && let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(end))
+            {
+                rule.matcher = Matcher::DomainAt { start, end };
+            }
+        }
+        if rule.mods.as_deref() == Some(&NO_MODIFIERS) {
+            rule.mods = None;
+        }
+        rule.text = text.into();
         Ok(rule)
+    }
+
+    /// The pattern as matched (`[@@]pattern[$modifiers]`, `/*` at the end read as `^`).
+    pub(crate) fn pattern(&self) -> Cow<'_, str> {
+        let body = self.text.strip_prefix("@@").unwrap_or(&self.text);
+        normalize_pattern(split_rule(body).0)
+    }
+
+    /// The modifiers kept out of line.
+    pub(crate) fn mods(&self) -> &Modifiers {
+        self.mods.as_deref().unwrap_or(&NO_MODIFIERS)
+    }
+
+    fn mods_mut(&mut self) -> &mut Modifiers {
+        self.mods.get_or_insert_with(Box::default)
+    }
+
+    /// The domain of a `||domain^` rule.
+    pub(crate) fn domain(&self) -> Option<&str> {
+        self.matcher.domain(&self.text)
+    }
+
+    /// The lists holding the rule: [`NetworkRule::list`] first.
+    pub fn lists(&self) -> impl Iterator<Item = ListId> + '_ {
+        std::iter::once(self.list).chain(self.also.iter().copied())
+    }
+
+    /// The first of the rule's lists in `set`, else [`NetworkRule::list`].
+    pub fn list_in(&self, set: Option<&ListSet>) -> ListId {
+        first_list_in(self.lists(), self.list, set)
     }
 
     /// Whether the rule applies to host names at all (urlfilter `IsHostLevelNetworkRule`).
     pub fn is_host_level(&self) -> bool {
-        !self.mods.has_domains
-            && !(self.mods.permitted_types != 0 && self.mods.restricted_types != 0)
+        let m = self.mods();
+        !m.has_domains
+            && !(m.permitted_types != 0 && m.restricted_types != 0)
             && self.disabled == 0
             && self.enabled & !opt::HOST_LEVEL == 0
     }
@@ -405,7 +518,7 @@ impl NetworkRule {
             | opt::EXTENSION
             | opt::POPUP;
         if self.enabled & document_only != 0 {
-            self.mods.permitted_types = rtypes::DOCUMENT;
+            self.mods_mut().permitted_types = rtypes::DOCUMENT;
         }
         Ok(())
     }
@@ -443,9 +556,9 @@ impl NetworkRule {
         if let Some(i) = rtypes::NAMES.iter().skip(1).position(|&n| n == bare) {
             let bit = 1u16 << (i + 1);
             if negated {
-                self.mods.restricted_types |= bit;
+                self.mods_mut().restricted_types |= bit;
             } else {
-                self.mods.permitted_types |= bit;
+                self.mods_mut().permitted_types |= bit;
             }
             return Ok(());
         }
@@ -469,16 +582,16 @@ impl NetworkRule {
                     };
                     let rt = rtype_from_name(t)?;
                     if restricted {
-                        self.mods.restricted_dnstypes.push(rt);
+                        self.mods_mut().restricted_dnstypes.push(rt);
                     } else {
-                        self.mods.permitted_dnstypes.push(rt);
+                        self.mods_mut().permitted_dnstypes.push(rt);
                     }
                 }
             }
-            "dnsrewrite" => self.dnsrewrite = Some(DnsRewrite::parse(value)?),
+            "dnsrewrite" => self.dnsrewrite = Some(Box::new(DnsRewrite::parse(value)?)),
             "domain" => {
                 parse_domains(value)?;
-                self.mods.has_domains = true;
+                self.mods_mut().has_domains = true;
             }
             "denyallow" => {
                 let (permitted, restricted) = parse_domains(value)?;
@@ -490,7 +603,7 @@ impl NetworkRule {
                 if permitted.iter().any(|d| d.ends_with(".*")) {
                     return Err(RuleError::new("$denyallow does not take wildcard TLDs"));
                 }
-                self.mods.denyallow = permitted;
+                self.mods_mut().denyallow = permitted;
             }
             "ctag" => {
                 if value.is_empty() {
@@ -508,9 +621,9 @@ impl NetworkRule {
                         return Err(RuleError::new(format!("invalid $ctag {value:?}")));
                     }
                     if restricted {
-                        self.mods.restricted_tags.insert(t.to_string());
+                        self.mods_mut().restricted_tags.insert(t.to_string());
                     } else {
-                        self.mods.permitted_tags.insert(t.to_string());
+                        self.mods_mut().permitted_tags.insert(t.to_string());
                     }
                 }
             }
@@ -521,9 +634,9 @@ impl NetworkRule {
                 for c in split_escaped(value, '|') {
                     let (restricted, c) = parse_client(&c)?;
                     let set = if restricted {
-                        &mut self.mods.restricted_clients
+                        &mut self.mods_mut().restricted_clients
                     } else {
-                        &mut self.mods.permitted_clients
+                        &mut self.mods_mut().permitted_clients
                     };
                     set.get_or_insert_with(Clients::default).add(&c);
                 }
@@ -536,7 +649,7 @@ impl NetworkRule {
 
     /// urlfilter `calcRuleSpecs`: how specific the rule is, for ties.
     fn specificity(&self) -> u32 {
-        let m = &self.mods;
+        let m = self.mods();
         self.enabled.count_ones()
             + self.disabled.count_ones()
             + m.permitted_types.count_ones()
@@ -564,7 +677,7 @@ impl NetworkRule {
         if self.allow != other.allow {
             return self.allow;
         }
-        if self.mods.has_domains && !other.mods.has_domains {
+        if self.mods().has_domains && !other.mods().has_domains {
             return true;
         }
         self.specificity() > other.specificity()
@@ -574,16 +687,16 @@ impl NetworkRule {
     pub(crate) fn negates(&self, other: &NetworkRule) -> bool {
         self.is_badfilter()
             && self.allow == other.allow
-            && self.pattern == other.pattern
             && self.enabled ^ opt::BADFILTER == other.enabled
             && self.disabled == other.disabled
             && self.mods == other.mods
             && self.dnsrewrite == other.dnsrewrite
+            && self.pattern() == other.pattern()
     }
 
     /// The modifier checks of urlfilter's `NetworkRule.Match` that apply to DNS requests.
     pub(crate) fn matches_modifiers(&self, req: &crate::engine::Request<'_>, host: &str) -> bool {
-        let m = &self.mods;
+        let m = self.mods();
         // Third-party requests never happen for host names.
         if self.enabled & opt::THIRD_PARTY != 0 {
             return false;
@@ -634,7 +747,7 @@ fn is_same_or_sub(host: &str, domain: &str) -> bool {
 }
 
 /// Splits at the last `$` that isn't escaped; `\$` in the options becomes `$`.
-fn split_options(body: &str) -> (String, String) {
+fn split_options(body: &str) -> (&str, Cow<'_, str>) {
     let b = body.as_bytes();
     let mut escaped = false;
     for i in (0..b.len()).rev() {
@@ -647,13 +760,13 @@ fn split_options(body: &str) -> (String, String) {
         }
         let options = &body[i + 1..];
         let options = if escaped {
-            options.replace("\\$", "$")
+            Cow::Owned(options.replace("\\$", "$"))
         } else {
-            options.to_string()
+            Cow::Borrowed(options)
         };
-        return (body[..i].to_string(), options);
+        return (&body[..i], options);
     }
-    (body.to_string(), String::new())
+    (body, Cow::Borrowed(""))
 }
 
 /// urlfilter `splitWithEscapeCharacter` with `\` as the escape: empty parts are dropped.
@@ -765,11 +878,14 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(h.hostnames, ["ads.example", "tracker.example"]);
+        assert_eq!(
+            h.hostnames().collect::<Vec<_>>(),
+            ["ads.example", "tracker.example"]
+        );
         let Ok(Some(Rule::Host(h))) = Rule::parse("0.0.0.0 a.example#c", 1) else {
             panic!()
         };
-        assert_eq!(h.hostnames, ["a.example"]);
+        assert_eq!(h.hostnames().collect::<Vec<_>>(), ["a.example"]);
         let Ok(Some(Rule::Host(h))) = Rule::parse("example.org", 1) else {
             panic!()
         };
@@ -778,7 +894,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(h.hostnames, ["jackbootedroom.com"]);
+        assert_eq!(h.hostnames().collect::<Vec<_>>(), ["jackbootedroom.com"]);
         assert!(matches!(
             Rule::parse("||example.org^", 1),
             Ok(Some(Rule::Network(_)))
@@ -814,9 +930,9 @@ mod tests {
             "@@||example.org^$important,dnstype=A|~AAAA,client='Frank\\'s laptop'|10.0.0.0/8,ctag=device_pc",
         );
         assert!(r.allow && r.is_important() && r.is_host_level());
-        assert_eq!(r.mods.permitted_dnstypes, [Rtype::A]);
-        assert_eq!(r.mods.restricted_dnstypes, [Rtype::AAAA]);
-        let c = r.mods.permitted_clients.as_ref().unwrap();
+        assert_eq!(r.mods().permitted_dnstypes, [Rtype::A]);
+        assert_eq!(r.mods().restricted_dnstypes, [Rtype::AAAA]);
+        let c = r.mods().permitted_clients.as_ref().unwrap();
         assert!(c.matches(Some("Frank's laptop"), None));
         assert!(c.matches(None, Some("10.1.2.3".parse().unwrap())));
         assert!(!c.matches(Some("frank's laptop"), Some("11.0.0.1".parse().unwrap())));
@@ -825,8 +941,9 @@ mod tests {
         assert!(!net("||example.org^$match-case").is_host_level());
         assert!(net("||example.org^$script").is_host_level());
         assert!(!net("||example.org^$script,~image").is_host_level());
-        assert_eq!(net("||example.org/*").pattern, "||example.org^");
-        assert_eq!(net(r"/ads\$/").pattern, r"/ads\$/");
+        assert_eq!(net("||example.org/*").pattern(), "||example.org^");
+        assert_eq!(net(r"/ads\$/").pattern(), r"/ads\$/");
+        assert_eq!(net("@@||a.org^$important").pattern(), "||a.org^");
         assert_eq!(
             net(r"||x.org^$dnsrewrite=NOERROR;TXT;a\$b")
                 .dnsrewrite
@@ -872,5 +989,17 @@ mod tests {
         assert!(net("||example.org^$badfilter").negates(&block));
         assert!(!net("||example.org^$badfilter").negates(&specific));
         assert!(!net("@@||example.org^$badfilter").negates(&block));
+        assert!(net("||example.org/*$badfilter").negates(&block));
+        assert!(net("||example.org^$badfilter").negates(&net("||example.org/*")));
+        assert!(!net("||example.com^$badfilter").negates(&block));
+        assert!(
+            net("@@||A.org^$dnstype=A,important,badfilter")
+                .negates(&net("@@||A.org^$dnstype=A,important"))
+        );
+        assert!(
+            !net("@@||a.org^$dnstype=A,important,badfilter")
+                .negates(&net("@@||A.org^$dnstype=A,important"))
+        );
+        assert!(net(r"/ads\$/$badfilter").negates(&net(r"/ads\$/")));
     }
 }

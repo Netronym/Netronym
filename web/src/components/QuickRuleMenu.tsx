@@ -1,6 +1,6 @@
 // Block or unblock a name in one click (the query log's and dashboard's row actions).
 import { ActionIcon, Menu } from "@mantine/core";
-import { IconBan, IconCircleCheck, IconDots, IconFilter, IconUserPlus, IconUserX } from "@tabler/icons-react";
+import { IconBan, IconCircleCheck, IconDots, IconFilter, IconListSearch, IconUserPlus, IconUserX } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
@@ -94,6 +94,14 @@ export function QuickRuleMenu({
               </Menu.Item>
             )}
           </>
+        )}
+        {can("filtering") && (
+          <Menu.Item
+            leftSection={<IconListSearch size={16} />}
+            onClick={() => void navigate(`/filtering/check?name=${encodeURIComponent(domain.replace(/\.$/, ""))}${client ? `&client=${encodeURIComponent(client)}` : ""}`)}
+          >
+            {t("Why? (which rule and lists)")}
+          </Menu.Item>
         )}
         {onFilter && (
           <Menu.Item leftSection={<IconFilter size={16} />} onClick={onFilter}>

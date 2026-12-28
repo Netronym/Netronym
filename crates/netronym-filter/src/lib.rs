@@ -47,7 +47,7 @@ pub mod fuzz {
         let re = regex::Regex::new(&format!("(?i){}", crate::pattern::to_regex(pattern))).ok()?;
         hosts.iter().copied().find(|h| {
             let url = format!("http://{h}");
-            m.matches(h, &url) != re.is_match(&url)
+            m.matches(pattern, h, &url) != re.is_match(&url)
         })
     }
 }
@@ -56,7 +56,7 @@ pub use check::{Filter, MatchedRule, Reason, RewriteAnswer, Verdict};
 pub use clients::{
     ClientConfig, ClientInfo, GroupConfig, RuntimeClients, RuntimeSource, parse_mac,
 };
-pub use engine::{Engine, EngineStats, ListSet, MatchResult, Request};
+pub use engine::{Engine, EngineStats, ListSet, MatchResult, Request, TracedRule};
 pub use filtering::{Effective, Filtering, FilteringConfig, ListContent, ListKind};
 pub use hosts::HostsTable;
 pub use policy::{BlockedServices, BlockingMode, Policy};

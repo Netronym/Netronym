@@ -1379,6 +1379,36 @@ pub struct MatchedRuleInfo {
     list_id: u32,
     /// Where the rule comes from: `custom rules`, a list's name, `hosts files` ...
     source: String,
+    /// The same rule in other lists that apply to this client.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    also: Vec<RuleSource>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RuleSource {
+    list_id: u32,
+    /// `custom rules`, a list's name or URL, `hosts files` ...
+    source: String,
+}
+
+/// A rule for the name in some list, whether or not it applies to this client.
+#[derive(Serialize, ToSchema)]
+pub struct TracedRuleInfo {
+    /// The rule as written.
+    text: String,
+    /// An exception (`@@`) or an allowlist rule: it lets the name through.
+    allow: bool,
+    /// Every list holding the rule.
+    lists: Vec<TracedList>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TracedList {
+    list_id: u32,
+    /// `custom rules`, a list's name or URL ...
+    source: String,
+    /// Whether the client's settings use this list.
+    applies: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1409,6 +1439,10 @@ pub struct CheckResult {
     rewrite_rcode: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rewrite_records: Vec<String>,
+    /// Every rule for the name in every enabled list and custom rules, with all the lists
+    /// holding each one: to find where a block comes from, or which lists would block the name
+    /// for other clients.
+    traced: Vec<TracedRuleInfo>,
 }
 
 fn reason_name(r: Reason) -> &'static str {
@@ -1438,7 +1472,7 @@ fn source_name(server: &Server, id: u32) -> String {
             .lists()
             .iter()
             .find(|l| l.id == id)
-            .and_then(|l| l.name.clone())
+            .map(|l| l.name.clone().unwrap_or_else(|| l.url.clone()))
             .unwrap_or_else(|| format!("list {id}")),
     }
 }
@@ -1495,6 +1529,23 @@ async fn check(
     };
     let eff = f.identify(&info);
     let v = f.decide(eff, &info, name, qtype, Timestamp::now());
+    let traced = f
+        .trace(name, qtype)
+        .into_iter()
+        .map(|r| TracedRuleInfo {
+            text: r.text,
+            allow: r.allow,
+            lists: r
+                .lists
+                .into_iter()
+                .map(|l| TracedList {
+                    list_id: l,
+                    source: source_name(server, l),
+                    applies: eff.uses_list(l),
+                })
+                .collect(),
+        })
+        .collect();
     Ok(Json(CheckResult {
         reason: reason_name(v.reason),
         blocked: v.is_blocked(),
@@ -1507,6 +1558,14 @@ async fn check(
                 text: r.text.clone(),
                 list_id: r.list,
                 source: source_name(server, r.list),
+                also: r
+                    .also
+                    .iter()
+                    .map(|&l| RuleSource {
+                        list_id: l,
+                        source: source_name(server, l),
+                    })
+                    .collect(),
             })
             .collect(),
         service: v.service.clone(),
@@ -1518,5 +1577,6 @@ async fn check(
             .as_ref()
             .map(|r| r.records.iter().map(|(t, d)| format!("{t} {d}")).collect())
             .unwrap_or_default(),
+        traced,
     }))
 }

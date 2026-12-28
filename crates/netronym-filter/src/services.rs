@@ -35,8 +35,8 @@ impl Service {
         // A service's $dnsrewrite rules (Apple Private Relay: NXDOMAIN) block too.
         let rewrite = m.dns_rewrites().into_iter().next();
         match (m.basic, rewrite) {
-            (Some(b), _) if !b.allow => Some(b.text.as_str()),
-            (None, Some(r)) => Some(r.text.as_str()),
+            (Some(b), _) if !b.allow => Some(&*b.text),
+            (None, Some(r)) => Some(&*r.text),
             _ => None,
         }
     }

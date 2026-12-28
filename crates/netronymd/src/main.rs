@@ -27,6 +27,14 @@ const USAGE: &str =
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Gives mimalloc's free pages back to the operating system (after a filter rebuild, which
+/// frees hundreds of MiB at once).
+#[allow(unsafe_code)]
+fn return_freed_memory() {
+    // SAFETY: mi_collect only walks mimalloc's own heaps; it takes no pointers.
+    unsafe { libmimalloc_sys::mi_collect(true) }
+}
+
 mod diagnose;
 
 /// The import and the support report, for the web UI.
@@ -74,6 +82,7 @@ mod usercmd;
 
 fn main() -> ExitCode {
     netronym_server::system::started();
+    netronym_server::filterlists::set_return_freed_memory(return_freed_memory);
     let logging = logging::init();
 
     let mut config_path = PathBuf::from("/etc/netronym/netronym.toml");

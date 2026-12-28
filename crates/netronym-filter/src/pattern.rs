@@ -18,15 +18,23 @@ const START_URL: &str = r"^(http|https|ws|wss)://([a-z0-9-_.]+\.)?";
 pub(crate) enum Matcher {
     Nothing,
     All,
-    /// `||domain^`, the domain lowercased.
-    Domain(String),
-    Regex {
-        source: String,
-        on_hostname: bool,
-        /// A literal the URL must contain (lowercased), for patterns that aren't regexes.
-        shortcut: Option<String>,
-        re: OnceLock<Option<Regex>>,
+    /// `||domain^` whose domain, already lowercase, is the bytes `start..end` of the rule text.
+    DomainAt {
+        start: u32,
+        end: u32,
     },
+    /// `||domain^`, the domain lowercased.
+    Domain(Box<Box<str>>),
+    Regex(Box<RegexMatcher>),
+}
+
+#[derive(Debug)]
+pub(crate) struct RegexMatcher {
+    source: Box<str>,
+    on_hostname: bool,
+    /// A literal the URL must contain (lowercased), for patterns that aren't regexes.
+    pub(crate) shortcut: Option<Box<str>>,
+    re: OnceLock<Option<Regex>>,
 }
 
 impl Matcher {
@@ -38,7 +46,7 @@ impl Matcher {
             && !d.is_empty()
             && d.bytes().all(is_url_host_byte)
         {
-            return Matcher::Domain(d.to_ascii_lowercase());
+            return Matcher::Domain(Box::new(d.to_ascii_lowercase().into()));
         }
         let source = to_regex(pattern);
         if source == ".*" {
@@ -54,27 +62,41 @@ impl Matcher {
         } else {
             shortcut(pattern)
         };
-        Matcher::Regex {
-            source: format!("(?i){source}"),
+        Matcher::Regex(Box::new(RegexMatcher {
+            source: format!("(?i){source}").into(),
             on_hostname,
-            shortcut,
+            shortcut: shortcut.map(String::into_boxed_str),
             re: OnceLock::new(),
+        }))
+    }
+
+    /// The domain of a `||domain^` pattern; `text` is the text of the rule holding the matcher.
+    pub(crate) fn domain<'a>(&'a self, text: &'a str) -> Option<&'a str> {
+        match self {
+            Matcher::DomainAt { start, end } => text.get(*start as usize..*end as usize),
+            Matcher::Domain(d) => Some(d),
+            _ => None,
         }
     }
 
-    /// Whether the pattern matches; `host` is lowercase and `url` is `http://<host>`.
-    pub(crate) fn matches(&self, host: &str, url: &str) -> bool {
+    /// Whether the pattern matches; `text` is the rule's text, `host` is lowercase and `url` is
+    /// `http://<host>`.
+    pub(crate) fn matches(&self, text: &str, host: &str, url: &str) -> bool {
         match self {
             Matcher::Nothing => false,
             Matcher::All => true,
-            Matcher::Domain(d) => domain_candidates(host).any(|c| c == d),
-            Matcher::Regex {
-                source,
-                on_hostname,
-                shortcut,
-                re,
-            } => {
-                if shortcut.as_ref().is_some_and(|s| !url.contains(s.as_str())) {
+            Matcher::DomainAt { .. } | Matcher::Domain(_) => {
+                let d = self.domain(text);
+                domain_candidates(host).any(|c| Some(c) == d)
+            }
+            Matcher::Regex(r) => {
+                let RegexMatcher {
+                    source,
+                    on_hostname,
+                    shortcut,
+                    re,
+                } = &**r;
+                if shortcut.as_ref().is_some_and(|s| !url.contains(&**s)) {
                     return false;
                 }
                 // An invalid regular expression matches nothing, as in urlfilter.
@@ -187,7 +209,7 @@ mod tests {
     use super::*;
 
     fn m(pattern: &str, host: &str) -> bool {
-        Matcher::new(pattern).matches(host, &format!("http://{host}"))
+        Matcher::new(pattern).matches("", host, &format!("http://{host}"))
     }
 
     #[test]
