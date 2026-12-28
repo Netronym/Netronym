@@ -216,6 +216,7 @@ impl Pipeline {
             q.qtype,
             elapsed,
         );
+        self.clients.saw(ctx.remote.ip());
         let stats = self.stats.get().filter(|s| s.wanted());
         let export = self.log_export();
         if stats.is_none() && export.is_none() {

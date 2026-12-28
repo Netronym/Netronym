@@ -1,0 +1,101 @@
+# A release from the Actions tab: enter a version (1.2.3, or 1.2.3-rc.1 for a pre-release).
+# It checks that CI passed on main and that the version is new, sets the version everywhere
+# (scripts/set-version.sh), commits "Netronym X.Y.Z" to main and tags it vX.Y.Z through the
+# GitHub API (the commit is signed by GitHub), then starts release.yml on the tag, which builds,
+# signs and publishes it exactly as for a tag pushed by hand. See docs/RELEASING.md.
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.3.0 or 0.3.0-rc.1 (no leading v)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+      checks: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Check the version
+        run: |
+          VERSION=${VERSION#v}
+          echo "VERSION=$VERSION" >>"$GITHUB_ENV"
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "::error::$VERSION is not a version like 1.2.3 or 1.2.3-rc.1"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::v$VERSION exists already"; exit 1
+          fi
+          current=$(scripts/set-version.sh --current)
+          newest=$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -1)
+          if [ "$VERSION" = "$current" ] && ! git rev-parse -q --verify "refs/tags/v$current" >/dev/null; then
+            echo "Cargo.toml already says $VERSION (not released yet)"
+          elif [ "$newest" != "$VERSION" ] || [ "$VERSION" = "$current" ]; then
+            echo "::error::$VERSION is not newer than $current"; exit 1
+          fi
+      - name: Check that CI passed on main
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "SHA=$sha" >>"$GITHUB_ENV"
+          conclusion=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$sha" \
+            --json conclusion,status --jq '[.[] | select(.status == "completed")][0].conclusion')
+          [ "$conclusion" = success ] \
+            || { echo "::error::CI has not passed on main ($sha): ${conclusion:-not run yet}"; exit 1; }
+      - name: Set the version
+        run: |
+          scripts/set-version.sh "$VERSION"
+          scripts/set-version.sh --check
+          git status --short
+      - name: Commit and tag through the GitHub API
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          base_tree=$(gh api "$repo/git/commits/$SHA" --jq .tree.sha)
+          entries='[]'
+          if git diff --quiet; then
+            echo "Nothing to change; tagging $SHA"
+            commit=$SHA
+          else
+            for f in $(git diff --name-only); do
+              blob=$(base64 -w0 "$f" | jq -Rs '{content: ., encoding: "base64"}' \
+                | gh api "$repo/git/blobs" --input - --jq .sha)
+              entries=$(jq -c --arg p "$f" --arg s "$blob" \
+                '. + [{path: $p, mode: "100644", type: "blob", sha: $s}]' <<<"$entries")
+            done
+            tree=$(jq -n --arg b "$base_tree" --argjson t "$entries" '{base_tree: $b, tree: $t}' \
+              | gh api "$repo/git/trees" --input - --jq .sha)
+            commit=$(jq -n --arg m "Netronym $VERSION" --arg t "$tree" --arg p "$SHA" \
+              '{message: $m, tree: $t, parents: [$p]}' \
+              | gh api "$repo/git/commits" --input - --jq .sha)
+            # Fails if main moved since the checks: nothing is half done then.
+            gh api -X PATCH "$repo/git/refs/heads/main" -f sha="$commit" -F force=false >/dev/null
+          fi
+          tag=$(jq -n --arg t "v$VERSION" --arg m "Netronym $VERSION" --arg o "$commit" \
+            '{tag: $t, message: $m, object: $o, type: "commit"}' \
+            | gh api "$repo/git/tags" --input - --jq .sha)
+          gh api "$repo/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$tag" >/dev/null
+          echo "Tagged v$VERSION at $commit"
+      - name: Start the release
+        # workflow_dispatch is the one event GITHUB_TOKEN may start other workflows with; on a
+        # tag, release.yml publishes (its signatures name refs/tags/vX.Y.Z, as for a pushed tag).
+        run: |
+          gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref "v$VERSION"
+          echo "### Releasing v$VERSION" >>"$GITHUB_STEP_SUMMARY"
+          echo "Follow it under Actions → Release." >>"$GITHUB_STEP_SUMMARY"

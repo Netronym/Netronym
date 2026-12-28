@@ -14,6 +14,10 @@
 //! refresh_seconds = 60   # how often the neighbour table and leases are read
 //! ```
 //!
+//! Every address that queries is remembered too (first and last seen, query count), so clients
+//! show up even when no table names them: behind a router, on another VLAN, without a PTR
+//! record. At most [`MAX_SEEN`] addresses are kept, for [`SEEN_FOR`] after their last query.
+//!
 //! An address the tables do not know yet is looked up in the background, so its first
 //! queries may miss its MAC address or name; a MAC address is asked for again after
 //! [`MAC_RETRY`], a name after [`RDNS_NEGATIVE`].
@@ -24,6 +28,7 @@ mod netlink;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -44,6 +49,10 @@ pub const RDNS_NEGATIVE: Duration = Duration::from_secs(600);
 /// The shortest time between two reads of the neighbour table.
 const MIN_REFRESH: Duration = Duration::from_secs(5);
 const RDNS_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most querying addresses remembered.
+pub const MAX_SEEN: usize = 4096;
+/// How long an address is remembered after its last query.
+pub const SEEN_FOR: Duration = Duration::from_secs(7 * 86400);
 const RDNS_CONCURRENCY: usize = 4;
 
 /// The `[runtime_clients]` section.
@@ -122,6 +131,26 @@ pub struct RuntimeClient {
     /// The name from the most trusted source.
     pub name: Option<String>,
     pub source: Option<RuntimeSource>,
+    /// When it last queried this server (Unix milliseconds), if it has since the start.
+    pub last_seen_ms: Option<u64>,
+    /// When it first queried since the start (Unix milliseconds).
+    pub first_seen_ms: Option<u64>,
+    /// Queries since the start.
+    pub queries: u64,
+}
+
+/// What is known about a querying address; updated without a write lock on each query.
+#[derive(Debug)]
+struct Seen {
+    first_ms: u64,
+    last_ms: AtomicU64,
+    queries: AtomicU64,
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -144,6 +173,7 @@ enum Ask {
 #[derive(Default)]
 pub struct ClientDirectory {
     tables: RwLock<Arc<Tables>>,
+    seen: RwLock<HashMap<IpAddr, Arc<Seen>>>,
     config: RwLock<RuntimeClientsConfig>,
     dhcp: RwLock<Option<Arc<DhcpService>>>,
     asks: Mutex<Option<mpsc::Sender<Ask>>>,
@@ -161,6 +191,12 @@ impl fmt::Debug for ClientDirectory {
 }
 
 /// Addresses that get reverse lookups: names for them are local, not on the internet.
+/// Forgets addresses that have not queried for [`SEEN_FOR`].
+fn prune_seen(seen: &mut HashMap<IpAddr, Arc<Seen>>, now: u64) {
+    let cutoff = now.saturating_sub(SEEN_FOR.as_millis() as u64);
+    seen.retain(|_, s| s.last_ms.load(Ordering::Relaxed) >= cutoff);
+}
+
 pub fn is_private(ip: IpAddr) -> bool {
     match netronym_proto::net::canonical_ip(ip) {
         IpAddr::V4(v4) => {
@@ -301,12 +337,53 @@ impl ClientDirectory {
         found.map(|n| (n, RuntimeSource::Rdns))
     }
 
-    /// Every address with a MAC address or a name, by address.
+    /// Notes a query from `ip`.
+    pub fn saw(&self, ip: IpAddr) {
+        let ip = netronym_proto::net::canonical_ip(ip);
+        let now = unix_ms();
+        if let Some(s) = self.seen.read().unwrap_or_else(|e| e.into_inner()).get(&ip) {
+            s.last_ms.store(now, Ordering::Relaxed);
+            s.queries.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let mut seen = self.seen.write().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= MAX_SEEN && !seen.contains_key(&ip) {
+            prune_seen(&mut seen, now);
+            if seen.len() >= MAX_SEEN
+                && let Some(oldest) = seen
+                    .iter()
+                    .min_by_key(|(_, s)| s.last_ms.load(Ordering::Relaxed))
+                    .map(|(ip, _)| *ip)
+            {
+                seen.remove(&oldest);
+            }
+        }
+        let s = seen.entry(ip).or_insert_with(|| {
+            Arc::new(Seen {
+                first_ms: now,
+                last_ms: AtomicU64::new(now),
+                queries: AtomicU64::new(0),
+            })
+        });
+        s.last_ms.store(now, Ordering::Relaxed);
+        s.queries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Every address that queried, or has a MAC address or a name, by address.
     pub fn list(&self, filtering: Option<&Filtering>) -> Vec<RuntimeClient> {
         let t = self.tables();
+        let seen: Vec<(IpAddr, Arc<Seen>)> = self
+            .seen
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(ip, s)| (*ip, s.clone()))
+            .collect();
+        let seen: HashMap<IpAddr, Arc<Seen>> = seen.into_iter().collect();
         let mut ips: Vec<IpAddr> = t
             .macs
             .keys()
+            .chain(seen.keys())
             .chain(t.dhcp_names.keys())
             .chain(
                 t.rdns
@@ -321,11 +398,15 @@ impl ClientDirectory {
         ips.into_iter()
             .map(|ip| {
                 let named = self.name_without_lookup(&t, ip, filtering);
+                let s = seen.get(&ip);
                 RuntimeClient {
                     ip,
                     mac: t.macs.get(&ip).map(Mac::to_string),
                     source: named.as_ref().map(|n| n.1),
                     name: named.map(|n| n.0),
+                    last_seen_ms: s.map(|s| s.last_ms.load(Ordering::Relaxed)),
+                    first_seen_ms: s.map(|s| s.first_ms),
+                    queries: s.map_or(0, |s| s.queries.load(Ordering::Relaxed)),
                 }
             })
             .collect()
@@ -379,6 +460,10 @@ impl ClientDirectory {
     }
 
     fn refresh(&self) {
+        prune_seen(
+            &mut self.seen.write().unwrap_or_else(|e| e.into_inner()),
+            unix_ms(),
+        );
         let neighbours = if self.config().neighbours {
             read_neighbours()
         } else {
@@ -515,6 +600,41 @@ fn parse_proc_arp(text: &str) -> Vec<(IpAddr, Mac)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn querying_addresses_are_listed_without_a_mac_or_name() {
+        let dir = ClientDirectory::new(RuntimeClientsConfig {
+            rdns: false,
+            ..RuntimeClientsConfig::default()
+        });
+        let a: IpAddr = "10.35.70.20".parse().unwrap();
+        dir.saw(a);
+        dir.saw(a);
+        dir.saw("::ffff:10.35.70.21".parse().unwrap());
+        let list = dir.list(None);
+        let ips: Vec<String> = list.iter().map(|c| c.ip.to_string()).collect();
+        assert_eq!(ips, ["10.35.70.20", "10.35.70.21"]);
+        assert_eq!(list[0].queries, 2);
+        assert!(list[0].last_seen_ms >= list[0].first_seen_ms);
+        assert!(list[0].mac.is_none() && list[0].name.is_none());
+    }
+
+    #[test]
+    fn seen_addresses_are_bounded_and_forgotten() {
+        let dir = ClientDirectory::default();
+        for i in 0..MAX_SEEN as u32 + 10 {
+            dir.saw(IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000 + i)));
+        }
+        let seen = dir.seen.read().unwrap();
+        assert_eq!(seen.len(), MAX_SEEN);
+        assert!(seen.contains_key(&IpAddr::V4(std::net::Ipv4Addr::from(
+            0x0a00_0000 + MAX_SEEN as u32 + 9
+        ))));
+        drop(seen);
+        let later = unix_ms() + SEEN_FOR.as_millis() as u64 + 1;
+        prune_seen(&mut dir.seen.write().unwrap(), later);
+        assert!(dir.seen.read().unwrap().is_empty());
+    }
 
     fn mac(s: &str) -> Mac {
         Mac::new(&netronym_filter::parse_mac(s).unwrap()).unwrap()

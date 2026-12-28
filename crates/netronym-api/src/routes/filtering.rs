@@ -1151,10 +1151,18 @@ pub struct RuntimeClientInfo {
     client: Option<String>,
     /// The group its requests use, if any.
     group: Option<String>,
+    /// When it last queried (Unix milliseconds): since the start, else from the query log of
+    /// the last 7 days.
+    last_seen_ms: Option<u64>,
+    /// When it first queried, in the same period.
+    first_seen_ms: Option<u64>,
+    /// Its queries in the same period.
+    queries: u64,
 }
 
-/// The addresses the server has learned about from its neighbour table, DHCP leases, hosts
-/// files and reverse lookups, with the client and group their requests get.
+/// The addresses the server has learned about: every address that queried it (since the
+/// start, and from the query log of the last 7 days), and those its neighbour table, DHCP
+/// leases, hosts files and reverse lookups know, with the client and group their requests get.
 #[utoipa::path(get, path = "/filtering/runtime-clients", tag = "filtering",
     responses((status = 200, body = Vec<RuntimeClientInfo>), (status = 401, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -1165,10 +1173,42 @@ async fn runtime_clients(
     auth.require(Section::Filtering, Access::View)?;
     let server = s.server()?;
     let f = server.filters.current();
-    let out = server
-        .pipeline
-        .clients()
-        .list(Some(&f))
+    let mut list = server.pipeline.clients().list(Some(&f));
+    // After a restart the query log still knows recent clients.
+    if let Some(st) = server.pipeline.stats().cloned().filter(|st| st.wanted()) {
+        let since = netronym_stats::now_ms() - 7 * 86_400_000;
+        let limit = u32::try_from(netronym_server::clients::MAX_SEEN).unwrap_or(u32::MAX);
+        if let Ok(Ok(rows)) =
+            tokio::task::spawn_blocking(move || st.client_activity(since, limit)).await
+        {
+            let known: std::collections::HashSet<std::net::IpAddr> =
+                list.iter().map(|c| c.ip).collect();
+            for row in rows {
+                let Ok(ip) = row.client.parse::<std::net::IpAddr>() else {
+                    continue;
+                };
+                if let Some(c) = list.iter_mut().find(|c| c.ip == ip) {
+                    if c.last_seen_ms.is_none() {
+                        c.last_seen_ms = u64::try_from(row.last_ms).ok();
+                        c.first_seen_ms = u64::try_from(row.first_ms).ok();
+                        c.queries = row.queries;
+                    }
+                } else if !known.contains(&ip) {
+                    list.push(netronym_server::clients::RuntimeClient {
+                        ip,
+                        mac: None,
+                        name: row.client_name,
+                        source: None,
+                        last_seen_ms: u64::try_from(row.last_ms).ok(),
+                        first_seen_ms: u64::try_from(row.first_ms).ok(),
+                        queries: row.queries,
+                    });
+                }
+            }
+            list.sort_by_key(|c| c.ip);
+        }
+    }
+    let out = list
         .into_iter()
         .map(|c| {
             let mac = c.mac.as_deref().and_then(netronym_filter::parse_mac);
@@ -1189,6 +1229,9 @@ async fn runtime_clients(
                 source: c.source,
                 client: eff.client.clone(),
                 group: eff.group.clone(),
+                last_seen_ms: c.last_seen_ms,
+                first_seen_ms: c.first_seen_ms,
+                queries: c.queries,
             }
         })
         .collect();

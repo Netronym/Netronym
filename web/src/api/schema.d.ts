@@ -980,8 +980,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The addresses the server has learned about from its neighbour table, DHCP leases, hosts
-         *     files and reverse lookups, with the client and group their requests get.
+         * The addresses the server has learned about: every address that queried it (since the
+         *     start, and from the query log of the last 7 days), and those its neighbour table, DHCP
+         *     leases, hosts files and reverse lookups know, with the client and group their requests get.
          */
         get: operations["runtime_clients"];
         put?: never;
@@ -3345,13 +3346,29 @@ export interface components {
         RuntimeClientInfo: {
             /** @description The persistent client its requests match, if any. */
             client?: string | null;
+            /**
+             * Format: int64
+             * @description When it first queried, in the same period.
+             */
+            first_seen_ms?: number | null;
             /** @description The group its requests use, if any. */
             group?: string | null;
             ip: string;
+            /**
+             * Format: int64
+             * @description When it last queried (Unix milliseconds): since the start, else from the query log of
+             *     the last 7 days.
+             */
+            last_seen_ms?: number | null;
             /** @description `aa:bb:cc:dd:ee:ff`, from the neighbour table or a DHCP lease. */
             mac?: string | null;
             /** @description The name from the most trusted source. */
             name?: string | null;
+            /**
+             * Format: int64
+             * @description Its queries in the same period.
+             */
+            queries: number;
             source?: null | components["schemas"]["RuntimeSource"];
             /**
              * @description The organisation the MAC address was assigned to (IEEE registry), or `private address`

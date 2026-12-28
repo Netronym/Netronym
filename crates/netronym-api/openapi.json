@@ -5611,7 +5611,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "The addresses the server has learned about from its neighbour table, DHCP leases, hosts\nfiles and reverse lookups, with the client and group their requests get.",
+        "summary": "The addresses the server has learned about: every address that queried it (since the\nstart, and from the query log of the last 7 days), and those its neighbour table, DHCP\nleases, hosts files and reverse lookups know, with the client and group their requests get.",
         "operationId": "runtime_clients",
         "responses": {
           "200": {
@@ -14910,7 +14910,8 @@
         "type": "object",
         "description": "An address the server has learned about at run time (AdGuard Home's runtime clients).",
         "required": [
-          "ip"
+          "ip",
+          "queries"
         ],
         "properties": {
           "client": {
@@ -14919,6 +14920,15 @@
               "null"
             ],
             "description": "The persistent client its requests match, if any."
+          },
+          "first_seen_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it first queried, in the same period.",
+            "minimum": 0
           },
           "group": {
             "type": [
@@ -14929,6 +14939,15 @@
           },
           "ip": {
             "type": "string"
+          },
+          "last_seen_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it last queried (Unix milliseconds): since the start, else from the query log of\nthe last 7 days.",
+            "minimum": 0
           },
           "mac": {
             "type": [
@@ -14943,6 +14962,12 @@
               "null"
             ],
             "description": "The name from the most trusted source."
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its queries in the same period.",
+            "minimum": 0
           },
           "source": {
             "oneOf": [

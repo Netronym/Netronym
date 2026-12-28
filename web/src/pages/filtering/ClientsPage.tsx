@@ -70,7 +70,7 @@ export function ClientsPage() {
     if (!addParam || !modify) return;
     const known = runtime.data?.find((r) => r.ip === addParam);
     if (!known && runtime.isLoading) return;
-    edit(fromRuntime(known ?? { ip: addParam, name: params.get("name"), mac: null, source: null, client: null, group: null }), true);
+    edit(fromRuntime(known ?? { ip: addParam, name: params.get("name"), mac: null, source: null, client: null, group: null, queries: 0 }), true);
     setParams({}, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addParam, runtime.data, runtime.isLoading]);
@@ -153,7 +153,7 @@ export function ClientsPage() {
         {t("Seen on the network")}
       </Title>
       <Text c="dimmed" size="sm" mb="sm">
-        {t("Addresses the server knows from its neighbour table, DHCP leases, hosts files and reverse lookups.")}
+        {t("Every address that has queried this server (most recent first), and those its neighbour table, DHCP leases, hosts files and reverse lookups know.")}
       </Text>
       <Table.ScrollContainer minWidth={700}>
         <Table striped highlightOnHover aria-label={t("Seen on the network")}>
@@ -168,7 +168,9 @@ export function ClientsPage() {
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {(runtime.data ?? []).map((r) => (
+            {[...(runtime.data ?? [])]
+              .sort((a, b) => (b.last_seen_ms ?? -1) - (a.last_seen_ms ?? -1))
+              .map((r) => (
               <Table.Tr key={r.ip}>
                 <Table.Td ff="monospace">{r.ip}</Table.Td>
                 <Table.Td>
@@ -198,6 +200,13 @@ export function ClientsPage() {
                       <Text size="sm">{t("{{n}} queries, {{b}} blocked", { n: seen.get(r.ip)!.queries.toLocaleString(), b: seen.get(r.ip)!.blocked.toLocaleString() })}</Text>
                       <Text size="xs" c="dimmed">
                         {t("last {{time}}", { time: new Date(seen.get(r.ip)!.last_ms).toLocaleString() })}
+                      </Text>
+                    </>
+                  ) : r.last_seen_ms ? (
+                    <>
+                      <Text size="sm">{t("{{n}} queries", { n: r.queries.toLocaleString() })}</Text>
+                      <Text size="xs" c="dimmed">
+                        {t("last {{time}}", { time: new Date(r.last_seen_ms).toLocaleString() })}
                       </Text>
                     </>
                   ) : (

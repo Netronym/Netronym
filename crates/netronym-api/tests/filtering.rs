@@ -520,11 +520,28 @@ async fn runtime_clients_and_mac_checks() {
         body,
         json!([
             {"ip": "192.168.1.20", "mac": "aa:bb:cc:dd:ee:01", "vendor": "private address",
-             "name": null, "source": null, "client": "Phone", "group": null},
+             "name": null, "source": null, "client": "Phone", "group": null,
+             "last_seen_ms": null, "first_seen_ms": null, "queries": 0},
             {"ip": "192.168.1.30", "mac": "00:00:0c:dd:ee:02", "vendor": "Cisco Systems, Inc",
-             "name": "laptop.home.arpa", "source": "dhcp", "client": null, "group": null},
+             "name": "laptop.home.arpa", "source": "dhcp", "client": null, "group": null,
+             "last_seen_ms": null, "first_seen_ms": null, "queries": 0},
         ])
     );
+    // An address that queries is listed too, with no MAC address or name known.
+    e.query("example.test.", netronym_proto::Rtype::A, "203.0.113.9")
+        .await;
+    e.query("example.test.", netronym_proto::Rtype::A, "203.0.113.9")
+        .await;
+    let (_, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    let c = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["ip"] == "203.0.113.9")
+        .unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(c["queries"], 2, "{c}");
+    assert!(c["last_seen_ms"].as_u64().unwrap() >= c["first_seen_ms"].as_u64().unwrap());
+    assert!(c["mac"].is_null() && c["name"].is_null());
     // The check uses the MAC address the server knows, or the one given.
     let (_, c) = e
         .call(

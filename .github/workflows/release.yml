@@ -1,4 +1,6 @@
-# A release: push a tag vX.Y.Z (matching the workspace version in Cargo.toml). Builds the .deb,
+# A release: push a tag vX.Y.Z (matching the workspace version in Cargo.toml), or run "Prepare
+# release" from the Actions tab, which sets the version, tags it and starts this workflow on the
+# tag. Builds the .deb,
 # .rpm and tarball for amd64 and arm64 on native runners, builds and tests both container
 # images, pushes them to ghcr.io/netronym/netronym, signs the images and SHA256SUMS with cosign
 # (keyless: this workflow's GitHub identity, recorded in the public Rekor log), adds build
@@ -9,7 +11,8 @@ name: Release
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
-  # A dry run from the Actions tab: builds and tests everything, pushes and publishes nothing.
+  # From the Actions tab on a branch: a dry run that builds and tests everything and pushes and
+  # publishes nothing. On a tag (as "Prepare release" starts it): the release.
   workflow_dispatch:
 
 permissions:

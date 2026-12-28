@@ -22,8 +22,8 @@ web UI asks for the setup code from `docker compose logs netronym`. `podman comp
 the same way.
 
 - **Update:** `docker compose pull && docker compose up -d`. The volumes keep the
-  configuration and data. To stay on one version, use `:0.2.2` (or `:0.2.2-minimal`) in the
-  compose file instead of `:latest`.
+  configuration and data. To stay on one version, use its tag (`:X.Y.Z` or `:X.Y.Z-minimal`, from the
+  releases page) in the compose file instead of `:latest`.
 - **netronym.env** lists every variable, commented out, with its default
   ([ENVIRONMENT.md](../../docs/ENVIRONMENT.md) explains each one). The variables apply only
   to the first start, when the config volume has no `netronym.toml`; after that the web UI
