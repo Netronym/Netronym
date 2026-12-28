@@ -36,7 +36,12 @@ export function FilterSettingsPage() {
     }
   }, [status.data]);
   const savePolicy = useMutation({
-    mutationFn: () => unwrap(api.PUT("/filtering/global", { body: cleanPolicy(policy) })),
+    // Rules, rewrites and blocked services have their own pages: keep the server's current ones.
+    mutationFn: async () => {
+      const current = await unwrap(api.GET("/filtering/global"));
+      const body = { ...policy, rules: current.rules, rewrites: current.rewrites, blocked_services: current.blocked_services };
+      return unwrap(api.PUT("/filtering/global", { body: cleanPolicy(body) }));
+    },
     onSuccess: (data) => {
       qc.setQueryData(["global"], data);
       showSaved();

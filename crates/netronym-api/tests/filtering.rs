@@ -691,3 +691,88 @@ lists = [2, 3]
     assert_eq!(hosts["lists"][0]["list_id"], 3);
     assert_eq!(hosts["allow"], false);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_lists_are_refused_and_merged() {
+    let config = format!(
+        "{}
+[[filtering.filter_list]]
+id = 2
+url = \"https://Lists.Example/block.txt\"
+enabled = false
+[[filtering.filter_list]]
+id = 3
+name = \"Same again\"
+url = \"https://lists.example/block.txt\"
+enabled = false
+[[filtering.filter_list]]
+id = 4
+url = \"https://lists.example/block.txt\"
+kind = \"allow\"
+enabled = false
+[[filtering.group]]
+name = \"kids\"
+networks = [\"198.51.100.0/24\"]
+lists = [2, 3, 4]
+",
+        CONFIG.replace(
+            "rules = [\"||ads.test^\"]",
+            "rules = [\"||ads.test^\"]\nlists = [1, 3]"
+        )
+    );
+    let e = Env::new(&config).await;
+    let (_, v) = e.call("GET", "/messages", None).await;
+    let dup = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["code"] == "filter_list_duplicates")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert!(
+        dup["text"].as_str().unwrap().starts_with("1 filter lists"),
+        "{dup}"
+    );
+    // The host's case doesn't make another list.
+    let (status, body) = e
+        .call(
+            "POST",
+            "/filtering/lists",
+            Some(json!({"url": " https://LISTS.example/block.txt", "enabled": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let (status, merged) = e
+        .call("POST", "/filtering/lists/merge-duplicates", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    assert_eq!(merged, json!([{"kept": 2, "removed": [3]}]));
+    let (_, lists) = e.call("GET", "/filtering/lists", None).await;
+    let ids: Vec<u64> = lists
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [1, 2, 4],
+        "the allowlist with the same URL is another list"
+    );
+    assert_eq!(lists[1]["name"], "Same again");
+    let (_, global) = e.call("GET", "/filtering/global", None).await;
+    assert_eq!(global["lists"], json!([1, 2]));
+    let (_, groups) = e.call("GET", "/filtering/groups", None).await;
+    assert_eq!(groups[0]["lists"], json!([2, 4]));
+    let (_, v) = e.call("GET", "/messages", None).await;
+    assert!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["code"] != "filter_list_duplicates")
+    );
+    let (_, again) = e
+        .call("POST", "/filtering/lists/merge-duplicates", None)
+        .await;
+    assert_eq!(again, json!([]));
+}

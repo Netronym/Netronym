@@ -221,9 +221,10 @@ pub struct Search {
     pub since: Option<i64>,
     /// Up to this time (Unix milliseconds).
     pub until: Option<i64>,
-    /// The client's address or name, exactly.
+    /// The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
+    /// (one character): `10.35.80.*`, `*laptop*`.
     pub client: Option<String>,
-    /// Part of the name asked for.
+    /// Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`.
     pub name: Option<String>,
     pub qtype: Option<String>,
     pub rcode: Option<String>,
@@ -231,7 +232,7 @@ pub struct Search {
     pub kind: Option<String>,
     /// `udp`, `tcp`, `tls`, `https`, `quic`.
     pub protocol: Option<String>,
-    /// Part of the upstream server's name or address.
+    /// Part of the upstream server's name or address, or a pattern with `*` and `?`.
     pub upstream: Option<String>,
     /// `validated`: DNSSEC-validated answers; `unvalidated`: resolved answers without AD.
     pub dnssec: Option<String>,
@@ -335,6 +336,24 @@ fn escape_like(s: &str) -> String {
     out
 }
 
+/// A search term with `*` (any characters) or `?` (one character) as a whole-value LIKE
+/// pattern; `None` without wildcards.
+fn wildcard_like(s: &str) -> Option<String> {
+    if !s.contains(['*', '?']) {
+        return None;
+    }
+    Some(
+        escape_like(s)
+            .chars()
+            .map(|c| match c {
+                '*' => '%',
+                '?' => '_',
+                c => c,
+            })
+            .collect(),
+    )
+}
+
 pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {
     let limit = q.limit.unwrap_or(100).clamp(1, 1000);
     let mut sql = String::from(
@@ -360,16 +379,21 @@ pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {
         arg(&mut sql, " AND time <= ?", Integer(t));
     }
     if let Some(c) = q.client.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        arg(&mut sql, " AND (client = ?", Text(c.to_string()));
-        arg(&mut sql, " OR client_name = ?)", Text(c.to_string()));
+        match wildcard_like(c) {
+            Some(p) => {
+                arg(&mut sql, " AND (client LIKE ? ESCAPE '\\'", Text(p.clone()));
+                arg(&mut sql, " OR client_name LIKE ? ESCAPE '\\')", Text(p));
+            }
+            None => {
+                arg(&mut sql, " AND (client = ?", Text(c.to_string()));
+                arg(&mut sql, " OR client_name = ?)", Text(c.to_string()));
+            }
+        }
     }
     if let Some(n) = q.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         let n = n.trim_end_matches('.').to_ascii_lowercase();
-        arg(
-            &mut sql,
-            " AND qname LIKE ? ESCAPE '\\'",
-            Text(format!("%{}%", escape_like(&n))),
-        );
+        let pattern = wildcard_like(&n).unwrap_or_else(|| format!("%{}%", escape_like(&n)));
+        arg(&mut sql, " AND qname LIKE ? ESCAPE '\\'", Text(pattern));
     }
     if let Some(t) = q.qtype.as_deref().filter(|t| !t.is_empty()) {
         arg(&mut sql, " AND qtype = ?", Text(t.to_ascii_uppercase()));
@@ -386,11 +410,8 @@ pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {
         .map(str::trim)
         .filter(|u| !u.is_empty())
     {
-        arg(
-            &mut sql,
-            " AND upstream LIKE ? ESCAPE '\\'",
-            Text(format!("%{}%", escape_like(u))),
-        );
+        let pattern = wildcard_like(u).unwrap_or_else(|| format!("%{}%", escape_like(u)));
+        arg(&mut sql, " AND upstream LIKE ? ESCAPE '\\'", Text(pattern));
     }
     match q.dnssec.as_deref().filter(|d| !d.is_empty()) {
         None => {}

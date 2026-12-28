@@ -148,7 +148,8 @@ export function QueryLogPage() {
         <SimpleGrid cols={{ base: 1, sm: 3 }} verticalSpacing="xs">
           <TextInput
             label={t("Name")}
-            placeholder="example.com"
+            placeholder="example.com, *.google.com"
+            title={t("Part of the name, or a pattern: * any characters, ? one character")}
             value={name}
             onChange={(e) => {
               setName(e.currentTarget.value);
@@ -157,7 +158,8 @@ export function QueryLogPage() {
           />
           <TextInput
             label={t("Client")}
-            placeholder={t("Address or name")}
+            placeholder={t("Address or name, 10.35.80.*")}
+            title={t("Exactly, or a pattern: * any characters, ? one character")}
             value={client}
             onChange={(e) => {
               setClient(e.currentTarget.value);
@@ -192,7 +194,7 @@ export function QueryLogPage() {
           />
           <TextInput
             label={t("Upstream")}
-            placeholder="9.9.9.9"
+            placeholder="9.9.9.9, *quad9*"
             value={upstream}
             onChange={(e) => {
               setUpstream(e.currentTarget.value);

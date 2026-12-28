@@ -176,6 +176,42 @@ fn is_remote(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
+/// Whether two list URLs name the same list: the same after trimming, with the scheme and host
+/// compared case-insensitively (the path's case and a trailing `/` can matter to a server).
+pub fn same_list_url(a: &str, b: &str) -> bool {
+    let key = |u: &str| -> String {
+        let u = u.trim();
+        match url::Url::parse(u) {
+            Ok(p) if is_remote(u) => p.to_string(),
+            _ => u.to_string(),
+        }
+    };
+    key(a) == key(b)
+}
+
+/// Groups of lists with the same URL and kind (more than one each), by id, lowest first.
+pub fn duplicate_lists(lists: &[FilterListConfig]) -> Vec<Vec<u32>> {
+    let mut groups: Vec<Vec<&FilterListConfig>> = Vec::new();
+    for l in lists {
+        match groups
+            .iter_mut()
+            .find(|g| g[0].kind == l.kind && same_list_url(&g[0].url, &l.url))
+        {
+            Some(g) => g.push(l),
+            None => groups.push(vec![l]),
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|g| g.len() > 1)
+        .map(|g| {
+            let mut ids: Vec<u32> = g.iter().map(|l| l.id).collect();
+            ids.sort_unstable();
+            ids
+        })
+        .collect()
+}
+
 /// What is remembered about a list between refreshes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ListMeta {

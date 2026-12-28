@@ -43,6 +43,12 @@ async fn scopes_and_leases() {
     let (status, v) = e.call("PUT", "/dhcp/scopes/loop", Some(scope())).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["scopes"][0]["name"], "loop");
+    // The interface the scope is served on: loopback holds 127.0.0.1/8 (wider than the scope's
+    // /24, but the scope's network is inside it).
+    let (_, v) = e.call("GET", "/dhcp", None).await;
+    assert_eq!(v["interfaces"][0]["scope"], "loop", "{v}");
+    assert_eq!(v["interfaces"][0]["interface"], "lo", "{v}");
+    assert_eq!(v["interfaces"][0]["address"], "127.0.0.1", "{v}");
     let file = e.file();
     assert!(file.contains("[[dhcp.scope]]\n"), "{file}");
     assert!(

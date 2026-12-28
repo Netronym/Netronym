@@ -4826,6 +4826,58 @@
         ]
       }
     },
+    "/filtering/lists/merge-duplicates": {
+      "post": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Merges filter lists with the same URL and kind into the one with the lowest id: groups and\nclients that used the others use it, it stays on if any was on, and keeps the first name and\ncomment found. Returns what was merged (empty when there were no duplicates).",
+        "operationId": "merge_duplicate_lists",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MergedLists"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/filtering/lists/refresh": {
       "post": {
         "tags": [
@@ -6128,7 +6180,7 @@
           {
             "name": "client",
             "in": "query",
-            "description": "The client's address or name, exactly.",
+            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `10.35.80.*`, `*laptop*`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -6137,7 +6189,7 @@
           {
             "name": "name",
             "in": "query",
-            "description": "Part of the name asked for.",
+            "description": "Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -6180,7 +6232,7 @@
           {
             "name": "upstream",
             "in": "query",
-            "description": "Part of the upstream server's name or address.",
+            "description": "Part of the upstream server's name or address, or a pattern with `*` and `?`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -6452,7 +6504,7 @@
           {
             "name": "client",
             "in": "query",
-            "description": "The client's address or name, exactly.",
+            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `10.35.80.*`, `*laptop*`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -6461,7 +6513,7 @@
           {
             "name": "name",
             "in": "query",
-            "description": "Part of the name asked for.",
+            "description": "Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -6504,7 +6556,7 @@
           {
             "name": "upstream",
             "in": "query",
-            "description": "Part of the upstream server's name or address.",
+            "description": "Part of the upstream server's name or address, or a pattern with `*` and `?`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -11926,12 +11978,20 @@
           "enabled",
           "running",
           "scopes",
-          "lease_counts"
+          "lease_counts",
+          "interfaces"
         ],
         "properties": {
           "enabled": {
             "type": "boolean",
             "description": "`[dhcp] enabled` in the configuration."
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScopeInterface"
+            },
+            "description": "For each scope, this host's interface in the scope's network."
           },
           "lease_counts": {
             "type": "object",
@@ -13279,6 +13339,30 @@
           "text": {
             "type": "string",
             "description": "The rule as written."
+          }
+        }
+      },
+      "MergedLists": {
+        "type": "object",
+        "required": [
+          "kept",
+          "removed"
+        ],
+        "properties": {
+          "kept": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The list kept.",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The lists merged into it and deleted; groups and clients that used them use `kept`."
           }
         }
       },
@@ -15291,6 +15375,32 @@
           }
         },
         "additionalProperties": false
+      },
+      "ScopeInterface": {
+        "type": "object",
+        "description": "This host's interface in a scope's network: the one DHCP requests for it arrive on.",
+        "required": [
+          "scope"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "This host's address there (what clients see as the DHCP server)."
+          },
+          "interface": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`eth0`, `net002` ...; absent when no interface of this host is in the scope's network,\nso the scope can't be served here."
+          },
+          "scope": {
+            "type": "string"
+          }
+        }
       },
       "ScopeLease": {
         "type": "object",

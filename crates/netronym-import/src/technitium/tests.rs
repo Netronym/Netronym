@@ -465,6 +465,55 @@ fn with_apps() -> Source {
     Source::Zip(files)
 }
 
+/// A URL in both the global block lists and an Advanced Blocking group is one filter list.
+#[test]
+fn a_list_used_globally_and_by_an_app_is_imported_once() {
+    let Source::Zip(mut files) = with_apps() else {
+        unreachable!()
+    };
+    files.insert(
+        "apps/Advanced Blocking/dnsApp.config".into(),
+        br#"{"enableBlocking": true, "blockListUrlUpdateIntervalHours": 24,
+            "networkGroupMap": {"0.0.0.0/0": "everyone"},
+            "groups": [{"name": "everyone", "enableBlocking": true, "allowed": [], "blocked": [],
+              "allowListUrls": [],
+              "blockListUrls": ["https://example.com/list1.txt", "https://example.com/list3.txt"],
+              "adblockListUrls": ["https://example.com/list2.txt"]}]}"#
+            .to_vec(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("netronym.toml");
+    let mut out = import(&Source::Zip(files), &path, Some(&dir.path().join("data"))).unwrap();
+    let report = out.report.to_string();
+    write(&mut out, &path).unwrap();
+    let cfg = netronym_server::Config::from_file(&path).unwrap();
+    let urls: Vec<(u32, &str)> = cfg
+        .filtering
+        .lists
+        .iter()
+        .map(|l| (l.id, l.url.as_str()))
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            (1, "https://example.com/list1.txt"),
+            (2, "https://example.com/list2.txt"),
+            (3, "https://example.com/list3.txt"),
+        ],
+        "{report}"
+    );
+    let everyone = cfg
+        .filtering
+        .config
+        .groups
+        .iter()
+        .find(|g| g.name == "everyone")
+        .unwrap();
+    let mut lists = everyone.policy.lists.clone().unwrap();
+    lists.sort_unstable();
+    assert_eq!(lists, [1, 2, 3]);
+}
+
 #[test]
 fn imports_apps_dhcp_and_logging() {
     let dir = tempfile::tempdir().unwrap();

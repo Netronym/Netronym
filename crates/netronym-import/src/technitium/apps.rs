@@ -566,8 +566,11 @@ fn query_logs(app: &str, v: &Json, t: &mut Table, r: &mut Report) {
 /// Maps the apps; returns the apps Netronym has built in, to install with their files.
 pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<InstallApp> {
     let mut gs = Groups::default();
+    // The global block lists (blocklist.config) are written first; an app's list with the same
+    // URL and kind uses the same entry.
     let mut lists = Lists {
         next: existing_list_ids(t),
+        by_url: existing_lists(t),
         ..Lists::default()
     };
     let mut install = Vec::new();
@@ -653,6 +656,27 @@ fn built_in(app: &str) -> Option<&'static str> {
     })
 }
 
+/// The filter lists already in `t`, by URL and kind.
+fn existing_lists(t: &Table) -> BTreeMap<(String, &'static str), i64> {
+    t.get("filtering")
+        .and_then(|f| f.get("filter_list"))
+        .and_then(|l| l.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let id = e.get("id")?.as_integer()?;
+                    let url = e.get("url")?.as_str()?.to_string();
+                    let kind = match e.get("kind").and_then(|k| k.as_str()) {
+                        Some("allow") => "allow",
+                        _ => "block",
+                    };
+                    Some(((url, kind), id))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn existing_list_ids(t: &Table) -> i64 {
     t.get("filtering")
         .and_then(|f| f.get("filter_list"))
@@ -704,9 +728,13 @@ fn finish(mut gs: Groups, lists: Lists, t: &mut Table, r: &mut Report) {
     let n = gs.groups.len();
     for (_, mut g) in gs.groups {
         if let Some(Value::Array(own)) = g.get_mut("lists") {
-            let mut all: Vec<Value> = global.iter().map(|i| Value::Integer(*i)).collect();
-            all.append(own);
-            *own = all;
+            let mut ids: Vec<i64> = global.clone();
+            for id in own.iter().filter_map(Value::as_integer) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            *own = ids.into_iter().map(Value::Integer).collect();
         }
         if !g.contains_key("networks") {
             let name = g.get("name").and_then(|n| n.as_str()).unwrap_or_default();

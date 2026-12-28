@@ -860,6 +860,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/filtering/lists/merge-duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merges filter lists with the same URL and kind into the one with the lowest id: groups and
+         *     clients that used the others use it, it stays on if any was on, and keeps the first name and
+         *     comment found. Returns what was merged (empty when there were no duplicates).
+         */
+        post: operations["merge_duplicate_lists"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filtering/lists/refresh": {
         parameters: {
             query?: never;
@@ -2304,6 +2325,8 @@ export interface components {
         DhcpStatus: {
             /** @description `[dhcp] enabled` in the configuration. */
             enabled: boolean;
+            /** @description For each scope, this host's interface in the scope's network. */
+            interfaces: components["schemas"]["ScopeInterface"][];
             /** @description Current leases per scope name. */
             lease_counts: {
                 [key: string]: number;
@@ -2771,6 +2794,15 @@ export interface components {
             source: string;
             /** @description The rule as written. */
             text: string;
+        };
+        MergedLists: {
+            /**
+             * Format: int32
+             * @description The list kept.
+             */
+            kept: number;
+            /** @description The lists merged into it and deleted; groups and clients that used them use `kept`. */
+            removed: number[];
         };
         NewCluster: {
             /** @description Addresses the other nodes reach this node on (zone transfers, NOTIFY). */
@@ -3480,6 +3512,17 @@ export interface components {
                 [key: string]: string;
             };
             wins_servers?: string[];
+        };
+        /** @description This host's interface in a scope's network: the one DHCP requests for it arrive on. */
+        ScopeInterface: {
+            /** @description This host's address there (what clients see as the DHCP server). */
+            address?: string | null;
+            /**
+             * @description `eth0`, `net002` ...; absent when no interface of this host is in the scope's network,
+             *     so the scope can't be served here.
+             */
+            interface?: string | null;
+            scope: string;
         };
         /** @description A lease with its scope, for the API. */
         ScopeLease: {
@@ -7349,6 +7392,41 @@ export interface operations {
             };
         };
     };
+    merge_duplicate_lists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergedLists"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     refresh_lists: {
         parameters: {
             query?: never;
@@ -8200,9 +8278,12 @@ export interface operations {
                 since?: number;
                 /** @description Up to this time (Unix milliseconds). */
                 until?: number;
-                /** @description The client's address or name, exactly. */
+                /**
+                 * @description The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
+                 *     (one character): `10.35.80.*`, `*laptop*`.
+                 */
                 client?: string;
-                /** @description Part of the name asked for. */
+                /** @description Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`. */
                 name?: string;
                 qtype?: string;
                 rcode?: string;
@@ -8210,7 +8291,7 @@ export interface operations {
                 kind?: string;
                 /** @description `udp`, `tcp`, `tls`, `https`, `quic`. */
                 protocol?: string;
-                /** @description Part of the upstream server's name or address. */
+                /** @description Part of the upstream server's name or address, or a pattern with `*` and `?`. */
                 upstream?: string;
                 /** @description `validated`: DNSSEC-validated answers; `unvalidated`: resolved answers without AD. */
                 dnssec?: string;
@@ -8356,9 +8437,12 @@ export interface operations {
                 since?: number;
                 /** @description Up to this time (Unix milliseconds). */
                 until?: number;
-                /** @description The client's address or name, exactly. */
+                /**
+                 * @description The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
+                 *     (one character): `10.35.80.*`, `*laptop*`.
+                 */
                 client?: string;
-                /** @description Part of the name asked for. */
+                /** @description Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`. */
                 name?: string;
                 qtype?: string;
                 rcode?: string;
@@ -8366,7 +8450,7 @@ export interface operations {
                 kind?: string;
                 /** @description `udp`, `tcp`, `tls`, `https`, `quic`. */
                 protocol?: string;
-                /** @description Part of the upstream server's name or address. */
+                /** @description Part of the upstream server's name or address, or a pattern with `*` and `?`. */
                 upstream?: string;
                 /** @description `validated`: DNSSEC-validated answers; `unvalidated`: resolved answers without AD. */
                 dnssec?: string;

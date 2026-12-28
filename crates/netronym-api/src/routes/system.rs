@@ -648,6 +648,19 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             Some("/filtering/lists?failed=1"),
         ),
     }
+    let duplicates = netronym_server::filterlists::duplicate_lists(&filtering.lists);
+    if !duplicates.is_empty() {
+        add(
+            Level::Warning,
+            "filter_list_duplicates",
+            format!(
+                "{} filter lists have the same URL as another and are downloaded twice: merge them \
+                 on the Filter lists page",
+                duplicates.iter().map(|g| g.len() - 1).sum::<usize>()
+            ),
+            Some("/filtering/lists"),
+        );
+    }
     let host = HostInfo::read(&server.data_dir);
     if let (Some(free), Some(total)) = (host.disk_free_bytes, host.disk_total_bytes)
         && (free < LOW_DISK_BYTES || free.saturating_mul(20) < total)

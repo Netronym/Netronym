@@ -27,6 +27,48 @@ mod net;
 #[cfg(target_os = "linux")]
 pub use net::ProbeAnswer;
 
+/// This host's interface in a scope's network: the one DHCP requests for it arrive on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScopeInterface {
+    pub scope: String,
+    /// `eth0`, `net002` ...; absent when no interface of this host is in the scope's network,
+    /// so the scope can't be served here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// This host's address there (what clients see as the DHCP server).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub address: Option<std::net::Ipv4Addr>,
+}
+
+/// The interface of this host in the network of each scope (`range` and `subnet_mask`).
+pub fn scope_interfaces(scopes: &[netronym_dhcp::config::ScopeConfig]) -> Vec<ScopeInterface> {
+    #[cfg(target_os = "linux")]
+    let ifaces = net::interfaces();
+    scopes
+        .iter()
+        .map(|s| {
+            #[cfg(target_os = "linux")]
+            let found = {
+                let mask = u32::from(s.subnet_mask);
+                let network = u32::from(s.range[0]) & mask;
+                ifaces
+                    .iter()
+                    .find(|i| u32::from(i.address) & mask == network)
+                    .map(|i| (i.name.clone(), i.address))
+            };
+            #[cfg(not(target_os = "linux"))]
+            let found: Option<(String, std::net::Ipv4Addr)> = None;
+            ScopeInterface {
+                scope: s.name.clone(),
+                address: found.as_ref().map(|f| f.1),
+                interface: found.map(|f| f.0),
+            }
+        })
+        .collect()
+}
+
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};

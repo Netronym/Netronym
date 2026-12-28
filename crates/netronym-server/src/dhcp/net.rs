@@ -22,11 +22,12 @@ pub struct Arrival {
 }
 
 /// An IPv4 address of a local interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfAddr {
     pub ifindex: u32,
     pub address: Ipv4Addr,
     pub mask: Ipv4Addr,
+    pub name: String,
 }
 
 /// Binds the DHCP socket on `bind:port`.
@@ -131,6 +132,7 @@ pub fn interfaces() -> Vec<IfAddr> {
             ifindex,
             address: addr.ip(),
             mask: mask.ip(),
+            name: a.interface_name.clone(),
         });
     }
     out

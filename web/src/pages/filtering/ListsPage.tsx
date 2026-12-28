@@ -21,6 +21,27 @@ const SUGGESTED = [
   { name: "Steven Black's List", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_33.txt" },
 ];
 
+/** Lists whose URL (scheme and host in any case) and kind another list has already. */
+export function duplicateCount(lists: { url: string; kind?: string | null }[]): number {
+  const key = (u: string) => {
+    const t = u.trim();
+    try {
+      const p = new URL(t);
+      return /^https?:$/.test(p.protocol) ? p.toString() : t;
+    } catch {
+      return t;
+    }
+  };
+  const seen = new Set<string>();
+  let n = 0;
+  for (const l of lists) {
+    const k = `${l.kind ?? "block"} ${key(l.url)}`;
+    if (seen.has(k)) n++;
+    else seen.add(k);
+  }
+  return n;
+}
+
 export function ListsPage() {
   const { t } = useTranslation();
   const { can } = useAuth();
@@ -78,6 +99,19 @@ export function ListsPage() {
     },
     onError: showError,
   });
+  const merge = useMutation({
+    mutationFn: () => unwrap(api.POST("/filtering/lists/merge-duplicates")),
+    onSuccess: (r) => {
+      changed();
+      void qc.invalidateQueries({ queryKey: ["messages"] });
+      void qc.invalidateQueries({ queryKey: ["groups"] });
+      void qc.invalidateQueries({ queryKey: ["clients"] });
+      void qc.invalidateQueries({ queryKey: ["global"] });
+      showSaved(t("{{n}} duplicate lists merged", { n: r.reduce((n, m) => n + m.removed.length, 0) }));
+    },
+    onError: showError,
+  });
+  const duplicates = duplicateCount(lists.data ?? []);
   const edit = (l: List | null) => {
     setEditing(l);
     form.setValues(l ? { name: l.name ?? "", url: l.url, kind: l.kind ?? "block", enabled: l.enabled ?? true, comment: l.comment ?? "" } : { name: "", url: "", kind: "block", enabled: true, comment: "" });
@@ -92,6 +126,13 @@ export function ListsPage() {
         actions={
           modify && (
             <>
+              {duplicates > 0 && can("filtering", "delete") && (
+                <Tooltip label={t("Lists with the same URL are downloaded twice. Groups and clients that use a duplicate keep the merged list.")} multiline w={280}>
+                  <Button variant="light" color="orange" loading={merge.isPending} onClick={() => merge.mutate()}>
+                    {t("Merge {{n}} duplicates", { n: duplicates })}
+                  </Button>
+                </Tooltip>
+              )}
               <Button variant="default" leftSection={<IconRefresh size={16} />} loading={refresh.isPending && refresh.variables === undefined} onClick={() => refresh.mutate(undefined)}>
                 {t("Update all")}
               </Button>

@@ -47,6 +47,8 @@ pub struct DhcpStatus {
     scopes: Vec<ScopeConfig>,
     /// Current leases per scope name.
     lease_counts: std::collections::BTreeMap<String, usize>,
+    /// For each scope, this host's interface in the scope's network.
+    interfaces: Vec<netronym_server::dhcp::ScopeInterface>,
 }
 
 fn configured(server: &Server) -> ApiResult<(bool, Vec<ScopeConfig>)> {
@@ -70,11 +72,13 @@ fn status_of(server: &Server) -> ApiResult<DhcpStatus> {
     for l in server.dhcp.as_ref().map(|d| d.leases()).unwrap_or_default() {
         *lease_counts.entry(l.scope).or_insert(0) += 1;
     }
+    let interfaces = netronym_server::dhcp::scope_interfaces(&scopes);
     Ok(DhcpStatus {
         enabled,
         running: server.dhcp.is_some(),
         scopes,
         lease_counts,
+        interfaces,
     })
 }
 

@@ -244,6 +244,7 @@ export function DhcpPage() {
             <Table.Tr>
               <Table.Th>{t("Name")}</Table.Th>
               <Table.Th>{t("Range")}</Table.Th>
+              <Table.Th>{t("Interface")}</Table.Th>
               <Table.Th>{t("Domain")}</Table.Th>
               <Table.Th>{t("Leases")}</Table.Th>
               <Table.Th />
@@ -260,6 +261,25 @@ export function DhcpPage() {
                     {c.range[0]} – {c.range[1]}
                   </Code>{" "}
                   / {c.subnet_mask}
+                </Table.Td>
+                <Table.Td>
+                  {(() => {
+                    const i = s?.interfaces.find((x) => x.scope === c.name);
+                    return i?.interface ? (
+                      <>
+                        <Code>{i.interface}</Code>{" "}
+                        <Text span size="xs" c="dimmed">
+                          {i.address}
+                        </Text>
+                      </>
+                    ) : (
+                      <Tooltip label={t("No interface of this host is in this network, so the scope can't be served here.")} multiline w={260}>
+                        <Badge size="sm" color="orange" variant="light">
+                          {t("none")}
+                        </Badge>
+                      </Tooltip>
+                    );
+                  })()}
                 </Table.Td>
                 <Table.Td>{c.domain_name ?? "—"}</Table.Td>
                 <Table.Td>{s?.lease_counts[c.name] ?? 0}</Table.Td>

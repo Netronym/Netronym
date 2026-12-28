@@ -1,4 +1,5 @@
 import { cleanPolicy } from "../components/PolicyEditor";
+import { duplicateCount } from "../pages/filtering/ListsPage";
 import { cleanList } from "../components/ListInput";
 import { matchUrls, sortLists } from "../components/FilterListPicker";
 import { groupServices, sanitizeSvg, toggle } from "../components/ServicePicker";
@@ -54,5 +55,18 @@ describe("filter list picker", () => {
       ids: [1, 2],
       unknown: ["https://new.example/l.txt"],
     });
+  });
+});
+
+describe("duplicate filter lists", () => {
+  it("counts the same URL and kind, ignoring the host's case and spaces", () => {
+    expect(
+      duplicateCount([
+        { url: "https://Lists.Example/a.txt" },
+        { url: " https://lists.example/a.txt" },
+        { url: "https://lists.example/a.txt", kind: "allow" },
+        { url: "https://lists.example/A.txt" },
+      ]),
+    ).toBe(1);
   });
 });

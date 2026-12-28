@@ -1,15 +1,36 @@
 // Edits a filtering policy (global, a group's or a client's). Every setting may be left to
 // inherit ("default"), which keeps the TOML file small and the levels meaningful.
-import { Button, Checkbox, CloseButton, Divider, Group, NumberInput, SegmentedControl, Select, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
+import { Alert, Anchor, Button, Checkbox, CloseButton, Divider, Group, NumberInput, SegmentedControl, Select, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router";
 import { api, unwrap, type Schemas } from "../api/client";
 import { FilterListPicker } from "./FilterListPicker";
 import { ServicePicker } from "./ServicePicker";
 import { ListInput } from "./ListInput";
 
 export type Policy = Schemas["Policy"];
+
+/** At the global level: a setting kept on its own page, summarized with a link there. */
+function ElsewhereLine({ label, summary, to, page }: { label: string; summary: string; to: string; page: string }) {
+  const { t } = useTranslation();
+  return (
+    <Group justify="space-between" wrap="nowrap">
+      <div>
+        <Text size="sm" fw={500}>
+          {label}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {summary}
+        </Text>
+      </div>
+      <Anchor component={Link} to={to} size="sm">
+        {t("Edit on {{page}}", { page })}
+      </Anchor>
+    </Group>
+  );
+}
 
 /**
  * A three-way switch: inherit, on, off. At the global level (`inherits` false) there is nothing
@@ -264,6 +285,13 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
           </Text>
         )}
       </Stack>
+      {!inherits ? (
+        <>
+          <ElsewhereLine label={t("Custom rules")} summary={t("{{n}} rules", { n: (value.rules ?? []).length })} to="/filtering/rules" page={t("Custom rules")} />
+          <ElsewhereLine label={t("DNS rewrites")} summary={t("{{n}} rewrites", { n: (value.rewrites ?? []).length })} to="/filtering/rewrites" page={t("DNS rewrites")} />
+        </>
+      ) : (
+      <>
       <Textarea
         label={t("Custom rules")}
         description={t("One per line, in AdGuard syntax; added to the inherited rules.")}
@@ -276,6 +304,8 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         onBlur={() => set({ rules: (value.rules ?? []).map((r) => r.trim()).filter(Boolean) })}
       />
       <RewritesEditor value={value.rewrites ?? []} onChange={(rewrites) => set({ rewrites })} />
+      </>
+      )}
       <Divider label={t("Blocked answers")} labelPosition="left" />
       <Select
         label={t("Blocking mode")}
@@ -326,6 +356,15 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
       <Tri inherits={inherits} label={t("Extended DNS Error")} description={t("Blocked answers say \"Blocked\" (RFC 8914)")} value={value.extended_error} onChange={(extended_error) => set({ extended_error })} />
       <Tri inherits={inherits} label={t("Blocking report")} description={t("TXT queries for blocked names say which rule blocked them")} value={value.blocking_report} onChange={(blocking_report) => set({ blocking_report })} />
       <Divider label={t("Blocked services")} labelPosition="left" />
+      {!inherits ? (
+        <ElsewhereLine
+          label={t("Blocked services")}
+          summary={t("{{n}} services blocked", { n: value.blocked_services?.ids?.length ?? 0 })}
+          to="/filtering/services"
+          page={t("Blocked services")}
+        />
+      ) : (
+        <>
       {inherits && (
         <SegmentedControl
           size="xs"
@@ -352,6 +391,8 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
           value={value.blocked_services?.pause ?? null}
           onChange={(pause) => set({ blocked_services: { ids: value.blocked_services?.ids ?? [], pause } })}
         />
+      )}
+        </>
       )}
       <Divider label={t("Safe search")} labelPosition="left" />
       <Switch
@@ -383,14 +424,31 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
           </Group>
         </>
       )}
-      <Divider label={t("Upstreams")} labelPosition="left" />
-      <ListInput
-        label={t("Custom upstream servers")}
-        description={t("Resolve these clients' queries through these servers instead (e.g. 1.1.1.1, tls://dns.quad9.net). Empty: inherit.")}
-        value={value.upstreams ?? []}
-        onChange={(v) => set({ upstreams: v.length ? v : null })}
-        clearable
-      />
+      {inherits ? (
+        <>
+          <Divider label={t("Upstreams")} labelPosition="left" />
+          <ListInput
+            label={t("Custom upstream servers")}
+            description={t("Send these clients' queries to other resolvers than the server's forwarders (Settings → Resolution), e.g. a family DNS service. Empty: inherit.")}
+            value={value.upstreams ?? []}
+            onChange={(v) => set({ upstreams: v.length ? v : null })}
+            clearable
+          />
+        </>
+      ) : (
+        (value.upstreams?.length ?? 0) > 0 && (
+          <Alert color="yellow" title={t("Upstream servers set here")}>
+            <Text size="sm" mb="xs">
+              {t("These are used instead of the forwarders for every client without its own: {{servers}}. Set the server's upstreams under Settings → Resolution → Forwarders instead.", {
+                servers: (value.upstreams ?? []).join(", "),
+              })}
+            </Text>
+            <Button size="xs" variant="light" onClick={() => set({ upstreams: null })}>
+              {t("Remove (then save)")}
+            </Button>
+          </Alert>
+        )
+      )}
       <Divider label={t("Response features")} labelPosition="left" />
       <FeatureMode
         label="DNS64"
@@ -455,9 +513,24 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
           </>
         )}
       </FeatureMode>
-      <Divider label={t("Logging")} labelPosition="left" />
-      <Tri inherits={inherits} label={t("Query log")} value={value.query_log} onChange={(query_log) => set({ query_log })} />
-      <Tri inherits={inherits} label={t("Statistics")} value={value.statistics} onChange={(statistics) => set({ statistics })} />
+      {inherits ? (
+        <>
+          <Divider label={t("Logging")} labelPosition="left" />
+          <Tri inherits={inherits} label={t("Query log")} description={t("Off: these clients' queries are not logged")} value={value.query_log} onChange={(query_log) => set({ query_log })} />
+          <Tri inherits={inherits} label={t("Statistics")} description={t("Off: these clients' queries are not counted")} value={value.statistics} onChange={(statistics) => set({ statistics })} />
+        </>
+      ) : (
+        (value.query_log === false || value.statistics === false) && (
+          <Alert color="yellow" title={t("Logging turned off here")}>
+            <Text size="sm" mb="xs">
+              {t("Queries from clients without settings of their own are not logged or counted. The query log and statistics are set under Settings → Logging.")}
+            </Text>
+            <Button size="xs" variant="light" onClick={() => set({ query_log: null, statistics: null })}>
+              {t("Log and count them (then save)")}
+            </Button>
+          </Alert>
+        )
+      )}
     </Stack>
   );
 }

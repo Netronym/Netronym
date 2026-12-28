@@ -45,6 +45,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(list_lists, add_list))
         .routes(routes!(get_list, put_list, delete_list))
         .routes(routes!(refresh_lists))
+        .routes(routes!(merge_duplicate_lists))
         .routes(routes!(list_groups, add_group))
         .routes(routes!(get_group, put_group, delete_group))
         .routes(routes!(list_clients, add_client))
@@ -721,10 +722,16 @@ async fn add_list(
     let server = s.server()?;
     check_local_file(server, &req.url, false)?;
     let (_, config) = edit(server, move |f| {
-        if f.lists.iter().any(|l| l.url == req.url) {
+        if let Some(l) = f
+            .lists
+            .iter()
+            .find(|l| netronym_server::filterlists::same_list_url(&l.url, &req.url))
+        {
             return Err(EditError::Conflict(format!(
-                "{} is already a list",
-                req.url
+                "{} is already list {} ({})",
+                req.url,
+                l.id,
+                l.name.as_deref().unwrap_or(&l.url)
             )));
         }
         let id = match req.id {
@@ -811,7 +818,10 @@ async fn put_list(
     let server = s.server()?;
     check_local_file(server, &req.url, false)?;
     let (_, (config, refetch)) = edit(server, move |f| {
-        if f.lists.iter().any(|l| l.id != id && l.url == req.url) {
+        if f.lists
+            .iter()
+            .any(|l| l.id != id && netronym_server::filterlists::same_list_url(&l.url, &req.url))
+        {
             return Err(EditError::Conflict(format!(
                 "{} is already a list",
                 req.url
@@ -867,6 +877,73 @@ async fn delete_list(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct MergedLists {
+    /// The list kept.
+    kept: u32,
+    /// The lists merged into it and deleted; groups and clients that used them use `kept`.
+    removed: Vec<u32>,
+}
+
+/// Merges filter lists with the same URL and kind into the one with the lowest id: groups and
+/// clients that used the others use it, it stays on if any was on, and keeps the first name and
+/// comment found. Returns what was merged (empty when there were no duplicates).
+#[utoipa::path(post, path = "/filtering/lists/merge-duplicates", tag = "filtering",
+    responses((status = 200, body = Vec<MergedLists>), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn merge_duplicate_lists(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+) -> ApiResult<Json<Vec<MergedLists>>> {
+    auth.require(Section::Filtering, Access::Delete)?;
+    let (_, merged) = edit(s.server()?, move |f| {
+        let mut merged = Vec::new();
+        for ids in netronym_server::filterlists::duplicate_lists(&f.lists) {
+            let (kept, removed) = (ids[0], ids[1..].to_vec());
+            let gone: Vec<FilterListConfig> = f
+                .lists
+                .iter()
+                .filter(|l| removed.contains(&l.id))
+                .cloned()
+                .collect();
+            if let Some(k) = f.lists.iter_mut().find(|l| l.id == kept) {
+                for g in &gone {
+                    k.enabled |= g.enabled;
+                    if k.name.is_none() {
+                        k.name.clone_from(&g.name);
+                    }
+                    if k.comment.is_none() {
+                        k.comment.clone_from(&g.comment);
+                    }
+                }
+            }
+            f.lists.retain(|l| !removed.contains(&l.id));
+            let policies = std::iter::once(&mut f.config.global)
+                .chain(f.config.groups.iter_mut().map(|g| &mut g.policy))
+                .chain(f.config.clients.iter_mut().map(|c| &mut c.policy));
+            for p in policies {
+                if let Some(lists) = &mut p.lists {
+                    let mut out: Vec<u32> = Vec::with_capacity(lists.len());
+                    for id in lists
+                        .iter()
+                        .map(|&l| if removed.contains(&l) { kept } else { l })
+                    {
+                        if !out.contains(&id) {
+                            out.push(id);
+                        }
+                    }
+                    *lists = out;
+                }
+            }
+            merged.push(MergedLists { kept, removed });
+        }
+        Ok(merged)
+    })
+    .await?;
+    Ok(Json(merged))
 }
 
 #[derive(Deserialize, ToSchema)]

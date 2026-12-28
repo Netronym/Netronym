@@ -101,6 +101,53 @@ fn records_searches_and_summarizes() {
         })
         .unwrap();
     assert_eq!(by_name.entries[0].client, "192.0.2.3");
+    // Wildcards: `*` any characters, `?` one; a whole-value match.
+    let clients = |pattern: &str| -> Vec<String> {
+        let mut c: Vec<String> = s
+            .search(&Search {
+                client: Some(pattern.into()),
+                ..Search::default()
+            })
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| e.client)
+            .collect();
+        c.sort();
+        c.dedup();
+        c
+    };
+    // 192.0.2.4's query is not logged (the fixture's private entry).
+    assert_eq!(
+        clients("192.0.2.*"),
+        ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.5"]
+    );
+    assert_eq!(clients("192.0.2.?"), clients("192.0.2.*"));
+    assert!(
+        clients("192.0.2.").is_empty(),
+        "without a wildcard: exactly"
+    );
+    assert_eq!(clients("tab*"), ["192.0.2.3"], "names too, any case");
+    assert!(clients("10.*").is_empty());
+    let names = |pattern: &str| -> Vec<String> {
+        s.search(&Search {
+            name: Some(pattern.into()),
+            ..Search::default()
+        })
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|e| e.qname)
+        .collect()
+    };
+    assert_eq!(
+        names("*.test"),
+        ["uncounted.test", "100%_sure.test", "ads.test"]
+    );
+    assert_eq!(names("ads.*"), ["ads.test"]);
+    assert!(names("ads*.example").is_empty());
+    assert_eq!(names("100%_*"), ["100%_sure.test"], "% and _ stay literal");
+    assert!(names("1000*").is_empty());
     // Paging.
     let p1 = s
         .search(&Search {
