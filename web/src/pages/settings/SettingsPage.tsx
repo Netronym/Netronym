@@ -1,6 +1,6 @@
 // Settings are netronym.toml's own keys (GET/PATCH /settings). Each field names a path in the
 // configuration; an empty field removes the key so its default applies.
-import { Alert, Badge, Button, Card, Code, Group, JsonInput, NumberInput, SegmentedControl, Select, SimpleGrid, Stack, Tabs, TagsInput, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Badge, Button, Card, Code, Group, JsonInput, NumberInput, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, TextInput, Title } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,6 +9,7 @@ import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { apiFetch, saveBlob } from "../../components/download";
 import { showError, showSaved } from "../../components/util";
+import { ListInput } from "../../components/ListInput";
 
 type Json = Record<string, unknown>;
 
@@ -16,6 +17,8 @@ interface Field {
   path: string[];
   label: string;
   kind: "text" | "number" | "bool" | "list" | "select" | "json";
+  /** Lists: keep the entries A-Z (where the order means nothing). */
+  sort?: boolean;
   options?: string[];
   placeholder?: string;
   description?: string;
@@ -32,7 +35,7 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["dnssec_validation"], label: "Validate DNSSEC", kind: "bool" },
       { path: ["cookies"], label: "DNS Cookies (RFC 7873)", kind: "select", options: ["on", "off", "required"] },
       { path: ["locally_served_zones"], label: "Answer special-use zones locally", kind: "bool", description: "localhost, private reverse zones, home.arpa, .test, ..." },
-      { path: ["trusted_proxies"], label: "Trusted proxies", kind: "list", description: "Load balancers and reverse proxies whose client address is believed" },
+      { path: ["trusted_proxies"], label: "Trusted proxies", kind: "list", sort: true, description: "Load balancers and reverse proxies whose client address is believed" },
       { path: ["update_check", "enabled"], label: "Check for updates daily", kind: "bool", description: "Asks GitHub for the latest release and shows it on the dashboard; nothing is installed" },
       { path: ["update_check", "url"], label: "Update check URL", kind: "text", placeholder: "https://api.github.com/repos/Netronym/Netronym/releases/latest" },
     ],
@@ -47,11 +50,11 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["http", "redirect_to_https"], label: "Redirect HTTP to HTTPS", kind: "bool" },
       { path: ["http", "certificate"], label: "HTTPS certificate (PEM file)", kind: "text", description: "Empty: the Encrypted DNS certificate, else a generated self-signed one" },
       { path: ["http", "private_key"], label: "HTTPS private key (PEM file)", kind: "text" },
-      { path: ["http", "trusted_proxies"], label: "Trusted reverse proxies", kind: "list", placeholder: "127.0.0.1", description: "Their header names the client; X-Forwarded-Proto: https marks secure requests" },
+      { path: ["http", "trusted_proxies"], label: "Trusted reverse proxies", kind: "list", sort: true, placeholder: "127.0.0.1", description: "Their header names the client; X-Forwarded-Proto: https marks secure requests" },
       { path: ["http", "real_ip_header"], label: "Client address header", kind: "text", placeholder: "X-Forwarded-For" },
-      { path: ["http", "metrics_networks"], label: "Metrics without login", kind: "list", placeholder: "10.0.0.5", description: "Networks that may read /api/v1/metrics (Prometheus) without a token" },
+      { path: ["http", "metrics_networks"], label: "Metrics without login", kind: "list", sort: true, placeholder: "10.0.0.5", description: "Networks that may read /api/v1/metrics (Prometheus) without a token" },
       { path: ["http", "acl"], label: "Allowed networks", kind: "list", placeholder: "192.168.0.0/16", description: "Only these may reach the web UI and API; empty: everyone. Careful: you can lock yourself out" },
-      { path: ["http", "frame_ancestors"], label: "Pages that may embed the UI", kind: "list", placeholder: "https://homeassistant.lan:8123" },
+      { path: ["http", "frame_ancestors"], label: "Pages that may embed the UI", kind: "list", sort: true, placeholder: "https://homeassistant.lan:8123" },
       { path: ["http", "login_attempts"], label: "Failed logins before a block", kind: "number", placeholder: "5" },
       { path: ["http", "login_block_secs"], label: "Block time (s)", kind: "number", placeholder: "300" },
       { path: ["http", "headers"], label: "Extra response headers", kind: "json", placeholder: '{ "Strict-Transport-Security": "max-age=31536000" }' },
@@ -65,7 +68,7 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["http", "oidc", "issuer"], label: "Issuer URL", kind: "text", placeholder: "https://id.example.com/realms/lab" },
       { path: ["http", "oidc", "client_id"], label: "Client ID", kind: "text" },
       { path: ["http", "oidc", "client_secret"], label: "Client secret", kind: "text" },
-      { path: ["http", "oidc", "scopes"], label: "Scopes", kind: "list", placeholder: "openid, profile, email, groups" },
+      { path: ["http", "oidc", "scopes"], label: "Scopes", kind: "list", sort: true, placeholder: "openid, profile, email, groups" },
       { path: ["http", "oidc", "username_claim"], label: "Username claim", kind: "text", placeholder: "preferred_username" },
       { path: ["http", "oidc", "groups_claim"], label: "Groups claim", kind: "text", placeholder: "groups" },
       { path: ["http", "oidc", "public_url"], label: "This server's address", kind: "text", placeholder: "https://dns.example.com", description: "For the redirect URI <address>/api/v1/session/oidc/callback; empty: from each request" },
@@ -96,7 +99,7 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["proxy", "address"], label: "Proxy address", kind: "text", placeholder: "127.0.0.1:9050" },
       { path: ["proxy", "username"], label: "Username", kind: "text" },
       { path: ["proxy", "password"], label: "Password", kind: "text" },
-      { path: ["proxy", "bypass"], label: "Bypass", kind: "list", placeholder: "192.168.0.0/16, lan", description: "Reached directly. Default: loopback, link-local and localhost" },
+      { path: ["proxy", "bypass"], label: "Bypass", kind: "list", sort: true, placeholder: "192.168.0.0/16, lan", description: "Reached directly. Default: loopback, link-local and localhost" },
     ],
   },
   {
@@ -114,8 +117,8 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["forwarding", "fallback"], label: "Fallback servers", kind: "list", placeholder: "9.9.9.9", description: "Asked when the forwarders (or resolution from the root) fail" },
       { path: ["forwarding", "private_ptr_upstreams"], label: "Private reverse DNS servers", kind: "list", placeholder: "192.168.1.1", description: "Reverse lookups of private addresses go here (usually the router); they also name clients" },
       { path: ["forwarding", "forward_single_label"], label: "Forward names without a dot", kind: "bool", description: "Off: such names get NXDOMAIN instead of leaking upstream" },
-      { path: ["forwarding", "bogus_nxdomain"], label: "Bogus NXDOMAIN addresses", kind: "list", description: "Answers with these addresses or networks become NXDOMAIN" },
-      { path: ["forwarding", "local_domains"], label: "Local domains", kind: "list", placeholder: "lan, home.arpa", description: "Never forwarded: names under them that zones, rewrites and hosts files here do not answer get NXDOMAIN" },
+      { path: ["forwarding", "bogus_nxdomain"], label: "Bogus NXDOMAIN addresses", kind: "list", sort: true, description: "Answers with these addresses or networks become NXDOMAIN" },
+      { path: ["forwarding", "local_domains"], label: "Local domains", kind: "list", sort: true, placeholder: "lan, home.arpa", description: "Never forwarded: names under them that zones, rewrites and hosts files here do not answer get NXDOMAIN" },
       { path: ["ecs", "enabled"], label: "EDNS Client Subnet", kind: "bool" },
     ],
   },
@@ -151,9 +154,9 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
     id: "access",
     title: "Access",
     fields: [
-      { path: ["access", "allowed_clients"], label: "Allowed clients", kind: "list", placeholder: "192.168.0.0/16", description: "When set, requests from any other client are dropped. Addresses, networks or ClientIDs" },
-      { path: ["access", "disallowed_clients"], label: "Disallowed clients", kind: "list", description: "Requests from these clients are dropped" },
-      { path: ["access", "exempt_clients"], label: "Exempt clients", kind: "list", description: "Never dropped by disallowed clients or blocked questions" },
+      { path: ["access", "allowed_clients"], label: "Allowed clients", kind: "list", sort: true, placeholder: "192.168.0.0/16", description: "When set, requests from any other client are dropped. Addresses, networks or ClientIDs" },
+      { path: ["access", "disallowed_clients"], label: "Disallowed clients", kind: "list", sort: true, description: "Requests from these clients are dropped" },
+      { path: ["access", "exempt_clients"], label: "Exempt clients", kind: "list", sort: true, description: "Never dropped by disallowed clients or blocked questions" },
       { path: ["access", "drop_malformed"], label: "Drop malformed requests", kind: "bool", description: "Requests that do not parse or do not ask one question" },
       {
         path: ["access", "blocked_questions"],
@@ -171,7 +174,7 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["query_log", "enabled"], label: "Query log", kind: "bool" },
       { path: ["query_log", "retention_days"], label: "Keep queries (days)", kind: "number", placeholder: "30", description: "0: until the entry limit" },
       { path: ["query_log", "max_entries"], label: "Keep at most (queries)", kind: "number" },
-      { path: ["query_log", "ignored"], label: "Names not logged or counted", kind: "list", description: "With their subdomains" },
+      { path: ["query_log", "ignored"], label: "Names not logged or counted", kind: "list", sort: true, description: "With their subdomains" },
       { path: ["statistics", "enabled"], label: "Statistics", kind: "bool" },
       { path: ["statistics", "retention_days"], label: "Keep statistics (days)", kind: "number", placeholder: "90" },
       { path: ["log", "dir"], label: "Server log folder", kind: "text", placeholder: "/var/log/netronym", description: "Empty: standard error only (the journal under systemd). Applies after a restart" },
@@ -275,7 +278,7 @@ function FieldInput({ f, value, onChange, disabled }: { f: Field; value: unknown
     case "number":
       return <NumberInput {...common} placeholder={f.placeholder ? `${t("Default")}: ${f.placeholder}` : t("Default")} value={(value as number) ?? ""} onChange={(v) => onChange(v === "" ? null : Number(v))} />;
     case "list":
-      return <TagsInput {...common} placeholder={f.placeholder} value={(value as string[]) ?? []} onChange={(v) => onChange(v.length ? v : null)} clearable />;
+      return <ListInput {...common} sort={f.sort} placeholder={f.placeholder} value={(value as string[]) ?? []} onChange={(v) => onChange(v.length ? v : null)} clearable />;
     case "select":
       return <Select {...common} placeholder={t("Default")} data={f.options ?? []} value={(value as string) ?? null} onChange={(v) => onChange(v)} clearable />;
     case "json":

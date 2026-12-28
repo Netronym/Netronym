@@ -415,6 +415,44 @@ async fn forwarders() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn downloads_resolve_host_names_through_the_forwarders() {
+    let net = Net::start().await;
+    let p = net.pipeline(
+        RecursionSettings {
+            forwarders: vec![net.ns("127.0.0.5")],
+            ..net.settings()
+        },
+        &[],
+    );
+    let resolver = p.recursor().http_settings(0).resolver;
+    let (ip, _) = resolver
+        .resolve("www.other", netronym_client::Ipv6Mode::Disabled)
+        .await
+        .unwrap();
+    assert_eq!(ip.to_string(), "192.0.2.2");
+    assert!(
+        net.seen_by("127.0.0.2").is_empty(),
+        "no iterative resolution when forwarders are set"
+    );
+    resolver
+        .resolve("missing.other", netronym_client::Ipv6Mode::Disabled)
+        .await
+        .unwrap_err();
+
+    // Without forwarders, iterative resolution as before.
+    let p = net.pipeline(net.settings(), &[]);
+    let (ip, _) = p
+        .recursor()
+        .http_settings(0)
+        .resolver
+        .resolve("www.other", netronym_client::Ipv6Mode::Disabled)
+        .await
+        .unwrap();
+    assert_eq!(ip.to_string(), "192.0.2.2");
+    assert!(!net.seen_by("127.0.0.2").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn concurrent_requests_share_one_resolution() {
     let net = Net::start().await;
     let p = net.pipeline(net.settings(), &[]);

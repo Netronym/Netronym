@@ -199,3 +199,43 @@ test("blocked services, pause, dark mode, API token, logout", async ({ page }) =
   await page.getByRole("menuitem", { name: "Log out" }).click();
   await expect(page).toHaveURL(/\/login$/);
 });
+
+test("list fields as text, filter list picker, notifications", async ({ page }) => {
+  await login(page);
+  // A list field switches to one entry per line (for every list field), kept A-Z.
+  await page.getByRole("link", { name: "Groups" }).click();
+  await page.getByRole("main").getByRole("button", { name: "Edit" }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Edit as text, one per line" }).first().click();
+  const networks = dialog.getByRole("textbox", { name: /^Networks/ });
+  await networks.fill("198.51.100.0/24\n10.9.0.0/16\n\n10.9.0.0/16");
+  await networks.blur();
+  await expect(networks).toHaveValue("10.9.0.0/16\n198.51.100.0/24");
+
+  // Filter lists: choose here, pick by checkbox, then paste URLs as text.
+  await dialog.getByText("Choose the filter lists").click();
+  await expect(dialog.getByText(/of \d+ lists chosen/)).toBeVisible();
+  const lists = dialog.getByRole("textbox", { name: /^Filter lists/ });
+  await lists.fill("https://new-list.e2e.test/hosts.txt");
+  await lists.blur();
+  await expect(dialog.getByText("1 URLs are not filter lists yet")).toBeVisible();
+  await dialog.getByRole("button", { name: "Ignore" }).click();
+  await dialog.getByRole("button", { name: "Edit as tags" }).first().click();
+  await expect(dialog.getByRole("button", { name: "Choose all" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  // The bell and the dashboard lead to the notifications page.
+  await page.goto("/notifications");
+  await expect(page.getByRole("heading", { name: "Notifications" })).toBeVisible();
+});
+
+test("the theme button follows the system's dark theme", async ({ browser }) => {
+  const context = await browser.newContext({ colorScheme: "dark" });
+  const page = await context.newPage();
+  await login(page);
+  const html = page.locator("html");
+  await expect(html).toHaveAttribute("data-mantine-color-scheme", "dark");
+  await page.getByRole("button", { name: "Toggle color scheme" }).click();
+  await expect(html).toHaveAttribute("data-mantine-color-scheme", "light");
+  await context.close();
+});

@@ -1,16 +1,33 @@
 // Edits a filtering policy (global, a group's or a client's). Every setting may be left to
 // inherit ("default"), which keeps the TOML file small and the levels meaningful.
-import { Button, Checkbox, CloseButton, Divider, Group, MultiSelect, NumberInput, SegmentedControl, Select, Stack, Switch, TagsInput, Text, Textarea, TextInput } from "@mantine/core";
+import { Button, Checkbox, CloseButton, Divider, Group, NumberInput, SegmentedControl, Select, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../api/client";
+import { FilterListPicker } from "./FilterListPicker";
 import { ServicePicker } from "./ServicePicker";
+import { ListInput } from "./ListInput";
 
 export type Policy = Schemas["Policy"];
 
-/** A three-way switch: inherit, on, off. */
-function Tri({ label, description, value, onChange }: { label: string; description?: string; value?: boolean | null; onChange: (v: boolean | null) => void }) {
+/**
+ * A three-way switch: inherit, on, off. At the global level (`inherits` false) there is nothing
+ * to inherit: on or off, with unset meaning the default (on), which is saved as unset.
+ */
+function Tri({
+  label,
+  description,
+  value,
+  onChange,
+  inherits = true,
+}: {
+  label: string;
+  description?: string;
+  value?: boolean | null;
+  onChange: (v: boolean | null) => void;
+  inherits?: boolean;
+}) {
   const { t } = useTranslation();
   return (
     <Group justify="space-between" wrap="nowrap" align="flex-start">
@@ -26,11 +43,11 @@ function Tri({ label, description, value, onChange }: { label: string; descripti
       </div>
       <SegmentedControl
         size="xs"
-        value={value == null ? "inherit" : value ? "on" : "off"}
-        onChange={(v) => onChange(v === "inherit" ? null : v === "on")}
+        value={value == null ? (inherits ? "inherit" : "on") : value ? "on" : "off"}
+        onChange={(v) => onChange(v === "inherit" || (!inherits && v === "on") ? null : v === "on")}
         data={[
-          { value: "inherit", label: t("Inherit") },
-          { value: "on", label: t("On") },
+          ...(inherits ? [{ value: "inherit", label: t("Inherit") }] : []),
+          { value: "on", label: inherits ? t("On") : t("On (default)") },
           { value: "off", label: t("Off") },
         ]}
       />
@@ -150,7 +167,7 @@ export function ScheduleEditor({ value, onChange }: { value: Schedule | null; on
             onChange={(e) => onChange({ ...value, time_zone: e.currentTarget.value || null })}
           />
           {DAYS.map((d) => (
-            <TagsInput
+            <ListInput sort
               key={d}
               label={t(d)}
               placeholder="17:00-21:00"
@@ -222,20 +239,31 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
   return (
     <Stack gap="md">
       <Tri
+        inherits={inherits}
         label={t("Filtering")}
         description={t("Filter lists, custom rules, rewrites and hosts files")}
         value={value.filtering}
         onChange={(filtering) => set({ filtering })}
       />
-      <MultiSelect
-        label={t("Filter lists")}
-        description={inherits ? t("Empty: inherit. The lists that apply to these clients.") : t("Empty: every enabled list.")}
-        data={(lists.data ?? []).map((l) => ({ value: String(l.id), label: `${l.name ?? l.url} (${l.kind})` }))}
-        value={(value.lists ?? []).map(String)}
-        onChange={(v) => set({ lists: v.length ? v.map(Number) : null })}
-        clearable
-        searchable
-      />
+      <Stack gap={6}>
+        <SegmentedControl
+          size="xs"
+          value={value.lists ? "here" : "inherit"}
+          onChange={(v) => set({ lists: v === "here" ? (lists.data ?? []).filter((l) => l.enabled !== false).map((l) => l.id) : null })}
+          data={[
+            { value: "inherit", label: inherits ? t("Inherit the filter lists") : t("Every enabled list") },
+            { value: "here", label: t("Choose the filter lists") },
+          ]}
+          style={{ alignSelf: "flex-start" }}
+        />
+        {value.lists ? (
+          <FilterListPicker value={value.lists} onChange={(ids) => set({ lists: ids })} />
+        ) : (
+          <Text size="xs" c="dimmed">
+            {inherits ? t("These clients use the filter lists of the level above.") : t("Every enabled filter list applies.")}
+          </Text>
+        )}
+      </Stack>
       <Textarea
         label={t("Custom rules")}
         description={t("One per line, in AdGuard syntax; added to the inherited rules.")}
@@ -295,8 +323,8 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         value={value.blocked_response_ttl ?? ""}
         onChange={(v) => set({ blocked_response_ttl: v === "" ? null : Number(v) })}
       />
-      <Tri label={t("Extended DNS Error")} description={t("Blocked answers say \"Blocked\" (RFC 8914)")} value={value.extended_error} onChange={(extended_error) => set({ extended_error })} />
-      <Tri label={t("Blocking report")} description={t("TXT queries for blocked names say which rule blocked them")} value={value.blocking_report} onChange={(blocking_report) => set({ blocking_report })} />
+      <Tri inherits={inherits} label={t("Extended DNS Error")} description={t("Blocked answers say \"Blocked\" (RFC 8914)")} value={value.extended_error} onChange={(extended_error) => set({ extended_error })} />
+      <Tri inherits={inherits} label={t("Blocking report")} description={t("TXT queries for blocked names say which rule blocked them")} value={value.blocking_report} onChange={(blocking_report) => set({ blocking_report })} />
       <Divider label={t("Blocked services")} labelPosition="left" />
       {inherits && (
         <SegmentedControl
@@ -356,7 +384,7 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         </>
       )}
       <Divider label={t("Upstreams")} labelPosition="left" />
-      <TagsInput
+      <ListInput
         label={t("Custom upstream servers")}
         description={t("Resolve these clients' queries through these servers instead (e.g. 1.1.1.1, tls://dns.quad9.net). Empty: inherit.")}
         value={value.upstreams ?? []}
@@ -375,8 +403,8 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         {(v, up) => (
           <>
             <TextInput label={t("NAT64 prefix")} placeholder="64:ff9b::/96" value={v.prefix ?? ""} onChange={(e) => up({ prefix: e.currentTarget.value })} />
-            <TagsInput label={t("IPv4 addresses never mapped")} value={v.exclude_ipv4 ?? []} onChange={(exclude_ipv4) => up({ exclude_ipv4 })} />
-            <TagsInput label={t("AAAA answers treated as missing")} value={v.exclude_ipv6 ?? []} onChange={(exclude_ipv6) => up({ exclude_ipv6 })} />
+            <ListInput sort label={t("IPv4 addresses never mapped")} value={v.exclude_ipv4 ?? []} onChange={(exclude_ipv4) => up({ exclude_ipv4 })} />
+            <ListInput sort label={t("AAAA answers treated as missing")} value={v.exclude_ipv6 ?? []} onChange={(exclude_ipv6) => up({ exclude_ipv6 })} />
           </>
         )}
       </FeatureMode>
@@ -390,8 +418,8 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
       >
         {(v, up) => (
           <>
-            <TagsInput label={t("Private networks")} value={v.private_networks ?? []} onChange={(private_networks) => up({ private_networks })} />
-            <TagsInput label={t("Domains allowed private addresses")} value={v.private_domains ?? []} onChange={(private_domains) => up({ private_domains })} />
+            <ListInput sort label={t("Private networks")} value={v.private_networks ?? []} onChange={(private_networks) => up({ private_networks })} />
+            <ListInput sort label={t("Domains allowed private addresses")} value={v.private_domains ?? []} onChange={(private_domains) => up({ private_domains })} />
           </>
         )}
       </FeatureMode>
@@ -407,8 +435,8 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
           <>
             <NumberInput label={t("TTL of the empty answer (seconds)")} min={0} value={v.ttl ?? 30} onChange={(n) => up({ ttl: Number(n) || 0 })} />
             <Switch label={t("Leave hosted zones alone")} checked={v.bypass_local_zones ?? false} onChange={(e) => up({ bypass_local_zones: e.currentTarget.checked })} />
-            <TagsInput label={t("Domains never filtered")} value={v.bypass_domains ?? []} onChange={(bypass_domains) => up({ bypass_domains })} />
-            <TagsInput label={t("Only these domains")} description={t("Empty: every domain")} value={v.filter_domains ?? []} onChange={(filter_domains) => up({ filter_domains })} />
+            <ListInput sort label={t("Domains never filtered")} value={v.bypass_domains ?? []} onChange={(bypass_domains) => up({ bypass_domains })} />
+            <ListInput sort label={t("Only these domains")} description={t("Empty: every domain")} value={v.filter_domains ?? []} onChange={(filter_domains) => up({ filter_domains })} />
           </>
         )}
       </FeatureMode>
@@ -428,8 +456,8 @@ export function PolicyEditor({ value, onChange, inherits = true }: { value: Poli
         )}
       </FeatureMode>
       <Divider label={t("Logging")} labelPosition="left" />
-      <Tri label={t("Query log")} value={value.query_log} onChange={(query_log) => set({ query_log })} />
-      <Tri label={t("Statistics")} value={value.statistics} onChange={(statistics) => set({ statistics })} />
+      <Tri inherits={inherits} label={t("Query log")} value={value.query_log} onChange={(query_log) => set({ query_log })} />
+      <Tri inherits={inherits} label={t("Statistics")} value={value.statistics} onChange={(statistics) => set({ statistics })} />
     </Stack>
   );
 }

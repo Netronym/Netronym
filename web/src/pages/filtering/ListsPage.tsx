@@ -4,6 +4,7 @@ import { useDisclosure } from "@mantine/hooks";
 import { IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
@@ -27,6 +28,10 @@ export function ListsPage() {
   const lists = useQuery({ queryKey: ["lists"], queryFn: () => unwrap(api.GET("/filtering/lists")) });
   const [opened, { open, close }] = useDisclosure();
   const [editing, setEditing] = useState<List | null>(null);
+  const [params, setParams] = useSearchParams();
+  const failedOnly = params.get("failed") === "1";
+  const failedCount = (lists.data ?? []).filter((l) => l.error).length;
+  const shown = (lists.data ?? []).filter((l) => !failedOnly || l.error);
   const form = useForm({
     initialValues: { name: "", url: "", kind: "block" as "block" | "allow", enabled: true, comment: "" },
     validate: { url: (v) => (v.trim() ? null : t("Enter a URL or a file path")) },
@@ -65,7 +70,10 @@ export function ListsPage() {
     onSuccess: (r) => {
       changed();
       const failed = r.filter((x) => x.outcome === "failed");
-      if (failed.length) showError(failed.map((f) => `${f.id}: ${f.error}`).join("; "));
+      if (failed.length)
+        showError(
+          t("{{n}} of {{total}} lists failed, e.g. #{{id}}: {{error}}", { n: failed.length, total: r.length, id: failed[0].id, error: failed[0].error ?? "" }),
+        );
       else showSaved(t("{{n}} lists checked, {{u}} updated", { n: r.length, u: r.filter((x) => x.outcome === "updated").length }));
     },
     onError: showError,
@@ -92,6 +100,17 @@ export function ListsPage() {
           )
         }
       />
+      {(failedCount > 0 || failedOnly) && (
+        <SegmentedControl
+          mb="sm"
+          value={failedOnly ? "failed" : "all"}
+          onChange={(v) => setParams(v === "failed" ? { failed: "1" } : {}, { replace: true })}
+          data={[
+            { value: "all", label: t("All ({{n}})", { n: lists.data?.length ?? 0 }) },
+            { value: "failed", label: t("Failed ({{n}})", { n: failedCount }) },
+          ]}
+        />
+      )}
       <Table.ScrollContainer minWidth={760}>
         <Table striped highlightOnHover>
           <Table.Thead>
@@ -105,7 +124,7 @@ export function ListsPage() {
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {(lists.data ?? []).map((l) => (
+            {shown.map((l) => (
               <Table.Tr key={l.id}>
                 <Table.Td>
                   <Switch checked={l.enabled ?? true} disabled={!modify} onChange={() => toggle.mutate(l)} aria-label={t("Enabled")} />

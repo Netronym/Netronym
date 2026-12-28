@@ -620,16 +620,33 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
         );
     }
     let filtering = server.reloader.config().filtering;
-    for l in filtering.lists.iter().filter(|l| l.enabled) {
-        if let Some(e) = server.filters.store().meta(l.id).and_then(|m| m.error) {
-            let name = l.name.clone().unwrap_or_else(|| l.url.clone());
-            add(
-                Level::Warning,
-                "filter_list_failed",
-                format!("Filter list {name} could not be refreshed: {e}"),
-                Some("/filtering/lists"),
-            );
-        }
+    let failed: Vec<(String, String)> = filtering
+        .lists
+        .iter()
+        .filter(|l| l.enabled)
+        .filter_map(|l| {
+            let e = server.filters.store().meta(l.id).and_then(|m| m.error)?;
+            Some((l.name.clone().unwrap_or_else(|| l.url.clone()), e))
+        })
+        .collect();
+    match failed.as_slice() {
+        [] => {}
+        [(name, e)] => add(
+            Level::Warning,
+            "filter_list_failed",
+            format!("Filter list {name} could not be refreshed: {e}"),
+            Some("/filtering/lists?failed=1"),
+        ),
+        [(name, e), ..] => add(
+            Level::Warning,
+            "filter_list_failed",
+            format!(
+                "{} of {} filter lists could not be refreshed, e.g. {name}: {e}",
+                failed.len(),
+                filtering.lists.iter().filter(|l| l.enabled).count()
+            ),
+            Some("/filtering/lists?failed=1"),
+        ),
     }
     let host = HostInfo::read(&server.data_dir);
     if let (Some(free), Some(total)) = (host.disk_free_bytes, host.disk_total_bytes)

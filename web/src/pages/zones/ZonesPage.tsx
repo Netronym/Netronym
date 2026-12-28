@@ -1,4 +1,4 @@
-import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Switch, Table, TagsInput, Text, Textarea, TextInput } from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Switch, Table, Text, Textarea, TextInput } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useDisclosure } from "@mantine/hooks";
 import { IconSearch } from "@tabler/icons-react";
@@ -10,6 +10,7 @@ import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../../components/util";
+import { ListInput } from "../../components/ListInput";
 
 export const KINDS: { value: Schemas["Kind"]; label: string }[] = [
   { value: "primary", label: "Primary" },
@@ -75,7 +76,7 @@ function NewZoneModal({ opened, onClose }: { opened: boolean; onClose: () => voi
           <Select label={t("Type")} data={KINDS.map((k) => ({ value: k.value, label: t(k.label) }))} allowDeselect={false} {...form.getInputProps("kind")} />
           {TRANSFERRED.includes(kind) && (
             <>
-              <TagsInput label={t("Primary name servers")} placeholder="192.0.2.1, ns1.example.com:53" {...form.getInputProps("primaries")} />
+              <ListInput label={t("Primary name servers")} placeholder="192.0.2.1, ns1.example.com:53" value={form.values.primaries} onChange={(v) => form.setFieldValue("primaries", v)} />
               {kind !== "secondary_forwarder" && kind !== "secondary_catalog" && (
                 <Switch label={t("Create even if the primary does not answer now")} {...form.getInputProps("ignore_soa_failure", { type: "checkbox" })} />
               )}

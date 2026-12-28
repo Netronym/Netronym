@@ -1,4 +1,4 @@
-import { Badge, Button, Drawer, Group, Select, Stack, Switch, Table, TagsInput, Text, Textarea, TextInput, Title } from "@mantine/core";
+import { Badge, Button, Drawer, Group, Select, Stack, Switch, Table, Text, Textarea, TextInput, Title } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -10,6 +10,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy } from "../../components/PolicyEditor";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 import { policyOf, policySummary } from "./GroupsPage";
+import { ListInput } from "../../components/ListInput";
 
 type Client = Schemas["ClientConfig"];
 type RuntimeClient = Schemas["RuntimeClientInfo"];
@@ -232,7 +233,7 @@ export function ClientsPage() {
             onChange={(e) => setDraft({ ...draft, enabled: e.currentTarget.checked })}
           />
           <Textarea label={t("Comment")} autosize minRows={1} value={draft.comment ?? ""} onChange={(e) => setDraft({ ...draft, comment: e.currentTarget.value })} />
-          <TagsInput
+          <ListInput sort
             label={t("Identifiers")}
             description={t("IP addresses, networks, MAC addresses, ClientIDs or host:name")}
             placeholder="192.168.1.20, aa:bb:cc:dd:ee:ff, laptop, host:laptop.home.arpa"
@@ -247,7 +248,7 @@ export function ClientsPage() {
             onChange={(group) => setDraft({ ...draft, group })}
             clearable
           />
-          <TagsInput label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
+          <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
           <PolicyEditor value={policyOf(draft)} onChange={(p) => setDraft({ name: draft.name, ids: draft.ids, group: draft.group, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
           <Group justify="flex-end" mt="md">
             <Button variant="default" onClick={close}>

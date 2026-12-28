@@ -1,6 +1,6 @@
 // Clustering: create a cluster with this node as its primary or join one as a secondary, see
 // the nodes, remove secondaries, leave or delete the cluster.
-import { Alert, Badge, Button, Card, Checkbox, Code, Group, NumberInput, PasswordInput, Stack, Table, Tabs, TagsInput, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Badge, Button, Card, Checkbox, Code, Group, NumberInput, PasswordInput, Stack, Table, Tabs, Text, TextInput, Title } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -10,6 +10,7 @@ import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../../components/util";
+import { ListInput } from "../../components/ListInput";
 
 type Status = Schemas["ClusterStatus"];
 
@@ -43,7 +44,7 @@ function CreateForm({ onCreated }: { onCreated: (s: Status) => void }) {
         <TextInput label={t("Cluster domain")} required placeholder="cluster.example" description={t("A zone naming the nodes is created for it")} value={domain} onChange={(e) => setDomain(e.currentTarget.value)} />
         <TextInput label={t("Node name")} placeholder={t("The first label of the server domain")} description={fullName && t("This node will be {{name}}", { name: fullName })} value={nodeName} onChange={(e) => setNodeName(e.currentTarget.value)} />
         <TextInput label={t("Web service URL")} required placeholder="https://ns1.cluster.example:8453/" description={t("HTTPS, as the other nodes reach this node")} value={url} onChange={(e) => setUrl(e.currentTarget.value)} />
-        <TagsInput label={t("Addresses")} required placeholder="192.0.2.1" description={t("The addresses the other nodes reach this node on for zone transfers and NOTIFY")} value={addresses} onChange={setAddresses} />
+        <ListInput label={t("Addresses")} required placeholder="192.0.2.1" description={t("The addresses the other nodes reach this node on for zone transfers and NOTIFY")} value={addresses} onChange={setAddresses} />
         <Group>
           <Button loading={create.isPending} disabled={!domain.trim() || !url.trim() || addresses.length === 0} onClick={() => create.mutate()}>
             {t("Create cluster")}
@@ -109,7 +110,7 @@ function JoinForm({ onJoined }: { onJoined: (s: Status) => void }) {
         </Group>
         <TextInput label={t("Node name")} placeholder={t("The first label of the server domain")} value={nodeName} onChange={(e) => setNodeName(e.currentTarget.value)} />
         <TextInput label={t("Web service URL")} required placeholder="https://ns2.cluster.example:8453/" description={t("HTTPS, as the other nodes reach this node")} value={url} onChange={(e) => setUrl(e.currentTarget.value)} />
-        <TagsInput label={t("Addresses")} required placeholder="192.0.2.2" description={t("The addresses the other nodes reach this node on for zone transfers and NOTIFY")} value={addresses} onChange={setAddresses} />
+        <ListInput label={t("Addresses")} required placeholder="192.0.2.2" description={t("The addresses the other nodes reach this node on for zone transfers and NOTIFY")} value={addresses} onChange={setAddresses} />
         <Group>
           <Button loading={join.isPending} disabled={!ready} onClick={() => join.mutate()}>
             {t("Join cluster")}
@@ -153,7 +154,7 @@ function NodeSettings({ status }: { status: Status }) {
       </Title>
       <Stack>
         <TextInput label={t("Web service URL")} description={t("How the other nodes reach this node")} value={url} onChange={(e) => setUrl(e.currentTarget.value)} />
-        <TagsInput label={t("Addresses")} description={t("For zone transfers and NOTIFY between the nodes")} value={addresses} onChange={setAddresses} />
+        <ListInput label={t("Addresses")} description={t("For zone transfers and NOTIFY between the nodes")} value={addresses} onChange={setAddresses} />
         {primary && (
           <NumberInput
             label={t("Heartbeat interval (seconds)")}

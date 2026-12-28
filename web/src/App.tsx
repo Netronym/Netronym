@@ -17,6 +17,7 @@ import { RewritesPage } from "./pages/filtering/RewritesPage";
 import { ClientsPage } from "./pages/filtering/ClientsPage";
 import { GroupsPage } from "./pages/filtering/GroupsPage";
 import { ServicesPage } from "./pages/filtering/ServicesPage";
+import { NotificationsPage } from "./pages/NotificationsPage";
 import { CheckPage } from "./pages/filtering/CheckPage";
 import { FilterSettingsPage } from "./pages/filtering/FilterSettingsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
@@ -69,6 +70,7 @@ export function App() {
         <Route index element={<DashboardPage />} />
         <Route path="querylog" element={<QueryLogPage />} />
         <Route path="logs" element={<ServerLogPage />} />
+        <Route path="notifications" element={<NotificationsPage />} />
         <Route path="dhcp" element={<DhcpPage />} />
         <Route path="cache" element={<CachePage />} />
         <Route path="setup-guide" element={<SetupGuidePage />} />

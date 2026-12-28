@@ -225,6 +225,8 @@ pub struct ListStore {
 }
 
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(3600);
+/// Lists downloaded at once.
+const PARALLEL_DOWNLOADS: usize = 4;
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -307,31 +309,45 @@ impl ListStore {
         }
     }
 
-    /// Refreshes the enabled lists that are due (all of them with `force`), or only `only`.
+    /// Refreshes the enabled lists that are due (all of them with `force`), or only `only`,
+    /// a few at a time. The report keeps the lists' order.
     pub async fn refresh(
         &self,
         http: &HttpSettings,
         force: bool,
         only: Option<&[u32]>,
     ) -> Vec<(u32, RefreshOutcome)> {
-        let mut out = Vec::new();
+        use futures_util::stream::{self, StreamExt};
+        let mut work = Vec::new();
         for l in &self.lists {
             if only.is_some_and(|ids| !ids.contains(&l.id)) || (only.is_none() && !l.enabled) {
                 continue;
             }
-            let outcome = self.refresh_one(l, http, force).await;
-            match &outcome {
-                RefreshOutcome::Failed(e) => {
-                    tracing::warn!(list = l.id, url = %l.url, error = %e, "filter list refresh failed")
-                }
-                RefreshOutcome::Updated { rule_lines } => {
-                    tracing::info!(list = l.id, rule_lines, "filter list updated")
-                }
-                _ => {}
-            }
-            out.push((l.id, outcome));
+            work.push(self.refresh_logged(l, http, force));
         }
-        out
+        stream::iter(work)
+            .buffered(PARALLEL_DOWNLOADS)
+            .collect()
+            .await
+    }
+
+    async fn refresh_logged(
+        &self,
+        l: &FilterListConfig,
+        http: &HttpSettings,
+        force: bool,
+    ) -> (u32, RefreshOutcome) {
+        let outcome = self.refresh_one(l, http, force).await;
+        match &outcome {
+            RefreshOutcome::Failed(e) => {
+                tracing::warn!(list = l.id, url = %l.url, error = %e, "filter list refresh failed")
+            }
+            RefreshOutcome::Updated { rule_lines } => {
+                tracing::info!(list = l.id, rule_lines, "filter list updated")
+            }
+            _ => {}
+        }
+        (l.id, outcome)
     }
 
     async fn refresh_one(

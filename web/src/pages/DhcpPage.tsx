@@ -1,6 +1,6 @@
 // DHCP: the on/off switch, scopes (an editor for the common fields plus JSON for the rest) and
 // leases (remove, reserve).
-import { ActionIcon, Alert, Badge, Button, Card, Code, Drawer, Group, JsonInput, NumberInput, SimpleGrid, Stack, Switch, Table, TagsInput, Text, Textarea, TextInput, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Button, Card, Code, Drawer, Group, JsonInput, NumberInput, SimpleGrid, Stack, Switch, Table, Text, Textarea, TextInput, Title, Tooltip } from "@mantine/core";
 import { IconLock, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -10,6 +10,7 @@ import { api, unwrap, type Schemas } from "../api/client";
 import { useAuth } from "../auth";
 import { PageHeader } from "../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../components/util";
+import { ListInput } from "../components/ListInput";
 
 type Scope = Schemas["ScopeConfig"];
 type Reservation = Schemas["Reservation"];
@@ -79,7 +80,7 @@ function ScopeEditor({ initial, onClose }: { initial: Scope | null; onClose: () 
         <NumberInput label={t("Lease time (hours)")} placeholder="24" min={1} value={s.lease_hours ?? ""} onChange={(v) => set({ lease_hours: v === "" ? undefined : Number(v) })} />
         <TextInput label={t("Router")} placeholder="192.168.1.1" value={s.router ?? ""} onChange={(e) => set({ router: e.currentTarget.value || null })} />
       </SimpleGrid>
-      <TagsInput
+      <ListInput
         label={t("DNS servers")}
         description={t("Empty: this server")}
         value={s.dns_servers ?? []}
@@ -87,7 +88,7 @@ function ScopeEditor({ initial, onClose }: { initial: Scope | null; onClose: () 
       />
       <SimpleGrid cols={2}>
         <TextInput label={t("Domain name")} description={t("Clients are registered in DNS as <host>.<domain>")} placeholder="home.arpa" value={s.domain_name ?? ""} onChange={(e) => set({ domain_name: e.currentTarget.value || null })} />
-        <TagsInput label={t("Domain search list")} value={s.domain_search ?? []} onChange={(v) => set({ domain_search: v })} />
+        <ListInput label={t("Domain search list")} value={s.domain_search ?? []} onChange={(v) => set({ domain_search: v })} />
       </SimpleGrid>
       <Textarea label={t("Excluded addresses")} description={t("One range per line: first - last")} autosize minRows={2} styles={{ input: { fontFamily: "monospace" } }} value={exclusions} onChange={(e) => setExclusions(e.currentTarget.value)} />
       <div>

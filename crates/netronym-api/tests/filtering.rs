@@ -238,6 +238,49 @@ async fn lists_groups_clients_and_check() {
         .call("POST", "/filtering/lists/refresh", Some(json!({"id": 1})))
         .await;
     assert_eq!(report[0]["outcome"], "unchanged");
+
+    // Failed lists: one message for one list, a single grouped message for several.
+    let failed = |v: &serde_json::Value| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["code"] == "filter_list_failed")
+            .map(|m| m["text"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    for (i, name) in ["Gone", "Also gone"].iter().enumerate() {
+        let (status, v) = e
+            .call(
+                "POST",
+                "/filtering/lists",
+                Some(json!({"name": name, "url": format!("lists/missing-{i}.txt")})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{v}");
+        assert!(v["error"].is_string(), "{v}");
+        let (_, v) = e.call("GET", "/messages", None).await;
+        let texts = failed(&v);
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        if i == 0 {
+            assert!(
+                texts[0].starts_with("Filter list Gone could not be refreshed"),
+                "{texts:?}"
+            );
+        } else {
+            assert!(
+                texts[0].starts_with("2 of 3 filter lists could not be refreshed"),
+                "{texts:?}"
+            );
+        }
+    }
+    for id in [3, 4] {
+        assert_eq!(
+            e.call("DELETE", &format!("/filtering/lists/{id}"), None)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+    }
     assert_eq!(
         e.call("GET", "/filtering/lists/9", None).await.0,
         StatusCode::NOT_FOUND

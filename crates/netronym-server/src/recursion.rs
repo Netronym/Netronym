@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use netronym_client::{ClientSettings, DnsClient, NameServerAddress, Protocol};
+use netronym_client::{ClientError, ClientSettings, DnsClient, NameServerAddress, Protocol};
 use netronym_proto::edns::{ClientSubnet, Edns, EdnsOption};
 use netronym_proto::net::{AccessControl, Subnet, is_address_allowed, is_private_ip};
 use netronym_proto::rdata::{ForwarderProxyType, Fwd, TransportProtocol};
@@ -468,6 +468,81 @@ fn is_positive(rcode: Rcode) -> bool {
 /// the list afresh.
 const MAX_FWD_CLIENTS: usize = 1024;
 
+/// Resolves download host names through the recursor's usual route (forwarders, else
+/// iterative resolution), like a client's query.
+struct DownloadResolver {
+    cache: Arc<ServerResolverCache>,
+    /// Before the recursor is shared ([`Recursor::init`]).
+    fallback: Arc<dyn netronym_client::HostResolver>,
+}
+
+impl std::fmt::Debug for DownloadResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DownloadResolver").finish_non_exhaustive()
+    }
+}
+
+impl netronym_client::HostResolver for DownloadResolver {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        ipv6: netronym_client::Ipv6Mode,
+    ) -> netronym_client::resolve::BoxFuture<'a, Result<(IpAddr, u32), ClientError>> {
+        Box::pin(async move {
+            let Some(recursor) = self.cache.recursor.get().and_then(Weak::upgrade) else {
+                return self.fallback.resolve(host, ipv6).await;
+            };
+            let err = |reason: String| ClientError::NameServerLookup {
+                host: host.to_string(),
+                reason,
+            };
+            if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+                return Ok((ip, netronym_client::address::IP_ENDPOINT_DEFAULT_TTL));
+            }
+            let name =
+                Name::from_api_str(host.trim_end_matches('.')).map_err(|e| err(e.to_string()))?;
+            let mut types = Vec::new();
+            if ipv6 != netronym_client::Ipv6Mode::Disabled {
+                types.push(Rtype::AAAA);
+            }
+            types.push(Rtype::A);
+            let mut last = "no IP address was found".to_string();
+            for t in types {
+                let request = Message::query(0, Question::new(name.clone(), t));
+                let Some(r) = recursor
+                    .recursive_resolve(
+                        &request,
+                        IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                        Route::Default,
+                        Arc::new(ResolverContext::default()),
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                if r.rcode != Rcode::NOERROR {
+                    last = format!("{}", r.rcode);
+                    continue;
+                }
+                let found = r.answers.iter().find_map(|a| match &a.rdata {
+                    netronym_proto::Rdata::A(x) if t == Rtype::A => Some((IpAddr::V4(*x), a.ttl)),
+                    netronym_proto::Rdata::Aaaa(x) if t == Rtype::AAAA => {
+                        Some((IpAddr::V6(*x), a.ttl))
+                    }
+                    _ => None,
+                });
+                if let Some((ip, ttl)) = found {
+                    return Ok((
+                        ip,
+                        ttl.max(netronym_client::address::IP_ENDPOINT_DEFAULT_TTL),
+                    ));
+                }
+            }
+            Err(err(last))
+        })
+    }
+}
+
 /// The server's recursive resolver.
 pub struct Recursor {
     settings: RecursionSettings,
@@ -526,17 +601,27 @@ fn masked(address: IpAddr, prefix: u8) -> ClientSubnet {
 }
 
 impl Recursor {
-    /// Settings for HTTP downloads (filter lists): the forwarders' TLS, proxy, IPv6 mode and
-    /// name resolution.
     /// The outbound client settings (TLS roots, proxy, IPv6 mode) forwarders use.
     pub fn client_settings(&self) -> &ClientSettings {
         &self.client_settings
     }
 
+    /// Settings for HTTP downloads (filter lists, apps, update checks): the forwarders' TLS,
+    /// proxy and IPv6 mode. Host names are resolved like clients' queries, through the
+    /// forwarders when there are any, so downloads work where only they can reach the internet.
     pub fn http_settings(&self, max_size: usize) -> netronym_client::http::HttpSettings {
+        let resolver: Arc<dyn netronym_client::HostResolver> =
+            if self.client_settings.proxy.is_some() {
+                self.client_settings.resolver.clone()
+            } else {
+                Arc::new(DownloadResolver {
+                    cache: self.resolver_cache.clone(),
+                    fallback: self.host_resolver.clone(),
+                })
+            };
         netronym_client::http::HttpSettings {
             tls: self.client_settings.tls.clone(),
-            resolver: self.client_settings.resolver.clone(),
+            resolver,
             ipv6_mode: self.client_settings.ipv6_mode,
             proxy: self.client_settings.proxy.clone(),
             timeout: std::time::Duration::from_secs(120),

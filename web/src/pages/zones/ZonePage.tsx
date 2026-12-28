@@ -1,6 +1,4 @@
-import {
-  ActionIcon, Alert, Anchor, Autocomplete, Badge, Button, Card, Checkbox, Code, Group, Modal, NumberInput, Select, SimpleGrid, Stack, Switch, Table, Tabs, TagsInput, Text, Textarea, TextInput, Title, Tooltip,
-} from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Autocomplete, Badge, Button, Card, Checkbox, Code, Group, Modal, NumberInput, Select, SimpleGrid, Stack, Switch, Table, Tabs, Text, Textarea, TextInput, Title, Tooltip } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowsExchange, IconCopy, IconDownload, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
@@ -16,6 +14,7 @@ import { apiFetch, saveBlob } from "../../components/download";
 import { PageHeader } from "../../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 import { kindLabel } from "./ZonesPage";
+import { ListInput } from "../../components/ListInput";
 
 type Record = Schemas["RecordOut"];
 type Zone = Schemas["ZoneDetails"];
@@ -113,7 +112,7 @@ function RecordModal({ zone, record, opened, onClose }: { zone: string; record: 
             <TextInput label={t("Data")} description={t("As in a zone file, e.g. 192.0.2.1, 10 mail, \"text\"")} styles={{ input: { fontFamily: "monospace" } }} {...form.getInputProps("rdata")} />
           )}
           {form.values.type === "NS" && (
-            <TagsInput label={t("Glue addresses")} description={t("The name server's addresses, when it is inside this zone")} placeholder="192.0.2.53" {...form.getInputProps("glue")} />
+            <ListInput sort label={t("Glue addresses")} description={t("The name server's addresses, when it is inside this zone")} placeholder="192.0.2.53" value={form.values.glue} onChange={(v) => form.setFieldValue("glue", v)} />
           )}
           {(form.values.type === "SVCB" || form.values.type === "HTTPS") && (
             <Group>
@@ -296,26 +295,26 @@ function OptionsTab({ zone, editable }: { zone: Zone; editable: boolean }) {
       <Card withBorder>
         <Stack>
           <Select label={t("Query access")} data={QUERY_ACCESS} value={value("query_access", o.query_access)} onChange={(v) => set({ query_access: v })} disabled={!editable} />
-          <TagsInput label={t("Query access networks")} description={t("For the network ACL options; ! denies (e.g. 192.168.0.0/16, !192.168.1.1)")} value={value("query_access_acl", o.query_access_acl)} onChange={(v) => set({ query_access_acl: v })} disabled={!editable} />
+          <ListInput label={t("Query access networks")} description={t("For the network ACL options; ! denies (e.g. 192.168.0.0/16, !192.168.1.1)")} value={value("query_access_acl", o.query_access_acl)} onChange={(v) => set({ query_access_acl: v })} disabled={!editable} />
           {!transferred || zone.kind === "secondary" ? (
             <>
               <Select label={t("Zone transfer")} data={TRANSFER} value={value("zone_transfer", o.zone_transfer)} onChange={(v) => set({ zone_transfer: v })} disabled={!editable} />
-              <TagsInput label={t("Zone transfer networks")} value={value("zone_transfer_acl", o.zone_transfer_acl)} onChange={(v) => set({ zone_transfer_acl: v })} disabled={!editable} />
-              <TagsInput label={t("Zone transfer TSIG keys")} value={value("zone_transfer_tsig_key_names", o.zone_transfer_tsig_key_names)} onChange={(v) => set({ zone_transfer_tsig_key_names: v })} disabled={!editable} />
+              <ListInput label={t("Zone transfer networks")} value={value("zone_transfer_acl", o.zone_transfer_acl)} onChange={(v) => set({ zone_transfer_acl: v })} disabled={!editable} />
+              <ListInput sort label={t("Zone transfer TSIG keys")} value={value("zone_transfer_tsig_key_names", o.zone_transfer_tsig_key_names)} onChange={(v) => set({ zone_transfer_tsig_key_names: v })} disabled={!editable} />
               <Select label={t("NOTIFY")} data={NOTIFY} value={value("notify", o.notify)} onChange={(v) => set({ notify: v })} disabled={!editable} />
-              <TagsInput label={t("NOTIFY name servers")} value={value("notify_name_servers", o.notify_name_servers)} onChange={(v) => set({ notify_name_servers: v })} disabled={!editable} />
+              <ListInput label={t("NOTIFY name servers")} value={value("notify_name_servers", o.notify_name_servers)} onChange={(v) => set({ notify_name_servers: v })} disabled={!editable} />
             </>
           ) : null}
           {zone.kind === "primary" && (
             <>
               <Select label={t("Dynamic updates (RFC 2136)")} data={TRANSFER} value={value("update", o.update)} onChange={(v) => set({ update: v })} disabled={!editable} />
-              <TagsInput label={t("Dynamic update networks")} value={value("update_acl", o.update_acl)} onChange={(v) => set({ update_acl: v })} disabled={!editable} />
+              <ListInput label={t("Dynamic update networks")} value={value("update_acl", o.update_acl)} onChange={(v) => set({ update_acl: v })} disabled={!editable} />
               <Switch label={t("Publish a ZONEMD digest (RFC 8976)")} checked={value("publish_zonemd", o.publish_zonemd)} onChange={(e) => set({ publish_zonemd: e.currentTarget.checked })} disabled={!editable} />
             </>
           )}
           {transferred && (
             <>
-              <TagsInput label={t("Primary name servers")} value={value("primary_name_servers", o.primary_name_servers)} onChange={(v) => set({ primary_name_servers: v })} disabled={!editable} />
+              <ListInput label={t("Primary name servers")} value={value("primary_name_servers", o.primary_name_servers)} onChange={(v) => set({ primary_name_servers: v })} disabled={!editable} />
               {zone.kind === "secondary" && (
                 <>
                   <Select label={t("Transfer protocol")} data={["tcp", "tls"]} value={value("primary_zone_transfer_protocol", o.primary_zone_transfer_protocol)} onChange={(v) => set({ primary_zone_transfer_protocol: v })} disabled={!editable} />

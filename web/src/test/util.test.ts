@@ -1,4 +1,6 @@
 import { cleanPolicy } from "../components/PolicyEditor";
+import { cleanList } from "../components/ListInput";
+import { matchUrls, sortLists } from "../components/FilterListPicker";
 import { groupServices, sanitizeSvg, toggle } from "../components/ServicePicker";
 
 describe("cleanPolicy", () => {
@@ -31,5 +33,26 @@ describe("service picker", () => {
   it("blocks and unblocks a whole set", () => {
     expect(toggle(["steam"], ["tiktok", "facebook"], true)).toEqual(["facebook", "steam", "tiktok"]);
     expect(toggle(["steam", "tiktok"], ["tiktok", "facebook"], false)).toEqual(["steam"]);
+  });
+});
+
+describe("list fields", () => {
+  it("trims, drops blanks and repeats, and sorts A-Z when asked", () => {
+    expect(cleanList([" b.example", "", "A.example", "b.example", "c10", "c9"], true)).toEqual(["A.example", "b.example", "c9", "c10"]);
+    expect(cleanList(["9.9.9.9", "1.1.1.1", "9.9.9.9"], false)).toEqual(["9.9.9.9", "1.1.1.1"]);
+  });
+});
+
+describe("filter list picker", () => {
+  const list = (id: number, url: string, name?: string) => ({ id, url, name: name ?? null, rule_lines: 0 }) as Parameters<typeof sortLists>[0][number];
+  const lists = [list(1, "https://b.example/list.txt", "Zeta"), list(2, "https://a.example/hosts"), list(3, "https://c.example/x.txt", "alpha")];
+  it("sorts by name, then URL", () => {
+    expect(sortLists(lists).map((l) => l.id)).toEqual([3, 2, 1]);
+  });
+  it("maps pasted URLs to lists and keeps the unknown ones", () => {
+    expect(matchUrls(" https://a.example/hosts\n\n# comment\nhttps://new.example/l.txt\nhttps://b.example/list.txt\nhttps://new.example/l.txt", lists)).toEqual({
+      ids: [1, 2],
+      unknown: ["https://new.example/l.txt"],
+    });
   });
 });

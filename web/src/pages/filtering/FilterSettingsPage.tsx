@@ -1,4 +1,4 @@
-import { Button, Card, Group, NumberInput, Stack, Switch, TagsInput, Text, Title } from "@mantine/core";
+import { Button, Card, Group, NumberInput, Stack, Switch, Text, Title } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy, type Policy } from "../../components/PolicyEditor";
 import { showError, showSaved } from "../../components/util";
 import { ProtectionCard } from "../DashboardPage";
+import { ListInput } from "../../components/ListInput";
 
 export function FilterSettingsPage() {
   const { t } = useTranslation();
@@ -80,7 +81,7 @@ export function FilterSettingsPage() {
             </Group>
             <Switch label={t("Answer from the system's hosts file")} checked={opts.systemHosts} onChange={(e) => setOpts({ ...opts, systemHosts: e.currentTarget.checked })} />
             {!opts.systemHosts && (
-              <TagsInput label={t("Hosts files")} description={t("Empty: none")} value={opts.hosts} onChange={(hosts) => setOpts({ ...opts, hosts })} />
+              <ListInput sort label={t("Hosts files")} description={t("Empty: none")} value={opts.hosts} onChange={(hosts) => setOpts({ ...opts, hosts })} />
             )}
             <Switch
               label={t("Keep Firefox on this server")}

@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Drawer, Group, SimpleGrid, Stack, Switch, TagsInput, Text, Textarea, TextInput } from "@mantine/core";
+import { Badge, Button, Card, Drawer, Group, SimpleGrid, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -9,6 +9,7 @@ import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy, type Policy } from "../../components/PolicyEditor";
 import { confirmDelete, showError, showSaved } from "../../components/util";
+import { ListInput } from "../../components/ListInput";
 
 type GroupConfig = Schemas["GroupConfig"];
 
@@ -132,14 +133,14 @@ export function GroupsPage() {
             onChange={(e) => setDraft({ ...draft, enabled: e.currentTarget.checked })}
           />
           <Textarea label={t("Comment")} autosize minRows={1} value={draft.comment ?? ""} onChange={(e) => setDraft({ ...draft, comment: e.currentTarget.value })} />
-          <TagsInput
+          <ListInput sort
             label={t("Networks")}
             description={t("Clients in these networks belong to the group unless configured otherwise")}
             placeholder="192.168.50.0/24"
             value={draft.networks ?? []}
             onChange={(networks) => setDraft({ ...draft, networks })}
           />
-          <TagsInput label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
+          <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
           <PolicyEditor value={policyOf(draft)} onChange={(p) => setDraft({ name: draft.name, networks: draft.networks, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
           <Group justify="flex-end" mt="md">
             <Button variant="default" onClick={close}>

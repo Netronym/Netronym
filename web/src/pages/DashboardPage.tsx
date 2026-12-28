@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { api, unwrap, type Schemas } from "../api/client";
+import { MessageList, useMessages } from "../components/Messages";
 import { QuickRuleMenu } from "../components/QuickRuleMenu";
 import { useAuth } from "../auth";
 import { showError, when } from "../components/util";
@@ -190,17 +191,7 @@ function duration(secs: number) {
   return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-export function useMessages() {
-  const { can } = useAuth();
-  return useQuery({
-    queryKey: ["messages"],
-    queryFn: () => unwrap(api.GET("/messages")),
-    enabled: can("dashboard"),
-    refetchInterval: 60_000,
-  });
-}
-
-const LEVEL_COLORS: Record<string, string> = { error: "red", warning: "orange", info: "blue" };
+const DASHBOARD_MESSAGES = 3;
 
 function MessagesCard() {
   const { t } = useTranslation();
@@ -209,22 +200,14 @@ function MessagesCard() {
   if (list.length === 0) return null;
   return (
     <Stack gap="xs" mb="md">
-      {list.map((m) => (
-        <Alert key={m.code + m.text} color={LEVEL_COLORS[m.level] ?? "gray"} variant="light" title={t(m.level)}>
-          <Group justify="space-between" wrap="nowrap">
-            <Text size="sm">{m.text}</Text>
-            {m.link && /^https?:/.test(m.link) ? (
-              <Button component="a" href={m.link} target="_blank" rel="noreferrer" size="compact-xs" variant="subtle">
-                {t("Open")}
-              </Button>
-            ) : m.link ? (
-              <Button component={Link} to={m.link} size="compact-xs" variant="subtle">
-                {t("Open")}
-              </Button>
-            ) : null}
-          </Group>
-        </Alert>
-      ))}
+      <MessageList list={list.slice(0, DASHBOARD_MESSAGES)} />
+      {list.length > DASHBOARD_MESSAGES && (
+        <Group justify="flex-end">
+          <Button component={Link} to="/notifications" size="compact-sm" variant="subtle">
+            {t("View all {{n}} notifications", { n: list.length })}
+          </Button>
+        </Group>
+      )}
     </Stack>
   );
 }

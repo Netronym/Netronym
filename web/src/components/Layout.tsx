@@ -1,4 +1,4 @@
-import { ActionIcon, AppShell, Burger, Group, Indicator, Menu, NavLink, ScrollArea, Text, Tooltip, useMantineColorScheme } from "@mantine/core";
+import { ActionIcon, AppShell, Burger, Group, Indicator, Menu, NavLink, ScrollArea, Text, Tooltip, useComputedColorScheme, useMantineColorScheme } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
   IconBan, IconBell, IconChecklist, IconHelpCircle, IconDashboard, IconDatabaseExport, IconDevices, IconListCheck, IconLogout, IconMoon, IconRoute,
@@ -11,7 +11,7 @@ import { NavLink as RouterLink, Outlet, useLocation, useNavigate } from "react-r
 import { api, BASE_PATH } from "../api/client";
 import { useAuth } from "../auth";
 import { Logo } from "./Logo";
-import { useMessages } from "../pages/DashboardPage";
+import { useMessages } from "./Messages";
 
 interface Item {
   to: string;
@@ -19,7 +19,7 @@ interface Item {
   icon: typeof IconDashboard;
 }
 
-/** The number of server messages that need attention, linking to the dashboard. */
+/** The number of server messages that need attention, linking to the notifications page. */
 function MessagesIndicator() {
   const { t } = useTranslation();
   const messages = useMessages();
@@ -27,9 +27,9 @@ function MessagesIndicator() {
   if (list.length === 0) return null;
   const worst = list[0]?.level === "error" ? "red" : list[0]?.level === "warning" ? "orange" : "blue";
   return (
-    <Tooltip label={list.map((m) => m.text).join("\n")} multiline maw={400}>
+    <Tooltip label={list.length > 5 ? [...list.slice(0, 5).map((m) => m.text), t("and {{n}} more", { n: list.length - 5 })].join("\n") : list.map((m) => m.text).join("\n")} multiline maw={400} style={{ whiteSpace: "pre-line" }}>
       <Indicator label={list.length} size={16} color={worst}>
-        <ActionIcon component={RouterLink} to="/" variant="default" size="lg" aria-label={t("{{n}} messages", { n: list.length })}>
+        <ActionIcon component={RouterLink} to="/notifications" variant="default" size="lg" aria-label={t("{{n}} messages", { n: list.length })}>
           <IconBell size={18} />
         </ActionIcon>
       </Indicator>
@@ -40,7 +40,9 @@ function MessagesIndicator() {
 export function Layout() {
   const { t } = useTranslation();
   const [opened, { toggle, close }] = useDisclosure();
-  const { colorScheme, setColorScheme } = useMantineColorScheme();
+  const { setColorScheme } = useMantineColorScheme();
+  // The scheme in effect: "auto" follows the system, so the stored setting alone can't tell.
+  const colorScheme = useComputedColorScheme("light", { getInitialValueInEffect: true });
   const { session, can } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();

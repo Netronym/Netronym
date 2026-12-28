@@ -10,7 +10,8 @@ use tokio::net::TcpListener;
 use super::*;
 
 /// A tiny HTTP/1.1 server: `/list` serves the current body with an ETag (304 when it matches),
-/// `/html` a captive-portal page, anything else 404. Counts requests.
+/// `/slow` the body after 400 ms, `/html` a captive-portal page, anything else 404. Counts
+/// requests.
 struct Server {
     base: String,
     body: Arc<Mutex<String>>,
@@ -36,13 +37,16 @@ async fn server() -> Server {
                 let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
                 let target = req.split_whitespace().nth(1).unwrap_or("/");
                 let path = target.split('?').next().unwrap_or("/").to_string();
+                if path == "/slow" {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
                 let current = b.lock().unwrap().clone();
                 let etag = format!("\"{}\"", current.len());
                 let resp = match path.as_str() {
                     "/list" if req.contains(&format!("if-none-match: {etag}")) => {
                         "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n".to_string()
                     }
-                    "/list" => format!(
+                    "/list" | "/slow" => format!(
                         "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\n\r\n{current}",
                         current.len()
                     ),
@@ -150,6 +154,38 @@ group = "kids"
     );
     let ftp = section("[[filtering.filter_list]]\nid = 1\nurl = \"ftp://x/y\"");
     assert!(ListStore::new(Path::new("/tmp"), &ftp).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_download_a_few_at_a_time_in_order() {
+    let srv = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let lists: String = (1..=4)
+        .map(|i| {
+            format!(
+                "[[filtering.filter_list]]\nid = {i}\nurl = \"{}/slow?{i}\"\n",
+                srv.base
+            )
+        })
+        .collect();
+    let s = section(&format!("[filtering]\nhosts_files = []\n{lists}"));
+    let service = FilterService::new(dir.path(), s, netronym_proto::Name::root()).unwrap();
+    let started = std::time::Instant::now();
+    let report = service.refresh(&http(), true).await;
+    let ids: Vec<u32> = report.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [1, 2, 3, 4]);
+    assert!(
+        report
+            .iter()
+            .all(|(_, o)| matches!(o, RefreshOutcome::Updated { .. })),
+        "{report:?}"
+    );
+    // One at a time would take 1.6 s.
+    assert!(
+        started.elapsed() < Duration::from_millis(1200),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
