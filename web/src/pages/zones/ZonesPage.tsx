@@ -11,6 +11,8 @@ import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 import { ListInput } from "../../components/ListInput";
+import { ForwarderQuickSelect } from "../../components/ForwarderQuickSelect";
+import { fwdData } from "../../components/forwarders";
 
 export const KINDS: { value: Schemas["Kind"]; label: string }[] = [
   { value: "primary", label: "Primary" },
@@ -83,7 +85,10 @@ function NewZoneModal({ opened, onClose }: { opened: boolean; onClose: () => voi
             </>
           )}
           {kind === "forwarder" && (
-            <TextInput label={t("Forwarder")} description={t("Protocol and address, e.g. udp 192.0.2.53 or https https://dns.example/dns-query")} {...form.getInputProps("forwarder")} />
+            <>
+              <TextInput label={t("Forwarder")} description={t("Protocol and address, e.g. udp 192.0.2.53 or https https://dns.example/dns-query")} {...form.getInputProps("forwarder")} />
+              <ForwarderQuickSelect onPick={(p) => form.setFieldValue("forwarder", fwdData(p.proto, p.addresses[0]))} />
+            </>
           )}
           {kind === "primary" && (
             <Textarea

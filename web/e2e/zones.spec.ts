@@ -128,6 +128,24 @@ test("zones: convert a conditional forwarder to a primary zone", async ({ page }
   await expect(page.getByRole("heading", { name: "Zones" })).toBeVisible();
 });
 
+test("settings: forwarder quick select adds a public resolver", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Resolution" }).click();
+  const forwarders = page.getByRole("combobox", { name: /^Forwarders/ });
+  const quick = page.getByRole("combobox", { name: "Quick select" }).first();
+  await quick.click();
+  await quick.fill("Quad9 (TLS)");
+  await page.getByRole("option", { name: "Quad9 (TLS)", exact: true }).click();
+  // Added after what was there, both addresses, and the picker is empty again.
+  const field = page.locator(".mantine-TagsInput-root").filter({ has: forwarders });
+  await expect(field.getByText("tls://dns.quad9.net (9.9.9.9)")).toBeVisible();
+  await expect(field.getByText("tls://dns.quad9.net (149.112.112.112)")).toBeVisible();
+  await expect(quick).toHaveValue("");
+  const pills = await field.locator(".mantine-Pill-label").allInnerTexts();
+  expect(pills.slice(-2)).toEqual(["tls://dns.quad9.net (9.9.9.9)", "tls://dns.quad9.net (149.112.112.112)"]);
+});
+
 test("settings, advanced JSON, backup", async ({ page }) => {
   await login(page);
   await page.getByRole("link", { name: "Settings", exact: true }).click();

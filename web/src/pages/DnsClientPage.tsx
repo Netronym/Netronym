@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../api/client";
 import { PageHeader } from "../components/PageHeader";
+import { ForwarderQuickSelect } from "../components/ForwarderQuickSelect";
 import { useAuth } from "../auth";
 import { showError, showSaved } from "../components/util";
 
@@ -84,6 +85,13 @@ export function DnsClientPage() {
           <form onSubmit={form.onSubmit((v) => query.mutate(v))}>
             <Group align="flex-end" wrap="wrap">
               <TextInput label={t("Server")} description={t("this, 1.1.1.1, tls://dns.quad9.net, https://…")} w={260} {...form.getInputProps("server")} />
+              <ForwarderQuickSelect
+                w={220}
+                onPick={(p) => {
+                  form.setFieldValue("server", p.addresses[0]);
+                  form.setFieldValue("protocol", "");
+                }}
+              />
               <TextInput label={t("Name")} placeholder="example.com" w={220} required {...form.getInputProps("name")} />
               <Select label={t("Type")} w={110} data={["A", "AAAA", "CNAME", "MX", "NS", "TXT", "SOA", "SRV", "PTR", "CAA", "HTTPS", "DNSKEY", "DS", "ANY"]} searchable allowDeselect={false} {...form.getInputProps("type")} />
               <Select label={t("Protocol")} w={110} placeholder={t("Auto")} data={["udp", "tcp", "tls", "https", "quic"]} clearable {...form.getInputProps("protocol")} />

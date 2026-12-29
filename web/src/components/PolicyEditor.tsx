@@ -8,7 +8,8 @@ import { Link } from "react-router";
 import { api, unwrap, type Schemas } from "../api/client";
 import { FilterListPicker } from "./FilterListPicker";
 import { ServicePicker } from "./ServicePicker";
-import { ListInput } from "./ListInput";
+import { cleanList, ListInput } from "./ListInput";
+import { ForwarderQuickSelect } from "./ForwarderQuickSelect";
 import { additive, inherited, type Level } from "./inherit";
 
 export type Policy = Schemas["Policy"];
@@ -549,6 +550,7 @@ export function PolicyEditor({
             onChange={(v) => set({ upstreams: v.length ? v : null })}
             clearable
           />
+          <ForwarderQuickSelect onPick={(p) => set({ upstreams: cleanList([...(value.upstreams ?? []), ...p.addresses], false) })} />
           {(value.upstreams?.length ?? 0) === 0 && (
             <InheritedHint text={hint("upstreams", (v) => (v?.length ? v.join(", ") : t("the server's forwarders"))) ?? ""} />
           )}

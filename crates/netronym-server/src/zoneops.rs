@@ -61,7 +61,13 @@ pub fn create_local_zone(
         ZoneKind::Forwarder => {
             let fwd = match forwarder {
                 Some(text) => {
-                    let text = text.trim().trim_matches('"');
+                    // `"udp 192.0.2.1"` as a whole may be quoted; an inner quoted address
+                    // (`tls "dns.google (8.8.8.8)"`) keeps its quotes.
+                    let text = text.trim();
+                    let text = match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+                        Some(inner) if !inner.contains('"') => inner,
+                        _ => text,
+                    };
                     let r =
                         ResourceRecord::parse(&format!("{name} 0 FWD {text}"), &Name::root(), 0)
                             .map_err(|e| format!("invalid forwarder {text:?}: {e}"))?;

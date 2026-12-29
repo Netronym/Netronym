@@ -327,6 +327,25 @@ async fn other_kinds_and_file_zones() {
         records[0]["rdata"].as_str().unwrap().contains("192.0.2.53"),
         "{records}"
     );
+    // A quoted address with a TLS name and its IP (as the quick select writes it).
+    let (status, z) = e
+        .call(
+            "POST",
+            "/zones",
+            Some(json!({"name": "tls.test", "kind": "forwarder", "forwarder": "tls \"dns.google (8.8.8.8)\""})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{z}");
+    let (_, records) = e
+        .call("GET", "/zones/tls.test/records?type=FWD", None)
+        .await;
+    assert!(
+        records[0]["rdata"]
+            .as_str()
+            .unwrap()
+            .contains("dns.google (8.8.8.8)"),
+        "{records}"
+    );
     assert_eq!(
         e.call(
             "POST",

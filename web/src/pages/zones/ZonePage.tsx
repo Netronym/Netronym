@@ -15,6 +15,8 @@ import { PageHeader } from "../../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 import { kindLabel } from "./ZonesPage";
 import { ListInput } from "../../components/ListInput";
+import { ForwarderQuickSelect } from "../../components/ForwarderQuickSelect";
+import { fwdData } from "../../components/forwarders";
 import { ipKey } from "../../components/tablesort";
 
 type Record = Schemas["RecordOut"];
@@ -131,6 +133,7 @@ function RecordModal({ zone, record, opened, onClose }: { zone: string; record: 
           ) : (
             <TextInput label={t("Data")} description={t("As in a zone file, e.g. 192.0.2.1, 10 mail, \"text\"")} styles={{ input: { fontFamily: "monospace" } }} {...form.getInputProps("rdata")} />
           )}
+          {form.values.type === "FWD" && <ForwarderQuickSelect onPick={(p) => form.setFieldValue("rdata", fwdData(p.proto, p.addresses[0]))} />}
           {form.values.type === "NS" && (
             <ListInput sort label={t("Glue addresses")} description={t("The name server's addresses, when it is inside this zone")} placeholder="192.0.2.53" value={form.values.glue} onChange={(v) => form.setFieldValue("glue", v)} />
           )}

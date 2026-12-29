@@ -7,6 +7,7 @@ import { duplicateCount } from "../pages/filtering/ListsPage";
 import { cleanList } from "../components/ListInput";
 import { matchUrls, nameFromUrl, sortLists } from "../components/FilterListPicker";
 import { groupServices, sanitizeSvg, toggle } from "../components/ServicePicker";
+import { fwdData, presetLabel, PRESETS } from "../components/forwarders";
 
 describe("cleanPolicy", () => {
   it("keeps only what was set", () => {
@@ -153,5 +154,26 @@ describe("address order", () => {
     ]);
     const fwd = [{ name: "b.example." }, { name: "a.example." }];
     expect(sortReverseRecords("example.", fwd)).toEqual(fwd);
+  });
+});
+
+describe("forwarder presets", () => {
+  it("writes each protocol's address form", () => {
+    const get = (id: string) => PRESETS.find((p) => p.id === id)!;
+    expect(get("Cloudflare|udp|4").addresses).toEqual(["1.1.1.1", "1.0.0.1"]);
+    expect(get("Cloudflare|tcp|6").addresses[0]).toBe("tcp://[2606:4700:4700::1111]");
+    expect(get("Google|tls|4").addresses[0]).toBe("tls://dns.google (8.8.8.8)");
+    expect(get("Quad9|https|6").addresses[0]).toBe("https://dns.quad9.net/dns-query ([2620:fe::fe])");
+    expect(get("AdGuard|quic|4").addresses[0]).toBe("quic://dns.adguard-dns.com (94.140.14.14)");
+    expect(presetLabel(get("Google|https|6"))).toBe("Google (HTTPS IPv6)");
+  });
+  it("offers only what a provider serves", () => {
+    expect(PRESETS.some((p) => p.provider === "Mullvad" && p.proto === "udp")).toBe(false);
+    expect(PRESETS.some((p) => p.provider === "Cloudflare" && p.proto === "quic")).toBe(false);
+    expect(new Set(PRESETS.map((p) => p.id)).size).toBe(PRESETS.length);
+  });
+  it("quotes FWD addresses with spaces", () => {
+    expect(fwdData("udp", "1.1.1.1")).toBe("udp 1.1.1.1");
+    expect(fwdData("tls", "tls://dns.google (8.8.8.8)")).toBe('tls "tls://dns.google (8.8.8.8)"');
   });
 });

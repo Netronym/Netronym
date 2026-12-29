@@ -9,7 +9,8 @@ import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { apiFetch, saveBlob } from "../../components/download";
 import { showError, showSaved } from "../../components/util";
-import { ListInput } from "../../components/ListInput";
+import { cleanList, ListInput } from "../../components/ListInput";
+import { ForwarderQuickSelect } from "../../components/ForwarderQuickSelect";
 import { NotificationSettings } from "./NotificationSettings";
 
 type Json = Record<string, unknown>;
@@ -20,6 +21,8 @@ interface Field {
   kind: "text" | "number" | "bool" | "list" | "select" | "json";
   /** Lists: keep the entries A-Z (where the order means nothing). */
   sort?: boolean;
+  /** Lists of servers: offer the public resolver quick select. */
+  presets?: boolean;
   options?: string[];
   placeholder?: string;
   description?: string;
@@ -113,9 +116,9 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["recursion", "ipv6"], label: "IPv6 for resolution", kind: "select", options: ["disabled", "enabled", "preferred"] },
       { path: ["recursion", "source_ipv4"], label: "Source IPv4 address", kind: "text", placeholder: "the OS's choice", description: "Queries to name servers and forwarders are sent from this address of the host" },
       { path: ["recursion", "source_ipv6"], label: "Source IPv6 address", kind: "text", placeholder: "the OS's choice" },
-      { path: ["forwarding", "forwarders"], label: "Forwarders", kind: "list", placeholder: "1.1.1.1, tls://dns.quad9.net", description: "Empty: resolve recursively from the root" },
+      { path: ["forwarding", "forwarders"], label: "Forwarders", kind: "list", presets: true, placeholder: "1.1.1.1, tls://dns.quad9.net", description: "Empty: resolve recursively from the root" },
       { path: ["forwarding", "concurrent"], label: "Query forwarders concurrently", kind: "bool" },
-      { path: ["forwarding", "fallback"], label: "Fallback servers", kind: "list", placeholder: "9.9.9.9", description: "Asked when the forwarders (or resolution from the root) fail" },
+      { path: ["forwarding", "fallback"], label: "Fallback servers", kind: "list", presets: true, placeholder: "9.9.9.9", description: "Asked when the forwarders (or resolution from the root) fail" },
       { path: ["forwarding", "private_ptr_upstreams"], label: "Private reverse DNS servers", kind: "list", placeholder: "192.168.1.1", description: "Reverse lookups of private addresses go here (usually the router); they also name clients" },
       { path: ["forwarding", "forward_single_label"], label: "Forward names without a dot", kind: "bool", description: "Off: such names get NXDOMAIN instead of leaking upstream" },
       { path: ["forwarding", "bogus_nxdomain"], label: "Bogus NXDOMAIN addresses", kind: "list", sort: true, description: "Answers with these addresses or networks become NXDOMAIN" },
@@ -278,8 +281,16 @@ function FieldInput({ f, value, onChange, disabled }: { f: Field; value: unknown
       return <TextInput {...common} placeholder={f.placeholder} value={(value as string) ?? ""} onChange={(e) => onChange(e.currentTarget.value || null)} />;
     case "number":
       return <NumberInput {...common} placeholder={f.placeholder ? `${t("Default")}: ${f.placeholder}` : t("Default")} value={(value as number) ?? ""} onChange={(v) => onChange(v === "" ? null : Number(v))} />;
-    case "list":
-      return <ListInput {...common} sort={f.sort} placeholder={f.placeholder} value={(value as string[]) ?? []} onChange={(v) => onChange(v.length ? v : null)} clearable />;
+    case "list": {
+      const list = <ListInput {...common} sort={f.sort} placeholder={f.placeholder} value={(value as string[]) ?? []} onChange={(v) => onChange(v.length ? v : null)} clearable />;
+      if (!f.presets) return list;
+      return (
+        <Stack gap={6}>
+          {list}
+          <ForwarderQuickSelect disabled={disabled} onPick={(p) => onChange(cleanList([...((value as string[]) ?? []), ...p.addresses], false))} />
+        </Stack>
+      );
+    }
     case "select":
       return <Select {...common} placeholder={t("Default")} data={f.options ?? []} value={(value as string) ?? null} onChange={(v) => onChange(v)} clearable />;
     case "json":
