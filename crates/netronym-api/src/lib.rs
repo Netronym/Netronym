@@ -62,7 +62,7 @@ pub struct Server {
     pub default_record_ttl: u32,
     /// Server state (zone store, users, filter lists).
     pub data_dir: std::path::PathBuf,
-    /// Installed DNS apps.
+    /// The DNS apps of this build.
     pub apps: Arc<netronym_server::apps::AppManager>,
     /// The server's log files (`[log] dir`), when written.
     pub log_dir: Option<std::path::PathBuf>,
@@ -423,7 +423,7 @@ where
         (name = "settings", description = "Server settings (netronym.toml), backup and restore, restart"),
         (name = "tools", description = "DNS client and TSIG key generation"),
         (name = "administration", description = "Users, roles and sessions"),
-        (name = "apps", description = "DNS apps compiled into this build: installation and configuration"),
+        (name = "apps", description = "DNS apps compiled into this build (always running): status, configuration (`dnsApp.config`) and files"),
         (name = "dhcp", description = "DHCP scopes and leases"),
         (name = "system", description = "System information, messages that need attention, Prometheus metrics"),
         (name = "cache", description = "The resolver cache: browse, remove a name, flush"),

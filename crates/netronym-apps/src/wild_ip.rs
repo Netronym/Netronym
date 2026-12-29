@@ -20,6 +20,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "6.1",
     description: "Allows creating APP records in primary and forwarder zones that can return the IP address embedded in the subdomain name for A and AAAA queries, including compact hexadecimal IPv4 labels. It works similar to sslip.io.",
     default_config: None,
+    retired: false,
     classes: || vec![Arc::new(App::default())],
 };
 

@@ -127,7 +127,7 @@ pub struct ClassHooks {
     pub record: Option<Arc<dyn AppRecordHandler>>,
 }
 
-/// Every hook of the installed apps, sorted by preference.
+/// Every hook of the running apps, sorted by preference.
 #[derive(Default, Clone)]
 pub struct AppHooks {
     pub controllers: Vec<Arc<dyn RequestController>>,
@@ -271,12 +271,14 @@ impl AppHost {
         Some(s)
     }
 
+    /// Logs `message` (the credentials and query of any URL in it are replaced, as app logs may
+    /// be read by users who may not see the app's secrets).
     pub fn log(&self, message: &str) {
-        tracing::info!(app = %self.app_name, "{message}");
+        tracing::info!(app = %self.app_name, "{}", crate::apps::redact_urls(message));
     }
 
     pub fn log_error(&self, message: &str) {
-        tracing::warn!(app = %self.app_name, "{message}");
+        tracing::warn!(app = %self.app_name, "{}", crate::apps::redact_urls(message));
     }
 }
 
@@ -569,7 +571,7 @@ impl Pipeline {
             return Some(r);
         }
         if let Some(Rdata::App(a)) = record.map(|r| &r.rdata) {
-            tracing::warn!(name = %qname, app = %a.app_name, class = %a.class_path, "APP record names an app that is not installed");
+            tracing::warn!(name = %qname, app = %a.app_name, class = %a.class_path, "APP record names an app that is not in this build or is not running");
         }
         let mut r = self.error(request, Opcode::QUERY, Rcode::SERVFAIL, ra, None);
         r.edns = None;

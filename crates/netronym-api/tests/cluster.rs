@@ -347,8 +347,6 @@ hosts_files = []
         )
         .await;
     assert_eq!(s, StatusCode::CREATED);
-    let (s, _) = a.call("PUT", "/apps/What%20Is%20My%20Dns", None).await;
-    assert_eq!(s, StatusCode::OK);
     let (s, _) = a
         .call(
             "PUT",
@@ -360,6 +358,19 @@ hosts_files = []
 
     let cfg = gather(&a.client.state).await.unwrap();
     assert_eq!(hash(&cfg), hash(&gather(&a.client.state).await.unwrap()));
+    // Every app is listed, configured or not: a secondary of the previous version deletes the
+    // files of the apps that are not (the Geo databases). Only an unconfigured Zone Alias is
+    // left out; that version would install it with its old example default.
+    let listed = |cfg: &netronym_api::clustersync::SharedConfig, name: &str| {
+        cfg.apps
+            .iter()
+            .find(|x| x.name == name)
+            .map(|x| x.config.is_some())
+    };
+    assert_eq!(listed(&cfg, "What Is My Dns"), Some(true));
+    assert_eq!(listed(&cfg, "Geo Distance"), Some(false));
+    assert_eq!(listed(&cfg, "Failover"), Some(false));
+    assert_eq!(listed(&cfg, "Zone Alias"), None);
     let changed = apply(&b.client.state, cfg.clone()).await.unwrap();
     assert_eq!(changed, ["settings", "filtering", "users", "apps"]);
     let file = b.file();
@@ -374,7 +385,11 @@ hosts_files = []
     let (_, users) = b.call("GET", "/admin/users", None).await;
     assert!(users.to_string().contains("carol"), "{users}");
     let (_, app) = b.call("GET", "/apps/What%20Is%20My%20Dns", None).await;
-    assert_eq!(app["installed"], true);
+    assert_eq!(app["configured"], true);
+    let (_, cfg_b) = b
+        .call("GET", "/apps/What%20Is%20My%20Dns/config", None)
+        .await;
+    assert_eq!(cfg_b["config"], "{}");
     // B's own login still works: its admin is A's admin now, and the session was kept.
     let (s, _) = b.call("GET", "/session", None).await;
     assert_eq!(s, StatusCode::OK);
@@ -386,14 +401,24 @@ hosts_files = []
         .call("PATCH", "/settings", Some(json!({"cache": null})))
         .await;
     assert_eq!(s, StatusCode::OK);
-    let (s, _) = a.call("DELETE", "/apps/What%20Is%20My%20Dns", None).await;
-    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = a
+        .call("DELETE", "/apps/What%20Is%20My%20Dns/config", None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
     let (s, _) = a.call("DELETE", "/admin/users/carol", None).await;
     assert!(s.is_success());
     let changed = apply(&b.client.state, gather(&a.client.state).await.unwrap())
         .await
         .unwrap();
     assert_eq!(changed, ["settings", "users", "apps"]);
+    let (_, app) = b.call("GET", "/apps/What%20Is%20My%20Dns", None).await;
+    assert_eq!(app["configured"], false, "the configuration was cleared");
+    let after = gather(&a.client.state).await.unwrap();
+    assert_eq!(
+        listed(&after, "What Is My Dns"),
+        Some(false),
+        "still listed"
+    );
     assert!(!b.file().contains("maximum_entries"));
     let (_, users) = b.call("GET", "/admin/users", None).await;
     assert!(!users.to_string().contains("carol"));

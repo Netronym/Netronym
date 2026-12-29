@@ -1,9 +1,9 @@
 //! What a cluster shares besides zones, and keeping secondaries in step with the primary.
 //!
 //! Shared: the DNS settings in [`SHARED_KEYS`] (and the block page's texts), `[filtering]`,
-//! users, roles, per-zone access and API tokens, and the installed apps with their
-//! configuration. Everything else in `netronym.toml` (listeners, TLS, the web service, DHCP,
-//! log folders, TSIG keys, zone defaults) stays each node's own.
+//! users, roles, per-zone access and API tokens, and the apps' configurations. Everything else
+//! in `netronym.toml` (listeners, TLS, the web service, DHCP, log folders, TSIG keys, zone
+//! defaults) stays each node's own.
 //!
 //! Secondaries send the primary a heartbeat every `heartbeat_interval_secs`; the answer names
 //! the nodes and the hash of the shared settings, which are fetched and applied (like a
@@ -43,6 +43,9 @@ pub const SHARED_BLOCK_PAGE: &[&str] = &["title", "heading", "message", "show_re
 
 /// How long a call to another node may take.
 pub const NODE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The app whose default configuration an older node would write when it installs the app.
+const ZONE_ALIAS: &str = "Zone Alias";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SharedApp {
@@ -92,14 +95,19 @@ pub async fn gather(state: &ApiState) -> ApiResult<SharedConfig> {
         .map_err(edit_err)?;
     let filtering = serde_json::to_value(&section).map_err(internal)?;
     let mut apps = Vec::new();
-    for a in server.apps.list().await {
-        if a.installed && a.available {
-            let config = server.apps.config(&a.name).await.ok().flatten();
-            apps.push(SharedApp {
-                name: a.name,
-                config,
-            });
+    // Every app is listed, configured or not (`config: None`): a secondary of the previous
+    // version uninstalls (deletes the files of) every app it has that is not listed. The one
+    // exception is an unconfigured Zone Alias, which that version would install with its old
+    // example default; a node of this version clears the configuration of apps not listed.
+    for a in server.apps.list().await.into_iter().filter(|a| a.available) {
+        let config = server.apps.config(&a.name).await.ok().flatten();
+        if config.is_none() && a.name == ZONE_ALIAS {
+            continue;
         }
+        apps.push(SharedApp {
+            name: a.name,
+            config,
+        });
     }
     Ok(SharedConfig {
         settings,
@@ -185,11 +193,6 @@ fn settings_patch(current: &Value, wanted: &serde_json::Map<String, Value>) -> V
 async fn apply_apps(server: &Server, wanted: &[SharedApp]) -> ApiResult<bool> {
     let mut changed = false;
     let local = server.apps.list().await;
-    let installed = |name: &str| {
-        local
-            .iter()
-            .any(|a| a.installed && a.name.eq_ignore_ascii_case(name))
-    };
     for app in wanted {
         if !local
             .iter()
@@ -198,31 +201,30 @@ async fn apply_apps(server: &Server, wanted: &[SharedApp]) -> ApiResult<bool> {
             tracing::warn!(app = %app.name, "the cluster's app is not in this build");
             continue;
         }
-        if !installed(&app.name) {
-            server.apps.install(&app.name).await.map_err(internal)?;
-            changed = true;
-        }
-        if let Some(cfg) = &app.config
-            && server
-                .apps
-                .config(&app.name)
-                .await
-                .ok()
-                .flatten()
-                .as_deref()
-                != Some(cfg)
-        {
-            server
-                .apps
-                .set_config(&app.name, cfg)
-                .await
-                .map_err(internal)?;
-            changed = true;
+        let current = server.apps.config(&app.name).await.ok().flatten();
+        match &app.config {
+            Some(cfg) if current.as_deref() != Some(cfg) => {
+                server
+                    .apps
+                    .set_config(&app.name, cfg)
+                    .await
+                    .map_err(internal)?;
+                changed = true;
+            }
+            None if current.is_some() => {
+                server
+                    .apps
+                    .clear_config(&app.name)
+                    .await
+                    .map_err(internal)?;
+                changed = true;
+            }
+            _ => {}
         }
     }
-    for a in local.iter().filter(|a| a.installed && a.available) {
+    for a in local.iter().filter(|a| a.configured && a.available) {
         if !wanted.iter().any(|w| w.name.eq_ignore_ascii_case(&a.name)) {
-            server.apps.uninstall(&a.name).await.map_err(internal)?;
+            server.apps.clear_config(&a.name).await.map_err(internal)?;
             changed = true;
         }
     }

@@ -144,19 +144,6 @@ async fn setup(config: &[(&str, &str)]) -> (Arc<Pipeline>, AppManager, tempfile:
         Name::parse("ns.example.").unwrap(),
     );
     apps.load_all().await.unwrap();
-    for name in [
-        "Split Horizon",
-        "Weighted Round Robin",
-        "Wild IP",
-        "NO DATA",
-        "Auto PTR",
-        "Zone Alias",
-        "DNS Block List (DNSBL)",
-    ] {
-        if apps.get(name).await.is_ok_and(|a| !a.installed) {
-            apps.install(name).await.unwrap();
-        }
-    }
     (p, apps, dir)
 }
 
@@ -355,13 +342,6 @@ async fn dns_block_list() {
         Name::parse("ns.example.").unwrap(),
     );
     apps.load_all().await.unwrap();
-    if apps
-        .get("DNS Block List (DNSBL)")
-        .await
-        .is_ok_and(|a| !a.installed)
-    {
-        apps.install("DNS Block List (DNSBL)").await.unwrap();
-    }
     let from = "192.0.2.200";
     let r = ask(&p, "5.2.0.192.dnsbl.example.", Rtype::A, from).await;
     assert_eq!(data(&r), ["A 127.0.0.2"]);

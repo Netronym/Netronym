@@ -3,7 +3,7 @@ import { useDisclosure } from "@mantine/hooks";
 import {
   IconBan, IconBell, IconChecklist, IconHelpCircle, IconDashboard, IconDatabaseExport, IconDevices, IconListCheck, IconLogout, IconMoon, IconRoute,
   IconSearch, IconServer, IconSettings, IconShieldCheck, IconSitemap, IconSun, IconTerminal2, IconUser, IconUsersGroup,
-  IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconApps, IconListSearch, IconFileText, IconNetwork,
+  IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork,
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -127,7 +127,6 @@ export function Layout() {
           {link({ to: "/", label: t("Dashboard"), icon: IconDashboard })}
           {can("logs") && link({ to: "/querylog", label: t("Query log"), icon: IconListSearch })}
           {can("zones") && link({ to: "/zones", label: t("Zones"), icon: IconSitemap })}
-          {can("apps") && link({ to: "/apps", label: t("Apps"), icon: IconApps })}
           {can("filtering") && (
             <>
               <Text size="xs" fw={600} c="dimmed" tt="uppercase" px="sm" mt="md" mb={4}>
@@ -145,7 +144,7 @@ export function Layout() {
               {t("Server")}
             </Group>
           </Text>
-          {can("settings") && link({ to: "/settings", label: t("Settings"), icon: IconSettings })}
+          {(can("settings") || can("apps")) && link({ to: "/settings", label: t("Settings"), icon: IconSettings })}
           {can("settings") && link({ to: "/settings/backup", label: t("Backup and import"), icon: IconDatabaseExport })}
           {can("cache") && link({ to: "/cache", label: t("Cache"), icon: IconDatabase })}
           {link({ to: "/setup-guide", label: t("Setup guide"), icon: IconHelpCircle })}

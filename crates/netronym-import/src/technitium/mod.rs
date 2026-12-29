@@ -238,7 +238,7 @@ pub fn import(
         }
     }
     let folders: Vec<apps::AppFolder> = folders.into_values().collect();
-    let install = apps::map(&folders, &mut t, &mut report);
+    let kept = apps::map(&folders, &mut t, &mut report);
     let mut scopes: Vec<&String> = names
         .iter()
         .filter(|n| n.starts_with("scopes/") && n.ends_with(".scope"))
@@ -271,7 +271,7 @@ pub fn import(
         report,
         zones: imported_zones,
         auth,
-        apps: install,
+        apps: kept,
     })
 }
 

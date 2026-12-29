@@ -136,6 +136,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "10.1",
     description: "Allows creating APP records in primary and forwarder zones that can return A or AAAA records, or CNAME record based on the health status of the servers. The app supports email alerts and web hooks to relay the health status.",
     default_config: Some(DEFAULT_CONFIG),
+    retired: false,
     classes: || vec![Arc::new(Address::default()), Arc::new(Cname::default())],
 };
 
@@ -287,8 +288,11 @@ fn parse_config(text: &str) -> Result<Config, String> {
                     .collect()
             })
             .unwrap_or_default();
-        for u in &urls {
-            url_parts(u).ok_or_else(|| format!("invalid web hook URL: {u}"))?;
+        // URLs carry credentials and tokens: the message names the entry, not the URL.
+        for (i, u) in urls.iter().enumerate() {
+            url_parts(u).ok_or_else(|| {
+                format!("web hook {name:?}: urls[{i}] is not a valid http(s) URL")
+            })?;
         }
         c.hooks.insert(
             name,
@@ -313,7 +317,8 @@ fn parse_config(text: &str) -> Result<Config, String> {
         };
         let url = s(&h, "url");
         if let Some(u) = &url {
-            url_parts(u).ok_or_else(|| format!("invalid health check URL: {u}"))?;
+            url_parts(u)
+                .ok_or_else(|| format!("health check {name:?}: url is not a valid http(s) URL"))?;
         }
         c.checks.insert(
             name,
@@ -349,7 +354,9 @@ fn parse_config(text: &str) -> Result<Config, String> {
     Ok(c)
 }
 
-/// Scheme, host, port (explicit or default) and path with query of a URL.
+/// Scheme, host, port (explicit or default) and path with query of a URL. Credentials in the
+/// authority (`user:pw@host`) are accepted, as Technitium's `Uri` does, and not used: the
+/// request is built from the parts returned.
 fn url_parts(u: &str) -> Option<(String, String, u16, String)> {
     let (scheme, rest) = u.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
@@ -358,10 +365,13 @@ fn url_parts(u: &str) -> Option<(String, String, u16, String)> {
         "https" => 443,
         _ => return None,
     };
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], rest[i..].to_string()),
+        Some(i) => (&rest[..i], format!("/{}", &rest[i..])),
+        None => (rest, "/".to_string()),
     };
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
     let (host, port) = if let Some(h) = authority.strip_prefix('[') {
         let (h, after) = h.split_once(']')?;
         (
@@ -379,7 +389,7 @@ fn url_parts(u: &str) -> Option<(String, String, u16, String)> {
     if host.is_empty() {
         return None;
     }
-    Some((scheme, host, port, path.to_string()))
+    Some((scheme, host, port, path))
 }
 
 /// What a monitor watches.
@@ -665,19 +675,53 @@ fn alert(
         }
         body["dateTime"] = json!(r.at.to_string());
         let (urls, host2) = (h.urls.clone(), host.clone());
+        let hook_name = check.web_hook.clone().unwrap_or_default();
         tokio::spawn(async move {
             let Some(settings) = host2.http_settings(Duration::from_secs(30)) else {
                 return;
             };
             let body = body.to_string().into_bytes();
-            for u in urls {
-                if let Err(e) = netronym_client::http::post_json(&u, body.clone(), &settings).await
-                {
-                    host2.log_error(&format!("Webhook call failed for URL: {u}: {e}"));
+            for (i, u) in urls.iter().enumerate() {
+                if let Err(e) = netronym_client::http::post_json(u, body.clone(), &settings).await {
+                    host2.log_error(&hook_failure(&hook_name, i, u, &e));
                 }
             }
         });
     }
+}
+
+/// The log line for a failed web hook call. Hook URLs carry tokens (in the path, the query or
+/// the credentials) and the client's errors repeat the URL, so the line names the entry and the
+/// server only, with the kind of failure.
+fn hook_failure(name: &str, index: usize, url: &str, e: &netronym_client::ClientError) -> String {
+    use netronym_client::ClientError;
+    let server = url_parts(url).map_or_else(String::new, |(scheme, h, port, _)| {
+        let h = if h.contains(':') { format!("[{h}]") } else { h };
+        format!(" ({scheme}://{h}:{port})")
+    });
+    let why = match e {
+        ClientError::HttpStatus { status, .. } => format!("HTTP status {status}"),
+        ClientError::NoResponse(_) => "no response within the timeout".to_string(),
+        other => without_urls(&other.to_string()),
+    };
+    format!("web hook {name:?} urls[{index}]{server} failed: {why}")
+}
+
+/// `text` with every URL in it (any word with `://`) replaced by `<url>`: an error's URL may be
+/// written differently from the configured one, and its path is as secret as the rest.
+fn without_urls(text: &str) -> String {
+    let is_sep =
+        |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ')' | '<' | '>' | '`');
+    text.split_inclusive(is_sep)
+        .map(|w| {
+            let word = w.trim_end_matches(is_sep);
+            if word.contains("://") {
+                format!("<url>{}", &w[word.len()..])
+            } else {
+                w.to_string()
+            }
+        })
+        .collect()
 }
 
 async fn send_email(
@@ -837,7 +881,7 @@ async fn http_check(
     url: &str,
 ) -> Result<Result<(), String>, Option<String>> {
     let Some((orig_scheme, h, orig_port, path)) = url_parts(url) else {
-        return Err(Some(format!("invalid health check URL: {url}")));
+        return Err(Some("invalid health check URL".to_string()));
     };
     // The scheme is rewritten to the check's; a default port follows the scheme.
     let default_of = |sch: &str| if sch == "http" { 80 } else { 443 };
@@ -1318,5 +1362,78 @@ mod tests {
             Some(("http".into(), "2001:db8::1".into(), 8080, "/x?y".into()))
         );
         assert_eq!(url_parts("ftp://x/"), None);
+    }
+
+    #[test]
+    fn urls_with_credentials_parse_and_errors_do_not_echo_them() {
+        assert_eq!(
+            url_parts("https://u:pw@www.example.com:8443/p?k=1#f"),
+            Some((
+                "https".into(),
+                "www.example.com".into(),
+                8443,
+                "/p?k=1".into()
+            ))
+        );
+        assert_eq!(
+            url_parts("http://u:pw@[2001:db8::1]/x"),
+            Some(("http".into(), "2001:db8::1".into(), 80, "/x".into()))
+        );
+        assert_eq!(
+            url_parts("http://a.example?x=1"),
+            Some(("http".into(), "a.example".into(), 80, "/?x=1".into()))
+        );
+        let cfg = |url: &str, hook: &str| {
+            format!(
+                r#"{{"emailAlerts": [], "webHooks": [{{"name": "w", "urls": ["{hook}"]}}],
+                "healthChecks": [{{"name": "c", "type": "http", "url": "{url}"}}]}}"#
+            )
+        };
+        assert!(
+            parse_config(&cfg(
+                "https://u:pw@a.example/p",
+                "https://t:k@b.example/h?t=1"
+            ))
+            .is_ok()
+        );
+        let e =
+            parse_config(&cfg("ftp://u:pw@a.example/p?s=sec", "https://b.example/")).unwrap_err();
+        assert!(
+            e.contains("health check \"c\"") && !e.contains("pw") && !e.contains("sec"),
+            "{e}"
+        );
+        let e =
+            parse_config(&cfg("https://a.example/", "ftp://t:k@b.example/h?t=tok")).unwrap_err();
+        assert!(
+            e.contains("web hook \"w\"") && !e.contains("tok") && !e.contains("t:k"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn failed_hook_log_has_no_url_secrets() {
+        use netronym_client::ClientError;
+        let url = "https://user:pw@hooks.example/services/PATHTOKEN/x?key=QUERYTOKEN";
+        let errors = [
+            ClientError::HttpStatus {
+                server: url.into(),
+                status: 502,
+            },
+            ClientError::NoResponse(url.into()),
+            ClientError::Http(format!(
+                "error sending request for url ({url}): refused; also {url}/"
+            )),
+        ];
+        for e in &errors {
+            let m = hook_failure("alerts", 1, url, e);
+            assert!(
+                m.starts_with("web hook \"alerts\" urls[1] (https://hooks.example:443) failed: "),
+                "{m}"
+            );
+            for secret in ["user", "pw", "PATHTOKEN", "QUERYTOKEN", "key="] {
+                assert!(!m.contains(secret), "{secret} in {m}");
+            }
+        }
+        assert!(hook_failure("a", 0, url, &errors[0]).ends_with("HTTP status 502"));
     }
 }

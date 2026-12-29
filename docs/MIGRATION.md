@@ -91,7 +91,8 @@ over too, along with DHCP scopes, the apps Netronym has, and the logging setting
   - Drop Requests becomes `[access]`.
 - **Apps Netronym has built in** (Split Horizon, Geo, Failover, Weighted Round Robin, Zone
   Alias, Auto PTR, NO DATA, Wild IP, What Is My DNS, DNS Block List) keep their `dnsApp.config` and
-  data files.
+  data files and run without being installed. Existing Split Horizon and Auto PTR records keep
+  answering; for new set-ups use rewrites per group or client and the automatic PTR option.
   Apps that became settings (DNS64, rebinding protection, NXDOMAIN override, AAAA filtering,
   the block page, query logging) set those settings.
 - **Not carried over:**

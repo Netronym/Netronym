@@ -17,6 +17,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "6.0",
     description: "Allows creating APP records in Conditional Forwarder zones to return NO DATA response for requests that query for the blocked resource record types.",
     default_config: None,
+    retired: false,
     classes: || vec![Arc::new(App)],
 };
 

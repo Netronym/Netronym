@@ -48,6 +48,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "5.1",
     description: "Returns A or TXT records based on the DNS Block Lists (DNSBL) configured in the APP record data. Returns NXDOMAIN response when an IP address or domain name is not blocked in any of the configured blocklists.",
     default_config: Some(DEFAULT_CONFIG),
+    retired: false,
     classes: || vec![Arc::new(App::default())],
 };
 

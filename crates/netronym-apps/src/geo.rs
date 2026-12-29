@@ -611,6 +611,7 @@ pub const COUNTRY: AppDescriptor = AppDescriptor {
     default_config: Some(
         "{\n    \"groups\": {\n        \"custom-group\": [\n            \"SG\",\n            \"FR\",\n            \"AS1234\"\n        ]\n    }\n}\n",
     ),
+    retired: false,
     classes: || {
         vec![
             Arc::new(AreaApp::new(
@@ -630,6 +631,7 @@ pub const CONTINENT: AppDescriptor = AppDescriptor {
     default_config: Some(
         "{\n    \"groups\": {\n        \"custom-group\": [\n            \"AS\",\n            \"AF\",\n            \"AS1234\"\n        ]\n    }\n}\n",
     ),
+    retired: false,
     classes: || {
         vec![
             Arc::new(AreaApp::new(
@@ -651,6 +653,7 @@ pub const DISTANCE: AppDescriptor = AppDescriptor {
     version: "10.0.2",
     description: "Allows creating APP records in primary and forwarder zones that can return A or AAAA records, or CNAME record of the server located geographically closest to the client, using a MaxMind GeoIP2 or GeoLite2 City database placed in the app's folder. Use the geographic coordinates in decimal degrees for the city the server is located in.",
     default_config: None,
+    retired: false,
     classes: || {
         vec![
             Arc::new(DistanceApp {

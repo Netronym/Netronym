@@ -1,12 +1,22 @@
-//! Installed DNS apps.
+//! DNS apps.
 //!
-//! Apps are compiled in (the `netronym-apps` crate supplies the catalog); installing one creates
-//! `<data_dir>/apps/<app name>/` with its `dnsApp.config`, Technitium's layout, so configurations
-//! copied from Technitium work as they are. An app's classes keep Technitium's class paths
+//! Apps are compiled in (the `netronym-apps` crate supplies the catalog) and always run: there is
+//! no installation. An app's configuration is its `<data_dir>/apps/<app name>/dnsApp.config`
+//! (Technitium's layout, so configurations copied from Technitium work as they are) when that
+//! file exists, else the descriptor's default. The folder is created when a configuration is
+//! saved or a file uploaded. An app's classes keep Technitium's class paths
 //! (`SplitHorizon.SimpleAddress`), which APP records in zones refer to.
 //!
 //! A configuration change builds fresh class instances with the new text and swaps them in only
 //! when they initialize, so a bad configuration leaves the running app as it was.
+//!
+//! Secrets in configurations (SMTP passwords and the like) are shown as
+//! [`REDACTED`](crate::reload::REDACTED) by [`AppManager::config_redacted`] and put back by
+//! [`AppManager::set_config`] when sent back unchanged.
+
+mod secrets;
+
+pub use secrets::{redact_url, redact_urls};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,17 +57,18 @@ pub struct AppDescriptor {
     pub name: &'static str,
     pub version: &'static str,
     pub description: &'static str,
-    /// Written as `dnsApp.config` at installation.
+    /// The configuration the app runs with while it has no `dnsApp.config` (also shown as the
+    /// starting point in the settings forms).
     pub default_config: Option<&'static str>,
+    /// Not offered for new APP records in the web UI; existing records keep working.
+    pub retired: bool,
     /// New instances of the app's classes.
     pub classes: fn() -> Vec<Arc<dyn AppClass>>,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
-    #[error("no app named {0:?} is installed")]
-    NotInstalled(String),
-    #[error("no app named {0:?} is available in this build")]
+    #[error("no app named {0:?} in this build")]
     NotAvailable(String),
     #[error("{0} not found")]
     NotFound(String),
@@ -81,25 +92,35 @@ pub struct ClassInfo {
     pub record_data_template: Option<String>,
 }
 
-/// An app, installed or available.
+/// An app of this build (or a folder of one that is not).
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AppInfo {
+    /// The app's name; for a folder of an app not in this build, the folder's name.
     pub name: String,
     pub version: String,
     pub description: String,
+    /// Deprecated, always true (every app of the build runs); kept for compatibility for one
+    /// release.
     pub installed: bool,
-    /// Compiled into this build (an installed folder without a matching app is not).
+    /// Compiled into this build (a folder without a matching app is not).
     pub available: bool,
+    /// A `dnsApp.config` exists (otherwise the app runs with its default configuration).
+    pub configured: bool,
+    /// The configuration the app runs with while it has no `dnsApp.config`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_config: Option<String>,
+    /// Not offered for new APP records in the web UI; existing records keep working.
+    pub retired: bool,
     /// Why the app is not running, if it failed to start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub classes: Vec<ClassInfo>,
 }
 
-struct Installed {
-    /// Folder name.
-    name: String,
+struct Loaded {
+    /// The folder under `<data_dir>/apps` (the app's name when there is none yet).
+    folder: String,
     descriptor: Option<&'static AppDescriptor>,
     classes: Vec<Arc<dyn AppClass>>,
     error: Option<String>,
@@ -110,7 +131,15 @@ pub struct AppManager {
     catalog: &'static [AppDescriptor],
     pipeline: Weak<Pipeline>,
     server_domain: Name,
-    installed: tokio::sync::Mutex<BTreeMap<String, Installed>>,
+    /// By lowercase app name; folders that are not an app of this build (other apps, duplicates
+    /// of an app's folder in another case) by [`folder_key`].
+    apps: tokio::sync::Mutex<BTreeMap<String, Loaded>>,
+}
+
+/// The key of a folder that is not the folder of an app of this build: unique per folder (the
+/// folders `Failover` and `failover` can both exist), and never an app's own key.
+fn folder_key(folder: &str) -> String {
+    format!("{}\0{folder}", folder.to_lowercase())
 }
 
 fn io(path: &Path, e: std::io::Error) -> AppError {
@@ -156,7 +185,7 @@ impl AppManager {
             catalog,
             pipeline: Arc::downgrade(pipeline),
             server_domain,
-            installed: tokio::sync::Mutex::new(BTreeMap::new()),
+            apps: tokio::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -166,17 +195,17 @@ impl AppManager {
             .find(|d| d.name.eq_ignore_ascii_case(name.trim()))
     }
 
-    fn host(&self, name: &str) -> AppHost {
+    fn host(&self, app: &str, folder: &str) -> AppHost {
         AppHost::new(
             self.pipeline.clone(),
-            name,
-            self.dir.join(name),
+            app,
+            self.dir.join(folder),
             self.server_domain.clone(),
         )
     }
 
-    fn read_config(&self, name: &str) -> Result<Option<String>, AppError> {
-        let path = self.dir.join(name).join(CONFIG_FILE);
+    fn read_config(&self, folder: &str) -> Result<Option<String>, AppError> {
+        let path = self.dir.join(folder).join(CONFIG_FILE);
         match std::fs::read_to_string(&path) {
             Ok(s) => Ok(Some(s)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -187,73 +216,108 @@ impl AppManager {
     /// New, initialized instances of the app's classes.
     async fn start(
         &self,
-        name: &str,
+        folder: &str,
         d: &'static AppDescriptor,
         config: Option<&str>,
     ) -> Result<Vec<Arc<dyn AppClass>>, String> {
-        let host = self.host(name);
+        let host = self.host(d.name, folder);
         let classes = (d.classes)();
         for c in &classes {
-            c.init(&host, config)
-                .await
-                .map_err(|e| format!("{}: {e}", c.class_path()))?;
+            // The message is stored and shown to users who may not see the configuration's secrets.
+            c.init(&host, config).await.map_err(|e| {
+                secrets::scrub(&format!("{}: {e}", c.class_path()), config.as_slice())
+            })?;
         }
         Ok(classes)
     }
 
-    /// Loads every installed app (at startup).
+    /// Loads every app of the build, and notes the other folders (at startup).
     pub async fn load_all(&self) -> Result<(), AppError> {
         std::fs::create_dir_all(&self.dir).map_err(|e| io(&self.dir, e))?;
-        let mut names = Vec::new();
+        let mut folders = Vec::new();
         for entry in std::fs::read_dir(&self.dir).map_err(|e| io(&self.dir, e))? {
             let entry = entry.map_err(|e| io(&self.dir, e))?;
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                names.push(entry.file_name().to_string_lossy().into_owned());
+                folders.push(entry.file_name().to_string_lossy().into_owned());
             }
         }
+        folders.sort();
         let mut map = BTreeMap::new();
-        for name in names {
-            let installed = self.load(&name).await;
-            match &installed.error {
-                Some(e) => tracing::warn!(app = %name, error = %e, "app not started"),
-                None => tracing::info!(app = %name, "app loaded"),
+        for d in self.catalog {
+            let existing = folders
+                .iter()
+                .position(|f| f == d.name)
+                .or_else(|| folders.iter().position(|f| f.eq_ignore_ascii_case(d.name)));
+            let folder = match existing {
+                Some(i) => folders.remove(i),
+                None => d.name.to_string(),
+            };
+            let loaded = self.load(&folder, Some(d)).await;
+            match (&loaded.error, existing.is_some()) {
+                (Some(e), true) => tracing::warn!(app = d.name, error = %e, "app not started"),
+                (Some(e), false) => tracing::debug!(app = d.name, error = %e, "app not started"),
+                (None, true) => tracing::info!(app = d.name, "app loaded"),
+                (None, false) => tracing::debug!(app = d.name, "app loaded with its defaults"),
             }
-            map.insert(name.to_lowercase(), installed);
+            map.insert(d.name.to_lowercase(), loaded);
         }
-        *self.installed.lock().await = map;
+        for folder in folders {
+            let error = match self.descriptor(&folder) {
+                Some(d) => {
+                    tracing::warn!(folder = %folder, "duplicate app folder ignored");
+                    format!("duplicate folder of {}; ignored", d.name)
+                }
+                None => {
+                    let e = "this app is not available in this build of Netronym".to_string();
+                    tracing::warn!(app = %folder, error = %e, "app not started");
+                    e
+                }
+            };
+            map.insert(
+                folder_key(&folder),
+                Loaded {
+                    folder,
+                    descriptor: None,
+                    classes: Vec::new(),
+                    error: Some(error),
+                },
+            );
+        }
+        *self.apps.lock().await = map;
         self.rebuild().await;
         Ok(())
     }
 
-    async fn load(&self, name: &str) -> Installed {
-        let Some(d) = self.descriptor(name) else {
-            return Installed {
-                name: name.to_string(),
+    /// Starts the app in `folder` with its `dnsApp.config`, or its default without one.
+    async fn load(&self, folder: &str, d: Option<&'static AppDescriptor>) -> Loaded {
+        let Some(d) = d else {
+            return Loaded {
+                folder: folder.to_string(),
                 descriptor: None,
                 classes: Vec::new(),
                 error: Some("this app is not available in this build of Netronym".into()),
             };
         };
-        let config = match self.read_config(name) {
-            Ok(c) => c,
+        let config = match self.read_config(folder) {
+            Ok(c) => c.or_else(|| d.default_config.map(str::to_string)),
             Err(e) => {
-                return Installed {
-                    name: name.to_string(),
+                return Loaded {
+                    folder: folder.to_string(),
                     descriptor: Some(d),
                     classes: Vec::new(),
                     error: Some(e.to_string()),
                 };
             }
         };
-        match self.start(name, d, config.as_deref()).await {
-            Ok(classes) => Installed {
-                name: name.to_string(),
+        match self.start(folder, d, config.as_deref()).await {
+            Ok(classes) => Loaded {
+                folder: folder.to_string(),
                 descriptor: Some(d),
                 classes,
                 error: None,
             },
-            Err(e) => Installed {
-                name: name.to_string(),
+            Err(e) => Loaded {
+                folder: folder.to_string(),
                 descriptor: Some(d),
                 classes: Vec::new(),
                 error: Some(e),
@@ -263,10 +327,13 @@ impl AppManager {
 
     /// Rebuilds the pipeline's hooks from the running apps, in ascending preference.
     async fn rebuild(&self) {
-        let map = self.installed.lock().await;
+        let map = self.apps.lock().await;
         let mut all: Vec<(&str, &Arc<dyn AppClass>)> = map
             .values()
-            .flat_map(|i| i.classes.iter().map(move |c| (i.name.as_str(), c)))
+            .flat_map(|i| {
+                let name = i.descriptor.map_or(i.folder.as_str(), |d| d.name);
+                i.classes.iter().map(move |c| (name, c))
+            })
             .collect();
         all.sort_by_key(|(_, c)| c.preference());
         let mut hooks = AppHooks::default();
@@ -278,30 +345,35 @@ impl AppManager {
         }
     }
 
-    fn info(&self, i: Option<&Installed>, d: Option<&'static AppDescriptor>) -> AppInfo {
+    fn info(&self, i: Option<&Loaded>, d: Option<&'static AppDescriptor>) -> AppInfo {
         let classes = match i {
             Some(i) if !i.classes.is_empty() => i.classes.iter().map(class_info).collect(),
             _ => d
                 .map(|d| (d.classes)().iter().map(class_info).collect())
                 .unwrap_or_default(),
         };
+        let name = d
+            .map(|d| d.name.to_string())
+            .or_else(|| i.map(|i| i.folder.clone()))
+            .unwrap_or_default();
+        let folder = i.map_or(name.as_str(), |i| i.folder.as_str());
         AppInfo {
-            name: i
-                .map(|i| i.name.clone())
-                .or_else(|| d.map(|d| d.name.to_string()))
-                .unwrap_or_default(),
+            name: name.clone(),
             version: d.map(|d| d.version.to_string()).unwrap_or_default(),
             description: d.map(|d| d.description.to_string()).unwrap_or_default(),
-            installed: i.is_some(),
+            installed: true,
             available: d.is_some(),
+            configured: self.dir.join(folder).join(CONFIG_FILE).is_file(),
+            default_config: d.and_then(|d| d.default_config).map(str::to_string),
+            retired: d.is_some_and(|d| d.retired),
             error: i.and_then(|i| i.error.clone()),
             classes,
         }
     }
 
-    /// Every compiled-in app and every installed one.
+    /// Every app of the build, and the folders of apps it does not have.
     pub async fn list(&self) -> Vec<AppInfo> {
-        let map = self.installed.lock().await;
+        let map = self.apps.lock().await;
         let mut out: Vec<AppInfo> = self
             .catalog
             .iter()
@@ -314,112 +386,166 @@ impl AppManager {
         out
     }
 
+    /// The key, folder and descriptor of what `name` stands for (`None` for a folder that is not
+    /// an app of this build). A folder of that exact name that is not an app's comes first, so
+    /// a duplicate folder (`failover` beside `Failover`) can be told from the app.
+    fn resolve(
+        &self,
+        map: &BTreeMap<String, Loaded>,
+        name: &str,
+    ) -> Result<(String, String, Option<&'static AppDescriptor>), AppError> {
+        let name = name.trim();
+        if let Some((key, i)) = map
+            .iter()
+            .find(|(_, i)| i.descriptor.is_none() && i.folder == name)
+        {
+            return Ok((key.clone(), i.folder.clone(), None));
+        }
+        if let Some(i) = map.get(&name.to_lowercase()) {
+            return Ok((name.to_lowercase(), i.folder.clone(), i.descriptor));
+        }
+        if let Some((key, i)) = map
+            .iter()
+            .find(|(_, i)| i.descriptor.is_none() && i.folder.eq_ignore_ascii_case(name))
+        {
+            return Ok((key.clone(), i.folder.clone(), None));
+        }
+        match self.descriptor(name) {
+            Some(d) => Ok((d.name.to_lowercase(), d.name.to_string(), Some(d))),
+            None => Err(AppError::NotAvailable(name.to_string())),
+        }
+    }
+
     pub async fn get(&self, name: &str) -> Result<AppInfo, AppError> {
-        let map = self.installed.lock().await;
-        let i = map.get(&name.trim().to_lowercase());
-        let d = i
-            .and_then(|i| i.descriptor)
-            .or_else(|| self.descriptor(name));
-        if i.is_none() && d.is_none() {
-            return Err(AppError::NotAvailable(name.to_string()));
-        }
-        Ok(self.info(i, d))
+        let map = self.apps.lock().await;
+        let (key, _, d) = self.resolve(&map, name)?;
+        Ok(self.info(map.get(&key), d))
     }
 
-    /// Installs a compiled-in app with its default configuration (an existing
-    /// `dnsApp.config`, say from an import, is kept).
-    pub async fn install(&self, name: &str) -> Result<AppInfo, AppError> {
-        let d = self
-            .descriptor(name)
-            .ok_or_else(|| AppError::NotAvailable(name.to_string()))?;
-        if self
-            .installed
-            .lock()
-            .await
-            .contains_key(&d.name.to_lowercase())
-        {
-            return Err(AppError::Invalid(format!(
-                "{} is installed already",
-                d.name
-            )));
-        }
-        let folder = self.dir.join(d.name);
-        std::fs::create_dir_all(&folder).map_err(|e| io(&folder, e))?;
-        let file = folder.join(CONFIG_FILE);
-        if !file.exists()
-            && let Some(c) = d.default_config
-        {
-            write_atomic(&file, c)?;
-        }
-        let installed = self.load(d.name).await;
-        if let Some(e) = &installed.error {
-            tracing::warn!(app = d.name, error = %e, "installed app not started");
-        } else {
-            tracing::info!(app = d.name, "app installed");
-        }
-        self.installed
-            .lock()
-            .await
-            .insert(d.name.to_lowercase(), installed);
-        self.rebuild().await;
-        self.get(d.name).await
-    }
-
-    /// Uninstalls an app and deletes its folder.
-    pub async fn uninstall(&self, name: &str) -> Result<(), AppError> {
-        let removed = self
-            .installed
-            .lock()
-            .await
-            .remove(&name.trim().to_lowercase())
-            .ok_or_else(|| AppError::NotInstalled(name.to_string()))?;
-        self.rebuild().await;
-        let folder = self.dir.join(&removed.name);
-        if folder.exists() {
-            std::fs::remove_dir_all(&folder).map_err(|e| io(&folder, e))?;
-        }
-        tracing::info!(app = %removed.name, "app uninstalled");
-        Ok(())
-    }
-
-    /// The app's `dnsApp.config` text.
+    /// The app's `dnsApp.config` text as it is on disk (`None` without one). For the app itself
+    /// and cluster sync; see [`AppManager::config_redacted`] for what users get to see.
     pub async fn config(&self, name: &str) -> Result<Option<String>, AppError> {
-        let folder = self
-            .installed
-            .lock()
-            .await
-            .get(&name.trim().to_lowercase())
-            .map(|i| i.name.clone())
-            .ok_or_else(|| AppError::NotInstalled(name.to_string()))?;
+        let folder = self.resolve(&*self.apps.lock().await, name)?.1;
         self.read_config(&folder)
     }
 
+    /// The `dnsApp.config` text with its secrets (passwords, tokens) replaced by
+    /// [`REDACTED`](crate::reload::REDACTED).
+    pub async fn config_redacted(&self, name: &str) -> Result<Option<String>, AppError> {
+        Ok(self.config(name).await?.map(|c| secrets::redact(&c)))
+    }
+
     /// Replaces the configuration: fresh classes are initialized with it first; only if they
-    /// start is the file written and the app swapped.
+    /// start is the file written (the folder is created if need be) and the app swapped. Secrets
+    /// that still say [`REDACTED`](crate::reload::REDACTED) keep their current values.
     pub async fn set_config(&self, name: &str, config: &str) -> Result<AppInfo, AppError> {
-        let key = name.trim().to_lowercase();
         let (folder, d) = {
-            let map = self.installed.lock().await;
-            let i = map
-                .get(&key)
-                .ok_or_else(|| AppError::NotInstalled(name.to_string()))?;
-            let d = i
-                .descriptor
-                .ok_or_else(|| AppError::NotAvailable(i.name.clone()))?;
-            (i.name.clone(), d)
+            let map = self.apps.lock().await;
+            let (_, folder, d) = self.resolve(&map, name)?;
+            (
+                folder,
+                d.ok_or_else(|| AppError::NotAvailable(name.to_string()))?,
+            )
         };
+        let current = self
+            .read_config(&folder)?
+            .or_else(|| d.default_config.map(str::to_string));
+        let config = secrets::restore(config, current.as_deref()).map_err(AppError::Invalid)?;
         let classes = self
-            .start(&folder, d, Some(config))
+            .start(&folder, d, Some(&config))
             .await
             .map_err(AppError::Invalid)?;
-        write_atomic(&self.dir.join(&folder).join(CONFIG_FILE), config)?;
-        if let Some(i) = self.installed.lock().await.get_mut(&key) {
-            i.classes = classes;
-            i.error = None;
-        }
+        let dir = self.dir.join(&folder);
+        std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+        write_atomic(&dir.join(CONFIG_FILE), &config)?;
+        self.apps.lock().await.insert(
+            d.name.to_lowercase(),
+            Loaded {
+                folder: folder.clone(),
+                descriptor: Some(d),
+                classes,
+                error: None,
+            },
+        );
         self.rebuild().await;
-        tracing::info!(app = %folder, "app configuration changed");
-        self.get(&folder).await
+        tracing::info!(app = %d.name, "app configuration changed");
+        self.get(d.name).await
+    }
+
+    /// Deletes the app's `dnsApp.config` (its files stay) and restarts it with its default
+    /// configuration.
+    pub async fn clear_config(&self, name: &str) -> Result<AppInfo, AppError> {
+        let (folder, d) = {
+            let map = self.apps.lock().await;
+            let (_, folder, d) = self.resolve(&map, name)?;
+            (folder, d)
+        };
+        let d = d.ok_or_else(|| AppError::NotAvailable(name.to_string()))?;
+        let path = self.dir.join(&folder).join(CONFIG_FILE);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&path, e)),
+        }
+        tracing::info!(app = d.name, "app configuration deleted");
+        self.restart(d.name).await
+    }
+
+    /// Deletes the app's folder (configuration and files). An app of the build keeps running
+    /// with its defaults (its info is returned); the folder of an app not in this build is
+    /// forgotten (`None`).
+    pub async fn reset(&self, name: &str) -> Result<Option<AppInfo>, AppError> {
+        let (key, folder, d) = {
+            let map = self.apps.lock().await;
+            let r = self.resolve(&map, name)?;
+            // The next start would adopt an ignored duplicate (`failover` beside `Failover`) as
+            // the app's folder, bringing back what the reset was to remove.
+            if let Some(app) = r.2 {
+                let duplicates: Vec<&str> = map
+                    .values()
+                    .filter(|i| i.descriptor.is_none() && i.folder.eq_ignore_ascii_case(app.name))
+                    .map(|i| i.folder.as_str())
+                    .collect();
+                if !duplicates.is_empty() {
+                    return Err(AppError::Invalid(format!(
+                        "cannot reset {}: the duplicate folder{} {} would take its place at the \
+                         next start; delete {} first",
+                        app.name,
+                        if duplicates.len() > 1 { "s" } else { "" },
+                        duplicates.join(", "),
+                        if duplicates.len() > 1 { "them" } else { "it" },
+                    )));
+                }
+            }
+            r
+        };
+        // A name that only matches the folder's case-insensitively is no request for this folder
+        // (it may be the duplicate that was meant, already gone): only the folder's own name, or
+        // the app's, resets it.
+        let name = name.trim();
+        if name != folder && d.is_none_or(|d| name != d.name) {
+            return Err(AppError::Invalid(format!(
+                "{name:?} is not the name of the folder {folder:?}"
+            )));
+        }
+        let path = self.dir.join(&folder);
+        if path.exists() {
+            std::fs::remove_dir_all(&path).map_err(|e| io(&path, e))?;
+        }
+        tracing::info!(app = %folder, "app reset");
+        match d {
+            Some(d) => {
+                let loaded = self.load(d.name, Some(d)).await;
+                self.apps.lock().await.insert(key, loaded);
+                self.rebuild().await;
+                Ok(Some(self.get(d.name).await?))
+            }
+            None => {
+                self.apps.lock().await.remove(&key);
+                self.rebuild().await;
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -443,18 +569,20 @@ fn valid_file_name(name: &str) -> bool {
 }
 
 impl AppManager {
-    fn folder_of(&self, map: &BTreeMap<String, Installed>, name: &str) -> Result<String, AppError> {
-        map.get(&name.trim().to_lowercase())
-            .map(|i| i.name.clone())
-            .ok_or_else(|| AppError::NotInstalled(name.to_string()))
+    async fn folder_of(&self, name: &str) -> Result<String, AppError> {
+        Ok(self.resolve(&*self.apps.lock().await, name)?.1)
     }
 
-    /// The files in an app's folder besides its configuration.
+    /// The files in an app's folder besides its configuration (none while it has no folder).
     pub async fn files(&self, name: &str) -> Result<Vec<AppFile>, AppError> {
-        let folder = self.folder_of(&*self.installed.lock().await, name)?;
-        let dir = self.dir.join(folder);
+        let dir = self.dir.join(self.folder_of(name).await?);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io(&dir, e)),
+        };
         let mut out = Vec::new();
-        for e in std::fs::read_dir(&dir).map_err(|e| io(&dir, e))?.flatten() {
+        for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             if valid_file_name(&n) && e.file_type().is_ok_and(|t| t.is_file()) {
                 out.push(AppFile {
@@ -467,21 +595,41 @@ impl AppManager {
         Ok(out)
     }
 
-    /// Stores a file in an app's folder (a MaxMind database for the Geo apps, for instance), then
-    /// restarts the app with its configuration.
+    /// The content of a file in an app's folder.
+    pub async fn read_file(&self, name: &str, file: &str) -> Result<Vec<u8>, AppError> {
+        if !valid_file_name(file) {
+            return Err(AppError::Invalid(format!(
+                "{file:?} is not an allowed file name"
+            )));
+        }
+        let folder = self.folder_of(name).await?;
+        let path = self.dir.join(&folder).join(file);
+        match std::fs::read(&path) {
+            Ok(b) => Ok(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(AppError::NotFound(format!("{folder}/{file}")))
+            }
+            Err(e) => Err(io(&path, e)),
+        }
+    }
+
+    /// Stores a file in an app's folder (a MaxMind database for the Geo apps, for instance),
+    /// creating the folder if need be, then restarts the app with its configuration.
     pub async fn put_file(&self, name: &str, file: &str, data: &[u8]) -> Result<AppInfo, AppError> {
         if !valid_file_name(file) {
             return Err(AppError::Invalid(format!(
                 "{file:?} is not an allowed file name (letters, digits, '.', '_', '-')"
             )));
         }
-        let folder = self.folder_of(&*self.installed.lock().await, name)?;
-        let path = self.dir.join(&folder).join(file);
+        let folder = self.folder_of(name).await?;
+        let dir = self.dir.join(&folder);
+        std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+        let path = dir.join(file);
         let tmp = path.with_extension("upload.tmp");
         std::fs::write(&tmp, data).map_err(|e| io(&tmp, e))?;
         std::fs::rename(&tmp, &path).map_err(|e| io(&path, e))?;
         tracing::info!(app = %folder, file, bytes = data.len(), "app file stored");
-        self.restart(&folder).await
+        self.restart(name).await
     }
 
     /// Deletes a file from an app's folder and restarts the app.
@@ -491,27 +639,29 @@ impl AppManager {
                 "{file:?} is not an allowed file name"
             )));
         }
-        let folder = self.folder_of(&*self.installed.lock().await, name)?;
+        let folder = self.folder_of(name).await?;
         let path = self.dir.join(&folder).join(file);
         if !path.exists() {
             return Err(AppError::NotFound(format!("{folder}/{file}")));
         }
         std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
-        self.restart(&folder).await
+        self.restart(name).await
     }
 
     /// Starts the app again from its files (a failed start is reported in its info).
-    async fn restart(&self, folder: &str) -> Result<AppInfo, AppError> {
-        let installed = self.load(folder).await;
-        if let Some(e) = &installed.error {
+    async fn restart(&self, name: &str) -> Result<AppInfo, AppError> {
+        let (key, folder, d) = {
+            let map = self.apps.lock().await;
+            self.resolve(&map, name)?
+        };
+        let loaded = self.load(&folder, d).await;
+        if let Some(e) = &loaded.error {
             tracing::warn!(app = %folder, error = %e, "app not started");
         }
-        self.installed
-            .lock()
-            .await
-            .insert(folder.to_lowercase(), installed);
+        self.apps.lock().await.insert(key.clone(), loaded);
         self.rebuild().await;
-        self.get(folder).await
+        let map = self.apps.lock().await;
+        Ok(self.info(map.get(&key), d))
     }
 }
 

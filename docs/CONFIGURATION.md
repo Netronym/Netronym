@@ -284,6 +284,47 @@ update_policies = { "xfr.example.com" = { "*.dyn.example.com" = ["A", "AAAA"] } 
 publish_zonemd = true
 ```
 
+## DNS apps (APP record types)
+
+Netronym's DNS apps are compiled in and always run; nothing is installed. A zone uses one with an
+APP record (the record dialog has a form per kind), and an app's own settings live in
+`<data_dir>/apps/<App Name>/dnsApp.config`, Technitium's layout and JSON format (comments are
+allowed), so a configuration copied from Technitium works as it is. Edit it under Settings →
+Record types or with `PUT /api/v1/apps/{name}/config`. Without the file an app runs with its
+default (Zone Alias: no aliases; Split Horizon: address translation off). The folder is created
+when a configuration is saved or a file is uploaded; `DELETE /api/v1/apps/{name}/config` goes
+back to the default and `DELETE /api/v1/apps/{name}` deletes the whole folder (refused while a duplicate of the folder in another letter case exists: delete that first). API changes apply
+at once; files edited on disk are read at the next start. Reading an app's configuration or files
+needs the Record types **modify** permission, because they can hold secrets: SMTP passwords (and
+any other `password`, `secret` or `token` value) show as `********`, and sending that back keeps
+the stored value. That works for an entry that is still there (found by its `name`, else its
+position) and sends it to the same place: a changed server, URL, port, user or TLS setting, or a
+new or renamed entry, is refused with a request to enter the secret again. The error an app
+that does not start reports has secrets, URL credentials and URL queries replaced by `********`.
+
+| App | Classes (APP record) | `dnsApp.config` keys |
+| --- | --- | --- |
+| Failover | `Failover.Address`, `Failover.CNAME` | `healthChecks` (`name`, `type` ping/tcp/http/https, `interval`, `retries`, `timeout`, `port`, `url`, `emailAlert`, `webHook`), `emailAlerts`, `webHooks`, `underMaintenance`; the first three must be present. |
+| Geo Country | `GeoCountry.Address`, `GeoCountry.CNAME` | `groups`: name → country codes and AS numbers. |
+| Geo Continent | `GeoContinent.Address`, `GeoContinent.CNAME` | `groups`: name → continent codes and AS numbers. |
+| Geo Distance | `GeoDistance.Address`, `GeoDistance.CNAME` | none |
+| Weighted Round Robin | `WeightedRoundRobin.Address`, `WeightedRoundRobin.CNAME` | none |
+| DNS Block List (DNSBL) | `DnsBlockList.App` | `dnsBlockLists`: `name`, `type` ip/domain, `enabled`, `responseA`, `responseTXT`, `blockListFile` (a file in the app's folder). |
+| Zone Alias | none (answers for aliased zones) | `appPreference`, `enableAliasing`, `zoneAliases`: zone → aliases. |
+| Wild IP, NO DATA, What Is My Dns | `WildIp.App`, `NoData.App`, `WhatIsMyDns.App` | none |
+| Split Horizon, Auto PTR (retired) | `SplitHorizon.SimpleAddress`, `SplitHorizon.SimpleCNAME`, `AutoPtr.App` | Split Horizon: `networks`, `enableAddressTranslation`, `domainGroupMap`, `networkGroupMap`, `groups`, `appPreference`. |
+
+The Geo apps need a MaxMind database in their folder (upload it under Settings → Record types or
+with `PUT /api/v1/apps/{name}/files/{file}`): `GeoLite2-Country.mmdb` or `GeoIP2-Country.mmdb`
+(Geo Country, Geo Continent) or `GeoLite2-City.mmdb` or `GeoIP2-City.mmdb` (Geo Distance), and
+optionally `GeoLite2-ASN.mmdb` or `GeoIP2-ISP.mmdb` for AS numbers. Without one the app is shown
+as not running. An APP record whose app is not in this build or is not running answers SERVFAIL.
+
+Split Horizon and Auto PTR are retired for new records: the web UI does not offer them (the API,
+zone files, imports and zone transfers still accept them, and existing records keep answering).
+Use rewrites per group or client (Filtering) instead of Split Horizon, and the automatic PTR
+option on A/AAAA records instead of Auto PTR.
+
 ## [[tsig_key]]
 
 TSIG keys (RFC 8945) for zone transfers, NOTIFY and dynamic updates. Generate one with

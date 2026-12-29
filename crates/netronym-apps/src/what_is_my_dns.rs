@@ -16,6 +16,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "1.0",
     description: "Allows creating APP records in primary and forwarder zones that can return the IP address of the DNS server that queried them (the client's resolver): A for IPv4, AAAA for IPv6 and TXT for both.",
     default_config: None,
+    retired: false,
     classes: || vec![Arc::new(App)],
 };
 

@@ -13,6 +13,8 @@ import { cleanList, ListInput } from "../../components/ListInput";
 import { ForwarderQuickSelect } from "../../components/ForwarderQuickSelect";
 import { NotificationSettings } from "./NotificationSettings";
 import { ClientSourceSettings } from "./ClientSourceSettings";
+import { RecordTypeSettings } from "./RecordTypeSettings";
+import { visibleTab } from "./tabs";
 import { useSearchParams } from "react-router";
 
 type Json = Record<string, unknown>;
@@ -400,7 +402,9 @@ export function SettingsPage() {
   const { t } = useTranslation();
   const { can } = useAuth();
   const qc = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => unwrap(api.GET("/settings")) as Promise<Json> });
+  // Users who may only change record types (apps) see just that tab.
+  const settingsAccess = can("settings");
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => unwrap(api.GET("/settings")) as Promise<Json>, enabled: settingsAccess });
   const [draft, setDraft] = useState<Json>({});
   const [json, setJson] = useState("");
   const [result, setResult] = useState<{ applied: string[]; restart_needed: string[] } | null>(null);
@@ -429,10 +433,16 @@ export function SettingsPage() {
   });
   const modify = can("settings", "modify");
   const [params] = useSearchParams();
-  const [tab, setTab] = useState(params.get("tab") ?? "server");
+  const [picked, setTab] = useState(params.get("tab"));
+  const sections = settingsAccess ? SECTIONS : [];
+  // A `?tab=` (or a tab left behind) the user cannot see falls back to the first one they can.
+  const tab = visibleTab(
+    [...sections.map((s) => s.id), ...(settingsAccess ? ["devices", "notifications"] : []), ...(can("apps") ? ["record-types"] : []), ...(settingsAccess ? ["advanced"] : [])],
+    picked,
+  );
   return (
     <>
-      <PageHeader title={t("Settings")} description={t("Saved into netronym.toml, keeping its comments. Empty fields use the default.")} />
+      <PageHeader title={t("Settings")} description={settingsAccess ? t("Saved into netronym.toml, keeping its comments. Empty fields use the default.") : t("Settings of the APP record types.")} />
       {result && result.restart_needed.length > 0 && (
         <Alert color="orange" mb="md" title={t("Restart needed")}>
           <Group justify="space-between">
@@ -447,16 +457,17 @@ export function SettingsPage() {
       )}
       <Tabs value={tab} onChange={(v) => v && setTab(v)} keepMounted={false}>
         <Tabs.List mb="md">
-          {SECTIONS.map((s) => (
+          {sections.map((s) => (
             <Tabs.Tab key={s.id} value={s.id}>
               {t(s.title)}
             </Tabs.Tab>
           ))}
-          <Tabs.Tab value="devices">{t("Device names")}</Tabs.Tab>
-          <Tabs.Tab value="notifications">{t("Notifications")}</Tabs.Tab>
-          <Tabs.Tab value="advanced">{t("Advanced")}</Tabs.Tab>
+          {settingsAccess && <Tabs.Tab value="devices">{t("Device names")}</Tabs.Tab>}
+          {settingsAccess && <Tabs.Tab value="notifications">{t("Notifications")}</Tabs.Tab>}
+          {can("apps") && <Tabs.Tab value="record-types">{t("Record types")}</Tabs.Tab>}
+          {settingsAccess && <Tabs.Tab value="advanced">{t("Advanced")}</Tabs.Tab>}
         </Tabs.List>
-        {SECTIONS.map((s) => (
+        {sections.map((s) => (
           <Tabs.Panel key={s.id} value={s.id}>
             <Card withBorder maw={900}>
               <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg">
@@ -500,6 +511,11 @@ export function SettingsPage() {
         ))}
         <Tabs.Panel value="devices">{settings.data && <ClientSourceSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
         <Tabs.Panel value="notifications">{settings.data && <NotificationSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
+        {can("apps") && (
+          <Tabs.Panel value="record-types">
+            <RecordTypeSettings />
+          </Tabs.Panel>
+        )}
         <Tabs.Panel value="advanced">
           <Card withBorder maw={900}>
             <Title order={5}>{t("All settings as JSON")}</Title>

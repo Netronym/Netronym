@@ -19,6 +19,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "5.0",
     description: "Allows creating APP records in primary and forwarder zones that can return automatically generated response for a PTR request for both IPv4 and IPv6.",
     default_config: None,
+    retired: true,
     classes: || vec![Arc::new(App::default())],
 };
 

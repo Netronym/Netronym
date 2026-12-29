@@ -1,7 +1,7 @@
 //! Backup and restore.
 //!
 //! A backup is a `.tar.gz` with `manifest.json`, `netronym.toml`, the zone store (`zones/`),
-//! the users and sessions (`auth.json`), the installed apps with their configurations
+//! the users and sessions (`auth.json`), the apps' configurations and files
 //! (`apps/<app>/`) and, if asked, the downloaded filter lists (`filters/`), the query log
 //! and statistics (`querylog.db`, a consistent copy; the statistics alone when only they are
 //! asked for) and the DHCP leases (`dhcp/leases.json`). Zone files named by `[[zone]]` are not
@@ -81,7 +81,7 @@ pub enum Part {
     Logging,
     /// Users, roles, sessions and API tokens.
     Users,
-    /// Installed apps with their configuration.
+    /// The apps' configurations and files.
     Apps,
     /// The query log and statistics database.
     History,
@@ -345,7 +345,7 @@ pub fn create(config_path: &Path, data_dir: &Path, opts: BackupOptions) -> Resul
             )?;
         }
     }
-    // Installed apps: `apps/<app>/<file>`.
+    // The apps' configurations and files: `apps/<app>/<file>`.
     let apps_dir = if want(Part::Apps) {
         held.push(Part::Apps);
         std::fs::read_dir(data_dir.join("apps")).ok()
@@ -443,7 +443,7 @@ pub struct Staged {
     pub zones: usize,
     pub users: bool,
     pub filter_lists: usize,
-    /// Installed apps.
+    /// App folders.
     pub apps: usize,
     pub query_log: bool,
     pub dhcp_leases: bool,

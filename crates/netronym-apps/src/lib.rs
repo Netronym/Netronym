@@ -1,6 +1,7 @@
 //! Netronym's compiled-in DNS apps, with the names, class paths and `dnsApp.config` formats of
 //! Technitium DNS Server's apps, each behind a cargo feature. [`CATALOG`] lists the apps
-//! of this build for [`netronym_server::apps::AppManager`].
+//! of this build for [`netronym_server::apps::AppManager`]. Every app of the build is always
+//! available and runs with its `dnsApp.config`, or its default without one.
 //!
 //! Features Netronym builds in instead of apps (DNS64, rebinding protection, AAAA filtering,
 //! request dropping, query logs, log export) are not here; see `docs/DIFFERENCES.md`.

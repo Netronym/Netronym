@@ -14,7 +14,7 @@ export const SECTIONS: { value: Part; label: string; description: string }[] = [
   { value: "web", label: "Web service", description: "Web UI settings, single sign-on, LDAP" },
   { value: "logging", label: "Logging", description: "Server log, query log and statistics settings, log export" },
   { value: "users", label: "Users", description: "Users, roles and API tokens" },
-  { value: "apps", label: "Apps", description: "Installed apps and their configuration" },
+  { value: "apps", label: "Record types", description: "Settings and files of the APP record types (DNS apps)" },
   { value: "history", label: "History", description: "The query log and statistics themselves" },
 ];
 

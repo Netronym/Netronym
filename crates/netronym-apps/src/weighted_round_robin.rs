@@ -19,6 +19,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "5.0",
     description: "Allows creating APP records in primary and forwarder zones that can return A or AAAA records, or CNAME record using weighted round-robin load balancing.",
     default_config: None,
+    retired: false,
     classes: || vec![Arc::new(Address), Arc::new(Cname)],
 };
 

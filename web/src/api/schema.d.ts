@@ -141,7 +141,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every app of this build, and installed folders this build has no app for. */
+        /**
+         * Every app of this build (all of them run), and folders this build has no app for. Needs
+         *     Apps view or Zones view.
+         */
         get: operations["list_apps"];
         put?: never;
         post?: never;
@@ -158,13 +161,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One app. */
+        /** One app. Needs Apps view or Zones view. */
         get: operations["get_app"];
-        /** Installs an app with its default configuration (an existing `dnsApp.config` is kept). */
-        put: operations["install_app"];
+        /**
+         * Deprecated: does nothing; every app of the build runs. Will be removed. Returns the app
+         *     (404 for a name not in this build).
+         */
+        put: operations["install_app_compat"];
         post?: never;
-        /** Uninstalls an app and deletes its folder and configuration. */
-        delete: operations["uninstall_app"];
+        /**
+         * Resets an app: deletes its folder (configuration and files). An app of this build keeps
+         *     running with its defaults; the folder of an app not in this build is removed.
+         */
+        delete: operations["reset_app"];
         options?: never;
         head?: never;
         patch?: never;
@@ -177,7 +186,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The app's configuration. */
+        /**
+         * The app's configuration (needs Apps modify: configurations can hold secrets, which are shown
+         *     as `********`; sending that back keeps the secret).
+         */
         get: operations["get_config"];
         /**
          * Replaces the app's configuration. The app is restarted with it first; if it does not
@@ -185,7 +197,11 @@ export interface paths {
          */
         put: operations["set_config"];
         post?: never;
-        delete?: never;
+        /**
+         * Deletes the app's configuration (`dnsApp.config`; its files stay) and restarts it with its
+         *     default configuration.
+         */
+        delete: operations["clear_config"];
         options?: never;
         head?: never;
         patch?: never;
@@ -215,7 +231,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Downloads a file from the app's folder (needs Apps modify). */
+        get: operations["get_file"];
         /**
          * Stores a file in the app's folder (the body is the file), such as a MaxMind database for the
          *     Geo apps, and restarts the app. Up to 256 MiB.
@@ -2165,16 +2182,27 @@ export interface components {
             /** Format: int64 */
             size: number;
         };
-        /** @description An app, installed or available. */
+        /** @description An app of this build (or a folder of one that is not). */
         AppInfo: {
-            /** @description Compiled into this build (an installed folder without a matching app is not). */
+            /** @description Compiled into this build (a folder without a matching app is not). */
             available: boolean;
             classes: components["schemas"]["ClassInfo"][];
+            /** @description A `dnsApp.config` exists (otherwise the app runs with its default configuration). */
+            configured: boolean;
+            /** @description The configuration the app runs with while it has no `dnsApp.config`. */
+            default_config?: string | null;
             description: string;
             /** @description Why the app is not running, if it failed to start. */
             error?: string | null;
+            /**
+             * @description Deprecated, always true (every app of the build runs); kept for compatibility for one
+             *     release.
+             */
             installed: boolean;
+            /** @description The app's name; for a folder of an app not in this build, the folder's name. */
             name: string;
+            /** @description Not offered for new APP records in the web UI; existing records keep working. */
+            retired: boolean;
             version: string;
         };
         BackupSections: {
@@ -3950,7 +3978,7 @@ export interface components {
         };
         /** @description What a staged restore contains. */
         Staged: {
-            /** @description Installed apps. */
+            /** @description App folders. */
             apps: number;
             /** @description The sections the backup holds. */
             available: components["schemas"]["Part"][];
@@ -5039,7 +5067,7 @@ export interface operations {
             };
         };
     };
-    install_app: {
+    install_app_compat: {
         parameters: {
             query?: never;
             header?: never;
@@ -5056,14 +5084,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppInfo"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             401: {
@@ -5092,7 +5112,7 @@ export interface operations {
             };
         };
     };
-    uninstall_app: {
+    reset_app: {
         parameters: {
             query?: never;
             header?: never;
@@ -5237,6 +5257,51 @@ export interface operations {
             };
         };
     };
+    clear_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppInfo"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_files: {
         parameters: {
             query?: never;
@@ -5254,6 +5319,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppFile"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             401: {

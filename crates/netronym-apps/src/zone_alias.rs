@@ -1,5 +1,6 @@
 //! Zone Alias: names under an alias domain are answered with the
-//! records of the aliased zone (hosted or not), renamed into the alias.
+//! records of the aliased zone (hosted or not), renamed into the alias. Without a configuration
+//! the app aliases nothing.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -17,9 +18,7 @@ use crate::util;
 const DEFAULT_CONFIG: &str = r#"{
   "appPreference": 10,
   "enableAliasing": true,
-  "zoneAliases": {
-    "example.com": ["example.net", "example.org"]
-  }
+  "zoneAliases": {}
 }
 "#;
 
@@ -28,6 +27,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "5.0",
     description: "Allows configuring aliases for any zone (internal or external) such that they all return the same set of records.",
     default_config: Some(DEFAULT_CONFIG),
+    retired: false,
     classes: || vec![Arc::new(App::default())],
 };
 
@@ -188,5 +188,36 @@ impl AuthoritativeHandler for App {
             }
             Some(r)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Weak;
+
+    use netronym_proto::edns::Edns;
+    use netronym_proto::{Message, Name, Question, Rtype};
+    use netronym_server::Protocol;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_unconfigured_app_aliases_nothing() {
+        let app = App::default();
+        let host = AppHost::new(Weak::new(), "Zone Alias", PathBuf::new(), Name::root());
+        // No `dnsApp.config`: the app runs with its default.
+        app.init(&host, None).await.unwrap();
+        let ctx = RequestContext {
+            remote: "192.0.2.1:5353".parse().unwrap(),
+            local: "127.0.0.1:53".parse().unwrap(),
+            protocol: Protocol::Udp,
+            client_id: None,
+        };
+        for name in ["www.example.net.", "www.example.org.", "www.example.com."] {
+            let mut q = Message::query(1, Question::new(Name::parse(name).unwrap(), Rtype::A));
+            q.edns = Some(Edns::default());
+            assert!(app.handle(&ctx, &q, true).await.is_none(), "{name}");
+        }
     }
 }

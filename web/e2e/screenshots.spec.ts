@@ -19,7 +19,7 @@ test("capture pages", async ({ page }) => {
       ["settings", "/settings"],
       ["backup", "/settings/backup"],
       ["dns-client", "/tools/dns-client"],
-      ["apps", "/apps"],
+      ["record-types", "/settings?tab=record-types"],
       ["users", "/admin/users"],
       ["roles", "/admin/roles"],
       ["account", "/account"],

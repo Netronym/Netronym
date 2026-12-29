@@ -634,7 +634,7 @@ fn imports_apps_dhcp_and_logging() {
     // Query Logs → the built-in query log.
     assert_eq!(cfg.query_log.retention_days, 7);
     assert_eq!(cfg.query_log.max_entries, Some(10000));
-    // Split Horizon is installed with its configuration, without the app's binary.
+    // Split Horizon is kept with its configuration, without the app's binary.
     let app = cfg.data_dir.join("apps/Split Horizon");
     assert!(app.join("dnsApp.config").exists());
     assert!(!app.join("SplitHorizonApp.dll").exists());
@@ -754,4 +754,27 @@ fn single_sign_on_and_ldap_users_and_settings() {
     assert!(r.has(Level::Mapped, "single sign-on settings"));
     assert!(r.has(Level::Mapped, "LDAP settings"));
     assert!(r.has(Level::Mapped, "2 single sign-on and LDAP users"));
+}
+
+#[test]
+fn built_in_app_folders_with_only_data_files_are_kept() {
+    let folder = |config: Option<&str>, files: Vec<(String, Vec<u8>)>| apps::AppFolder {
+        name: "Geo Country".into(),
+        config: config.map(str::to_string),
+        files,
+    };
+    let db = || vec![("GeoLite2-Country.mmdb".to_string(), b"x".to_vec())];
+    let mut r = Report::default();
+    let kept = apps::map(&[folder(None, db())], &mut toml::Table::new(), &mut r);
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].config.clone(), kept[0].files.len()), (None, 1));
+    assert!(r.has(Level::Mapped, "kept its 1 data files"), "{r}");
+
+    let mut r = Report::default();
+    let kept = apps::map(&[folder(None, vec![])], &mut toml::Table::new(), &mut r);
+    assert!(kept.is_empty());
+    assert!(
+        r.has(Level::Skipped, "no configuration or data files"),
+        "{r}"
+    );
 }

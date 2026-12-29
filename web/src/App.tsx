@@ -26,7 +26,6 @@ import { ZonePage } from "./pages/zones/ZonePage";
 import { SettingsPage } from "./pages/settings/SettingsPage";
 import { BackupPage } from "./pages/settings/BackupPage";
 import { DnsClientPage } from "./pages/DnsClientPage";
-import { AppsPage } from "./pages/AppsPage";
 import { UsersPage } from "./pages/admin/UsersPage";
 import { RolesPage } from "./pages/admin/RolesPage";
 import { SessionsPage } from "./pages/admin/SessionsPage";
@@ -87,7 +86,7 @@ export function App() {
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/backup" element={<BackupPage />} />
         <Route path="tools/dns-client" element={<DnsClientPage />} />
-        <Route path="apps" element={<AppsPage />} />
+        <Route path="apps" element={<Navigate to="/settings?tab=record-types" replace />} />
         <Route path="admin/users" element={<UsersPage />} />
         <Route path="admin/roles" element={<RolesPage />} />
         <Route path="admin/sessions" element={<SessionsPage />} />

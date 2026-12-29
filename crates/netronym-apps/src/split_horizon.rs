@@ -77,6 +77,7 @@ pub const DESCRIPTOR: AppDescriptor = AppDescriptor {
     version: "11.0",
     description: "Allows creating APP records in primary and forwarder zones that can return different set of A or AAAA records, or CNAME record for clients querying over public, private, or other specified networks. Also supports 1:1 address translation of A/AAAA answers and the matching reverse (PTR) lookups.",
     default_config: Some(DEFAULT_CONFIG),
+    retired: true,
     classes: || {
         vec![
             Arc::new(SimpleAddress::default()),

@@ -1,4 +1,4 @@
-//! The app framework end to end: installation and configuration files, every hook kind in the
+//! The app framework end to end: apps that always run, configuration files and resets, every hook kind in the
 //! pipeline, APP records, and What Is My Dns.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -198,6 +198,7 @@ fn catalog() -> &'static [AppDescriptor] {
         version: "1",
         description: "test",
         default_config: Some("{\"answer\": \"203.0.113.1\"}"),
+        retired: false,
         classes: || vec![Arc::new(Everything { shared: shared() }) as Arc<dyn AppClass>],
     });
     Box::leak(v.into_boxed_slice())
@@ -215,18 +216,12 @@ async fn apps_end_to_end() {
     );
     apps.load_all().await.unwrap();
 
-    // Not installed: APP records answer SERVFAIL with the zone's SOA.
-    let r = ask(&p, "whoami.example.", Rtype::A).await;
-    assert_eq!(r.rcode, Rcode::SERVFAIL);
-    assert_eq!(r.authority[0].rtype, Rtype::SOA);
+    // Every app runs from the start, without a folder: What Is My Dns answers the client.
+    assert!(!dir.path().join("apps/What Is My Dns").exists());
     let list = apps.list().await;
     let wimd = list.iter().find(|a| a.name == "What Is My Dns").unwrap();
-    assert!(!wimd.installed && wimd.available);
+    assert!(wimd.installed && wimd.available && !wimd.configured && !wimd.retired);
     assert_eq!(wimd.classes[0].kinds, ["app_record"]);
-
-    // What Is My Dns: the client's address.
-    apps.install("what is my dns").await.unwrap();
-    assert!(dir.path().join("apps/What Is My Dns").is_dir());
     let r = ask(&p, "whoami.example.", Rtype::A).await;
     assert_eq!(
         (r.rcode, r.header.aa, answers(&r)),
@@ -250,12 +245,14 @@ async fn apps_end_to_end() {
         "wildcard APP records, app names in any case"
     );
     let r = ask(&p, "gone.example.", Rtype::A).await;
-    assert_eq!(r.rcode, Rcode::SERVFAIL, "an app that is not installed");
+    assert_eq!(r.rcode, Rcode::SERVFAIL, "an app that is not in this build");
+    assert_eq!(r.authority[0].rtype, Rtype::SOA);
+    assert!(!dir.path().join("apps/What Is My Dns").exists());
 
-    // Every hook kind.
-    apps.install("Everything").await.unwrap();
+    // Every hook kind, running with the app's default configuration.
     let r = ask(&p, "app.test-app.", Rtype::A).await;
     assert_eq!(answers(&r), ["203.0.113.1"], "authoritative handler");
+    assert_eq!(apps.config("everything").await.unwrap(), None);
     assert!(
         ask_from(&p, "drop.example.", Rtype::A, "192.0.2.200:5353")
             .await
@@ -279,10 +276,6 @@ async fn apps_end_to_end() {
     );
 
     // Configuration: a bad one is refused and the running app kept.
-    assert_eq!(
-        apps.config("everything").await.unwrap().as_deref(),
-        Some("{\"answer\": \"203.0.113.1\"}")
-    );
     assert!(
         apps.set_config("Everything", "{\"answer\": \"nope\"}")
             .await
@@ -292,9 +285,12 @@ async fn apps_end_to_end() {
         answers(&ask(&p, "app.test-app.", Rtype::A).await),
         ["203.0.113.1"]
     );
-    apps.set_config("Everything", "{\"answer\": \"203.0.113.2\"}")
+    assert!(!dir.path().join("apps/Everything").exists());
+    let info = apps
+        .set_config("Everything", "{\"answer\": \"203.0.113.2\"}")
         .await
         .unwrap();
+    assert!(info.configured);
     assert_eq!(
         answers(&ask(&p, "app.test-app.", Rtype::A).await),
         ["203.0.113.2"]
@@ -304,7 +300,45 @@ async fn apps_end_to_end() {
         "{\"answer\": \"203.0.113.2\"}"
     );
 
-    // A restart loads the installed apps; an unknown folder is listed as unavailable.
+    // Deleting the configuration goes back to the default.
+    let info = apps.clear_config("everything").await.unwrap();
+    assert!(!info.configured && info.error.is_none());
+    assert!(!dir.path().join("apps/Everything/dnsApp.config").exists());
+    assert_eq!(
+        answers(&ask(&p, "app.test-app.", Rtype::A).await),
+        ["203.0.113.1"]
+    );
+    assert!(apps.clear_config("No Such App").await.is_err());
+
+    // A reset deletes the folder with its files; the app keeps running with its defaults.
+    apps.set_config("Everything", "{\"answer\": \"203.0.113.3\"}")
+        .await
+        .unwrap();
+    apps.put_file("Everything", "data.txt", b"abc")
+        .await
+        .unwrap();
+    assert_eq!(
+        apps.read_file("everything", "data.txt").await.unwrap(),
+        b"abc"
+    );
+    assert!(apps.read_file("everything", "other.txt").await.is_err());
+    // Only the folder's or the app's own name resets it, not the name in another case.
+    assert!(apps.reset("everything").await.is_err());
+    assert!(dir.path().join("apps/Everything").exists());
+    apps.reset("Everything").await.unwrap().unwrap();
+    assert!(!dir.path().join("apps/Everything").exists());
+    assert_eq!(apps.files("everything").await.unwrap().len(), 0);
+    assert_eq!(
+        answers(&ask(&p, "app.test-app.", Rtype::A).await),
+        ["203.0.113.1"]
+    );
+    assert!(apps.reset("No Such App").await.is_err());
+
+    // A restart loads the configured apps; a folder of an unknown app is listed as unavailable
+    // and can be removed.
+    apps.set_config("Everything", "{\"answer\": \"203.0.113.2\"}")
+        .await
+        .unwrap();
     std::fs::create_dir_all(dir.path().join("apps/Query Logs (Sqlite)")).unwrap();
     let p2 = pipeline();
     let apps2 = AppManager::new(
@@ -320,14 +354,13 @@ async fn apps_end_to_end() {
     );
     let q = apps2.get("query logs (sqlite)").await.unwrap();
     assert!(q.installed && !q.available && q.error.is_some());
-
-    // Uninstalling removes the hooks and the folder.
-    apps2.uninstall("everything").await.unwrap();
-    assert!(!dir.path().join("apps/Everything").exists());
-    assert_eq!(
-        ask(&p2, "app.test-app.", Rtype::A).await.rcode,
-        Rcode::REFUSED
+    assert!(apps2.reset("query logs (sqlite)").await.is_err());
+    assert!(dir.path().join("apps/Query Logs (Sqlite)").exists());
+    assert!(
+        apps2.reset("Query Logs (Sqlite)").await.unwrap().is_none(),
+        "not an app of this build"
     );
-    assert!(apps2.uninstall("everything").await.is_err());
-    assert!(apps2.install("No Such App").await.is_err());
+    assert!(!dir.path().join("apps/Query Logs (Sqlite)").exists());
+    assert!(apps2.get("query logs (sqlite)").await.is_err());
+    assert!(!apps2.list().await.iter().any(|a| !a.available));
 }

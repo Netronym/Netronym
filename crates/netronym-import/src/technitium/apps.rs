@@ -6,7 +6,7 @@
 //! Blocking gives it, else the group the other app gives it. Drop Requests becomes `[access]`,
 //! the query log apps the built-in query log's retention. DHCP Lease Notification becomes an
 //! e-mail notification channel and the scopes' `notify`. Apps Netronym has built in (Split
-//! Horizon, Failover, Geo, ...) keep their configuration.
+//! Horizon, Failover, Geo, ...) keep their configuration and data files; they always run.
 
 use std::collections::BTreeMap;
 
@@ -24,7 +24,7 @@ pub struct AppFolder {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
-pub use crate::output::InstallApp;
+pub use crate::output::ImportedApp;
 
 /// Technitium's JSON allows `//` comments; drops them (outside strings).
 fn strip_comments(text: &str) -> String {
@@ -729,8 +729,9 @@ pub fn lease_notification_scopes(folders: &[AppFolder], t: &mut Table, r: &mut R
     }
 }
 
-/// Maps the apps; returns the apps Netronym has built in, to install with their files.
-pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<InstallApp> {
+/// Maps the apps; returns the folders of the apps Netronym has built in, to keep with their
+/// files.
+pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<ImportedApp> {
     let mut gs = Groups::default();
     // The global block lists (blocklist.config) are written first; an app's list with the same
     // URL and kind uses the same entry.
@@ -739,36 +740,53 @@ pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<InstallA
         by_url: existing_lists(t),
         ..Lists::default()
     };
-    let mut install = Vec::new();
+    let mut kept = Vec::new();
     let mut configs: BTreeMap<String, Json> = BTreeMap::new();
     for f in folders {
         let area = format!("apps/{}", f.name);
-        let Some(text) = &f.config else {
-            r.skipped(&area, "no configuration");
-            continue;
-        };
-        if netronym_apps::CATALOG
+        let built_in_app = netronym_apps::CATALOG
             .iter()
-            .any(|d| d.name.eq_ignore_ascii_case(&f.name))
-        {
-            install.push(InstallApp {
+            .any(|d| d.name.eq_ignore_ascii_case(&f.name));
+        if built_in_app {
+            if f.config.is_none() && f.files.is_empty() {
+                r.skipped(&area, "no configuration or data files");
+                continue;
+            }
+            kept.push(ImportedApp {
                 name: f.name.clone(),
                 config: f.config.clone(),
                 files: f.files.clone(),
             });
-            r.mapped(
-                &area,
+            let mut message = if f.config.is_some() {
                 format!(
-                    "installed with its configuration{}",
+                    "kept with its configuration{}",
                     if f.files.is_empty() {
                         String::new()
                     } else {
                         format!(" and {} data files", f.files.len())
                     }
-                ),
-            );
+                )
+            } else {
+                format!(
+                    "kept its {} data files (no configuration: runs with its defaults)",
+                    f.files.len()
+                )
+            };
+            if ["Split Horizon", "Auto PTR"]
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&f.name))
+            {
+                message.push_str(
+                    "; its APP records keep working (for new set-ups use group or client rewrites / the automatic PTR option)",
+                );
+            }
+            r.mapped(&area, message);
             continue;
         }
+        let Some(text) = &f.config else {
+            r.skipped(&area, "no configuration");
+            continue;
+        };
         match parse(text) {
             Ok(v) => {
                 configs.insert(f.name.clone(), v);
@@ -806,7 +824,7 @@ pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<InstallA
         }
     }
     finish(gs, lists, t, r);
-    install
+    kept
 }
 
 /// Technitium apps that are built-in settings in Netronym.

@@ -18,7 +18,7 @@ export function useSectionNames(): [string, string][] {
     ["zones", t("Zones")],
     ["cache", t("Cache")],
     ["filtering", t("Filtering")],
-    ["apps", t("Apps")],
+    ["apps", t("Record types (DNS apps)")],
     ["dns_client", t("DNS client")],
     ["settings", t("Settings")],
     ["dhcp", t("DHCP")],

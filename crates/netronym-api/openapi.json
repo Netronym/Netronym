@@ -885,7 +885,7 @@
         "tags": [
           "apps"
         ],
-        "summary": "Every app of this build, and installed folders this build has no app for.",
+        "summary": "Every app of this build (all of them run), and folders this build has no app for. Needs\nApps view or Zones view.",
         "operationId": "list_apps",
         "responses": {
           "200": {
@@ -937,7 +937,7 @@
         "tags": [
           "apps"
         ],
-        "summary": "One app.",
+        "summary": "One app. Needs Apps view or Zones view.",
         "operationId": "get_app",
         "parameters": [
           {
@@ -1004,8 +1004,8 @@
         "tags": [
           "apps"
         ],
-        "summary": "Installs an app with its default configuration (an existing `dnsApp.config` is kept).",
-        "operationId": "install_app",
+        "summary": "Deprecated: does nothing; every app of the build runs. Will be removed. Returns the app\n(404 for a name not in this build).",
+        "operationId": "install_app_compat",
         "parameters": [
           {
             "name": "name",
@@ -1023,16 +1023,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AppInfo"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1081,8 +1071,8 @@
         "tags": [
           "apps"
         ],
-        "summary": "Uninstalls an app and deletes its folder and configuration.",
-        "operationId": "uninstall_app",
+        "summary": "Resets an app: deletes its folder (configuration and files). An app of this build keeps\nrunning with its defaults; the folder of an app not in this build is removed.",
+        "operationId": "reset_app",
         "parameters": [
           {
             "name": "name",
@@ -1143,7 +1133,7 @@
         "tags": [
           "apps"
         ],
-        "summary": "The app's configuration.",
+        "summary": "The app's configuration (needs Apps modify: configurations can hold secrets, which are shown\nas `********`; sending that back keeps the secret).",
         "operationId": "get_config",
         "parameters": [
           {
@@ -1292,6 +1282,73 @@
             "token": []
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Deletes the app's configuration (`dnsApp.config`; its files stay) and restarts it with its\ndefault configuration.",
+        "operationId": "clear_config",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
       }
     },
     "/apps/{name}/files": {
@@ -1367,6 +1424,96 @@
       }
     },
     "/apps/{name}/files/{file}": {
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Downloads a file from the app's folder (needs Apps modify).",
+        "operationId": "get_file",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
       "put": {
         "tags": [
           "apps"
@@ -11532,25 +11679,38 @@
       },
       "AppInfo": {
         "type": "object",
-        "description": "An app, installed or available.",
+        "description": "An app of this build (or a folder of one that is not).",
         "required": [
           "name",
           "version",
           "description",
           "installed",
           "available",
+          "configured",
+          "retired",
           "classes"
         ],
         "properties": {
           "available": {
             "type": "boolean",
-            "description": "Compiled into this build (an installed folder without a matching app is not)."
+            "description": "Compiled into this build (a folder without a matching app is not)."
           },
           "classes": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ClassInfo"
             }
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "A `dnsApp.config` exists (otherwise the app runs with its default configuration)."
+          },
+          "default_config": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The configuration the app runs with while it has no `dnsApp.config`."
           },
           "description": {
             "type": "string"
@@ -11563,10 +11723,16 @@
             "description": "Why the app is not running, if it failed to start."
           },
           "installed": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Deprecated, always true (every app of the build runs); kept for compatibility for one\nrelease."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The app's name; for a folder of an app not in this build, the folder's name."
+          },
+          "retired": {
+            "type": "boolean",
+            "description": "Not offered for new APP records in the web UI; existing records keep working."
           },
           "version": {
             "type": "string"
@@ -16801,7 +16967,7 @@
         "properties": {
           "apps": {
             "type": "integer",
-            "description": "Installed apps.",
+            "description": "App folders.",
             "minimum": 0
           },
           "available": {
@@ -18062,7 +18228,7 @@
     },
     {
       "name": "apps",
-      "description": "DNS apps compiled into this build: installation and configuration"
+      "description": "DNS apps compiled into this build (always running): status, configuration (`dnsApp.config`) and files"
     },
     {
       "name": "dhcp",

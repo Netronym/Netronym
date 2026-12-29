@@ -208,6 +208,7 @@ impl Env {
         )
         .unwrap();
         for (name, text) in files {
+            std::fs::create_dir_all(dir.path().join(name).parent().unwrap()).unwrap();
             std::fs::write(dir.path().join(name), text).unwrap();
         }
         let config = Config::from_file(&path).unwrap();

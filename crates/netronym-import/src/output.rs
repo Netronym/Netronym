@@ -9,8 +9,8 @@ use crate::report::Report;
 
 pub use crate::technitium::zones::Converted as Zone;
 
-/// An app to install: its name, configuration and data files.
-pub struct InstallApp {
+/// A built-in app's folder: its configuration and data files.
+pub struct ImportedApp {
     pub name: String,
     pub config: Option<String>,
     pub files: Vec<(String, Vec<u8>)>,
@@ -26,7 +26,7 @@ pub struct Imported {
     /// Users, roles, API tokens and zone access, for `auth.json`.
     pub auth: Option<netronym_api::auth::store::ImportedAuth>,
     /// Apps Netronym has built in, with their configuration and data files.
-    pub apps: Vec<crate::output::InstallApp>,
+    pub apps: Vec<crate::output::ImportedApp>,
 }
 
 /// Checks a generated configuration as netronymd does at startup (settings, filtering).
