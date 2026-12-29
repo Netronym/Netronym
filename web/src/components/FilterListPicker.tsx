@@ -9,8 +9,22 @@ import { showError } from "./util";
 
 type List = Schemas["ListInfo"];
 
+/** A short name from a list's URL: the host and the last path parts (`raw.githubusercontent.com
+ * › StevenBlack/hosts/…/hosts`), or a local path's file name. */
+export function nameFromUrl(url: string): string {
+  try {
+    const u = new URL(url.trim());
+    const parts = u.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    if (parts.length === 0) return u.host;
+    const path = parts.length > 3 ? [parts[0], parts[1], "…", parts[parts.length - 1]] : parts;
+    return `${u.host.replace(/^www\./, "")} › ${path.join("/")}`;
+  } catch {
+    return url.trim().split("/").pop() || url;
+  }
+}
+
 export function listLabel(l: List): string {
-  return l.name ?? l.title ?? l.url;
+  return l.name ?? l.title ?? nameFromUrl(l.url);
 }
 
 /** The lists sorted A-Z by name, then URL. */

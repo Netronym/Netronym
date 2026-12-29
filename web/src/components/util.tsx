@@ -20,7 +20,8 @@ export function showSaved(message?: string) {
 /** Asks before deleting. */
 export function confirmDelete(what: string, onConfirm: () => void) {
   modals.openConfirmModal({
-    title: i18n.t("Delete {{what}}?", { what }),
+    // Long names (a list's URL) wrap instead of widening the dialog.
+    title: <span style={{ overflowWrap: "anywhere" }}>{i18n.t("Delete {{what}}?", { what })}</span>,
     children: <Text size="sm">{i18n.t("This cannot be undone.")}</Text>,
     labels: { confirm: i18n.t("Delete"), cancel: i18n.t("Cancel") },
     confirmProps: { color: "red" },

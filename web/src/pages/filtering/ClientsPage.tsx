@@ -1,4 +1,5 @@
-import { Badge, Button, Drawer, Group, Select, Stack, Switch, Table, Text, Textarea, TextInput, Title } from "@mantine/core";
+import { Badge, Button, Drawer, Group, Select, Stack, Switch, Table, Text, Textarea, TextInput, Title, UnstyledButton } from "@mantine/core";
+import { IconArrowDown, IconArrowUp, IconSearch, IconSelector } from "@tabler/icons-react";
 import { useDisclosure } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -12,6 +13,7 @@ import { confirmDelete, showError, showSaved } from "../../components/util";
 import { policyOf, policySummary } from "./GroupsPage";
 import { ListInput } from "../../components/ListInput";
 import { groupByAddress, type Level } from "../../components/inherit";
+import { compareBy, ipKey, matchesQuery, type SortDir } from "../../components/tablesort";
 import type { TFunction } from "i18next";
 
 type Client = Schemas["ClientConfig"];
@@ -45,6 +47,8 @@ function clientParents(
   return { parents: levels, parentsNote: note };
 }
 
+type SeenKey = "ip" | "mac" | "name" | "level" | "queries" | "last";
+
 function fromRuntime(r: RuntimeClient): Client {
   const ids = [r.ip, ...(r.mac ? [r.mac] : [])];
   return { name: (r.name ?? "").split(".")[0] || r.ip, ids };
@@ -66,6 +70,52 @@ export function ClientsPage() {
     enabled: can("logs"),
   });
   const seen = new Map((activity.data ?? []).map((a) => [a.client, a]));
+  const [seenQuery, setSeenQuery] = useState("");
+  const [seenLevel, setSeenLevel] = useState<string | null>(null);
+  const [seenSort, setSeenSort] = useState<{ key: SeenKey; dir: SortDir }>({ key: "last", dir: "desc" });
+  const sortSeen = (key: SeenKey) =>
+    setSeenSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "last" || key === "queries" ? "desc" : "asc" }));
+  const seenKey = (r: RuntimeClient, key: SeenKey): string | number | null | undefined => {
+    const a = seen.get(r.ip);
+    switch (key) {
+      case "ip":
+        return ipKey(r.ip);
+      case "mac":
+        return r.mac;
+      case "name":
+        return r.name;
+      case "level":
+        return r.client ?? r.group ?? "";
+      case "queries":
+        return a?.queries ?? r.queries;
+      case "last":
+        return a?.last_ms ?? r.last_seen_ms;
+    }
+  };
+  const seenRows = [...(runtime.data ?? [])]
+    .filter((r) => matchesQuery([r.ip, r.mac, r.vendor, r.name, r.client, r.group], seenQuery))
+    .filter((r) =>
+      seenLevel === null
+        ? true
+        : seenLevel === "@unconfigured"
+          ? !r.client
+          : seenLevel === "@global"
+            ? !r.client && !r.group
+            : r.group === seenLevel || r.client === seenLevel,
+    )
+    .sort((a, b) => compareBy(a, b, (r) => seenKey(r, seenSort.key), seenSort.dir));
+  const SortTh = ({ k, children }: { k: SeenKey; children: React.ReactNode }) => (
+    <Table.Th>
+      <UnstyledButton onClick={() => sortSeen(k)} aria-label={t("Sort by {{column}}", { column: String(children) })}>
+        <Group gap={4} wrap="nowrap">
+          <Text size="sm" fw={600}>
+            {children}
+          </Text>
+          {seenSort.key !== k ? <IconSelector size={14} opacity={0.4} /> : seenSort.dir === "asc" ? <IconArrowUp size={14} /> : <IconArrowDown size={14} />}
+        </Group>
+      </UnstyledButton>
+    </Table.Th>
+  );
   const [opened, { open, close }] = useDisclosure();
   const [original, setOriginal] = useState<string | null>(null);
   const [draft, setDraft] = useState<Client>({ name: "", ids: [] });
@@ -183,24 +233,50 @@ export function ClientsPage() {
         {t("Seen on the network")}
       </Title>
       <Text c="dimmed" size="sm" mb="sm">
-        {t("Every address that has queried this server (most recent first), and those its neighbour table, DHCP leases, hosts files and reverse lookups know.")}
+        {t("Every address that has queried this server, and those its neighbour table, DHCP leases, hosts files and reverse lookups know. Click a column to sort.")}
       </Text>
+      <Group mb="sm" gap="sm" wrap="wrap">
+        <TextInput
+          leftSection={<IconSearch size={16} />}
+          placeholder={t("Address, MAC, vendor or name; 10.35.80.*")}
+          aria-label={t("Search seen addresses")}
+          value={seenQuery}
+          onChange={(e) => setSeenQuery(e.currentTarget.value)}
+          w={320}
+        />
+        <Select
+          aria-label={t("Client or group")}
+          placeholder={t("Every client and group")}
+          clearable
+          value={seenLevel}
+          onChange={setSeenLevel}
+          data={[
+            { value: "@unconfigured", label: t("Not a client yet") },
+            { value: "@global", label: t("Global settings (no group)") },
+            ...(groups.data ?? []).map((g) => ({ value: g.name, label: t("Group {{name}}", { name: g.name }) })),
+            ...(clients.data ?? []).map((c) => ({ value: c.name, label: t("Client {{name}}", { name: c.name }) })),
+          ]}
+          w={240}
+        />
+        <Text size="sm" c="dimmed">
+          {t("{{n}} of {{total}}", { n: seenRows.length, total: runtime.data?.length ?? 0 })}
+        </Text>
+      </Group>
       <Table.ScrollContainer minWidth={700}>
         <Table striped highlightOnHover aria-label={t("Seen on the network")}>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>{t("Address")}</Table.Th>
-              <Table.Th>{t("MAC address")}</Table.Th>
-              <Table.Th>{t("Name")}</Table.Th>
-              <Table.Th>{t("Client or group")}</Table.Th>
-              <Table.Th>{t("Last 24 hours")}</Table.Th>
+              <SortTh k="ip">{t("Address")}</SortTh>
+              <SortTh k="mac">{t("MAC address")}</SortTh>
+              <SortTh k="name">{t("Name")}</SortTh>
+              <SortTh k="level">{t("Client or group")}</SortTh>
+              <SortTh k="queries">{t("Queries")}</SortTh>
+              <SortTh k="last">{t("Last seen")}</SortTh>
               <Table.Th />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {[...(runtime.data ?? [])]
-              .sort((a, b) => (b.last_seen_ms ?? -1) - (a.last_seen_ms ?? -1))
-              .map((r) => (
+            {seenRows.map((r) => (
               <Table.Tr key={r.ip}>
                 <Table.Td ff="monospace">{r.ip}</Table.Td>
                 <Table.Td>
@@ -225,23 +301,29 @@ export function ClientsPage() {
                   {r.client ? <Badge variant="filled">{r.client}</Badge> : r.group ? <Badge variant="light">{r.group}</Badge> : <Text c="dimmed" size="sm">{t("global settings")}</Text>}
                 </Table.Td>
                 <Table.Td>
-                  {seen.get(r.ip) ? (
-                    <>
-                      <Text size="sm">{t("{{n}} queries, {{b}} blocked", { n: seen.get(r.ip)!.queries.toLocaleString(), b: seen.get(r.ip)!.blocked.toLocaleString() })}</Text>
-                      <Text size="xs" c="dimmed">
-                        {t("last {{time}}", { time: new Date(seen.get(r.ip)!.last_ms).toLocaleString() })}
+                  {(() => {
+                    const a = seen.get(r.ip);
+                    const q = a?.queries ?? (r.last_seen_ms ? r.queries : null);
+                    return q == null ? (
+                      <Text size="sm" c="dimmed">—</Text>
+                    ) : (
+                      <Text size="sm">
+                        {q.toLocaleString()}
+                        {a && a.blocked > 0 && (
+                          <Text span size="xs" c="red">
+                            {" "}
+                            {t("({{b}} blocked)", { b: a.blocked.toLocaleString() })}
+                          </Text>
+                        )}
                       </Text>
-                    </>
-                  ) : r.last_seen_ms ? (
-                    <>
-                      <Text size="sm">{t("{{n}} queries", { n: r.queries.toLocaleString() })}</Text>
-                      <Text size="xs" c="dimmed">
-                        {t("last {{time}}", { time: new Date(r.last_seen_ms).toLocaleString() })}
-                      </Text>
-                    </>
-                  ) : (
-                    <Text size="sm" c="dimmed">—</Text>
-                  )}
+                    );
+                  })()}
+                </Table.Td>
+                <Table.Td>
+                  {(() => {
+                    const last = seen.get(r.ip)?.last_ms ?? r.last_seen_ms;
+                    return last ? <Text size="sm">{new Date(last).toLocaleString()}</Text> : <Text size="sm" c="dimmed">—</Text>;
+                  })()}
                 </Table.Td>
                 <Table.Td>
                   <Group justify="flex-end">

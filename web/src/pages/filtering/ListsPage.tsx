@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
+import { listLabel } from "../../components/FilterListPicker";
 import { confirmDelete, showError, showSaved, when } from "../../components/util";
 
 type List = Schemas["ListInfo"];
@@ -172,9 +173,9 @@ export function ListsPage() {
                 </Table.Td>
                 <Table.Td>
                   <Text size="sm" fw={500}>
-                    {l.name ?? l.title ?? `#${l.id}`}
+                    {listLabel(l)}
                   </Text>
-                  <Text size="xs" c="dimmed" lineClamp={1} maw={420}>
+                  <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
                     {l.url}
                   </Text>
                   {l.comment && <Text size="xs">{l.comment}</Text>}

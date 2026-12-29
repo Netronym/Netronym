@@ -1,8 +1,9 @@
 import { cleanPolicy } from "../components/PolicyEditor";
+import { compareBy, ipKey, matchesQuery } from "../components/tablesort";
 import { additive, groupByAddress, inherited } from "../components/inherit";
 import { duplicateCount } from "../pages/filtering/ListsPage";
 import { cleanList } from "../components/ListInput";
-import { matchUrls, sortLists } from "../components/FilterListPicker";
+import { matchUrls, nameFromUrl, sortLists } from "../components/FilterListPicker";
 import { groupServices, sanitizeSvg, toggle } from "../components/ServicePicker";
 
 describe("cleanPolicy", () => {
@@ -48,8 +49,8 @@ describe("list fields", () => {
 describe("filter list picker", () => {
   const list = (id: number, url: string, name?: string) => ({ id, url, name: name ?? null, rule_lines: 0 }) as Parameters<typeof sortLists>[0][number];
   const lists = [list(1, "https://b.example/list.txt", "Zeta"), list(2, "https://a.example/hosts"), list(3, "https://c.example/x.txt", "alpha")];
-  it("sorts by name, then URL", () => {
-    expect(sortLists(lists).map((l) => l.id)).toEqual([3, 2, 1]);
+  it("sorts by name (unnamed lists by the name their URL gives), then URL", () => {
+    expect(sortLists(lists).map((l) => l.id)).toEqual([2, 3, 1]);
   });
   it("maps pasted URLs to lists and keeps the unknown ones", () => {
     expect(matchUrls(" https://a.example/hosts\n\n# comment\nhttps://new.example/l.txt\nhttps://b.example/list.txt\nhttps://new.example/l.txt", lists)).toEqual({
@@ -97,5 +98,37 @@ describe("inherited settings", () => {
     expect(groupByAddress(["laptop", "10.35.70.5"], groups)?.name).toBe("kids");
     expect(groupByAddress(["192.0.2.1"], groups)?.name).toBe("everyone");
     expect(groupByAddress(["aa:bb:cc:dd:ee:ff"], groups)).toBeNull();
+  });
+});
+
+describe("list names from URLs", () => {
+  it("uses the host and the path's ends", () => {
+    expect(nameFromUrl("https://raw.githubusercontent.com/ABPindo/indonesianadblockrules/master/subscriptions/abpindo.txt")).toBe(
+      "raw.githubusercontent.com › ABPindo/indonesianadblockrules/…/abpindo.txt",
+    );
+    expect(nameFromUrl("https://www.example.org/hosts.txt")).toBe("example.org › hosts.txt");
+    expect(nameFromUrl("https://dbl.oisd.nl/")).toBe("dbl.oisd.nl");
+    expect(nameFromUrl("https://x.test/a%20b/list.txt")).toBe("x.test › a b/list.txt");
+    expect(nameFromUrl("/etc/netronym/lists/local.txt")).toBe("local.txt");
+  });
+});
+
+describe("table sorting and filtering", () => {
+  it("orders addresses numerically, IPv4 first", () => {
+    const ips = ["10.35.2.105", "10.35.20.38", "fd00::1", "10.35.2.9", "::1"];
+    expect([...ips].sort((a, b) => ipKey(a).localeCompare(ipKey(b)))).toEqual(["10.35.2.9", "10.35.2.105", "10.35.20.38", "::1", "fd00::1"]);
+  });
+  it("matches substrings, or whole fields with wildcards", () => {
+    expect(matchesQuery(["10.35.80.203", null, "Intel Corporate"], "intel")).toBe(true);
+    expect(matchesQuery(["10.35.80.203"], "10.35.80.*")).toBe(true);
+    expect(matchesQuery(["10.35.8.1"], "10.35.80.*")).toBe(false);
+    expect(matchesQuery(["nest-thermostat-upstairs.lennysh.net"], "nest-*")).toBe(true);
+    expect(matchesQuery(["a.b"], "a?b")).toBe(true);
+    expect(matchesQuery(["anything"], "  ")).toBe(true);
+  });
+  it("sorts both ways with empty values last", () => {
+    const rows = [{ n: "b" }, { n: null }, { n: "a" }];
+    expect([...rows].sort((x, y) => compareBy(x, y, (r) => r.n, "asc")).map((r) => r.n)).toEqual(["a", "b", null]);
+    expect([...rows].sort((x, y) => compareBy(x, y, (r) => r.n, "desc")).map((r) => r.n)).toEqual(["b", "a", null]);
   });
 });

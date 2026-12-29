@@ -290,3 +290,48 @@ test("what a group shows it inherits is what the server gives it", async ({ page
   const got = await r.json();
   expect(shown).toEqual({ lists: got.lists.length, services: got.blocked_services.length, ttl: got.blocked_response_ttl, filtering: got.filtering });
 });
+
+test("the delete dialog wraps a long list URL instead of scrolling", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Filter lists" }).click();
+  await page.getByRole("button", { name: "Add a list" }).click();
+  // No hyphens: browsers may break a line at one, and real list URLs often have none.
+  const url = `https://lists.e2e.test/${"AVeryLongPathSegment/".repeat(8)}filter.txt`;
+  await page.getByRole("dialog").getByRole("textbox", { name: "URL or file" }).fill(url);
+  await page.getByRole("dialog").getByRole("switch", { name: "Enabled" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Add and download" }).click();
+  await expect(page.getByRole("dialog", { name: "Add a filter list" })).toHaveCount(0);
+  const row = page.getByRole("row").filter({ hasText: "AVeryLongPathSegment" });
+  await row.getByRole("button", { name: "Delete" }).click();
+  const dialog = page.getByRole("dialog", { name: /^Delete https:/ });
+  await expect(dialog.getByText(/Delete https:\/\/lists\.e2e\.test/)).toBeVisible();
+  // The title (and so the whole dialog) stays within the dialog's width.
+  const widths = await dialog.evaluate((d) => {
+    const title = d.querySelector(".mantine-Modal-title") as HTMLElement;
+    const header = d.querySelector(".mantine-Modal-header") as HTMLElement;
+    return { title: title.scrollWidth, header: header.scrollWidth, dialog: d.clientWidth, dialogScroll: d.scrollWidth };
+  });
+  expect(widths.header, JSON.stringify(widths)).toBeLessThanOrEqual(widths.dialog + 1);
+  expect(widths.dialogScroll, JSON.stringify(widths)).toBeLessThanOrEqual(widths.dialog + 1);
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(row).toHaveCount(0);
+});
+
+test("seen addresses can be searched, filtered and sorted", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Clients" }).click();
+  const table = page.getByRole("table", { name: "Seen on the network" });
+  await expect(table).toBeVisible();
+  const addresses = async () => (await table.locator("tbody tr td:first-child").allTextContents()).map((s) => s.trim());
+  // The test server sees 127.0.0.1 at least; a wildcard narrows to it, a miss empties the table.
+  await page.getByRole("textbox", { name: "Search seen addresses" }).fill("127.0.0.*");
+  expect((await addresses()).every((a) => a.startsWith("127.0.0."))).toBe(true);
+  await page.getByRole("textbox", { name: "Search seen addresses" }).fill("no-such-host");
+  await expect(table.locator("tbody tr")).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Search seen addresses" }).fill("");
+  // Sorting by address both ways.
+  await page.getByRole("button", { name: "Sort by Address" }).click();
+  const up = await addresses();
+  await page.getByRole("button", { name: "Sort by Address" }).click();
+  expect(await addresses()).toEqual([...up].reverse());
+});
