@@ -460,7 +460,17 @@ fn with_apps() -> Source {
     );
     files.insert(
         "apps/DHCP Lease Notification/dnsApp.config".into(),
-        br#"{"enabled": true}"#.to_vec(),
+        br#"{"enabled": true, "pollIntervalSeconds": 60, "apiUrl": "http://localhost:5380/",
+            "apiToken": "tok", "scopeConfigs": {
+              "lan": {"enabled": true, "disabledProviders": []},
+              "gone": {"enabled": true, "disabledProviders": []},
+              "office": {"enabled": false}},
+            "smtp": {"enabled": true, "smtpServer": "mail.example.com", "smtpPort": 465,
+              "startTls": false, "smtpOverTls": true, "username": "u", "password": "p",
+              "mailFrom": "dns@example.com", "mailFromName": "DNS", "alertTo": ["admin@example.com"],
+              "subjectTemplate": "Lease in {SCOPE_NAME}",
+              "bodyTemplate": "{HOST_NAME} {IP_ADDRESS} {HARDWARE_ADDRESS} {LEASE_OBTAINED} {LEASE_EXPIRES} {COMMENTS}"}}"#
+            .to_vec(),
     );
     Source::Zip(files)
 }
@@ -573,10 +583,45 @@ fn imports_apps_dhcp_and_logging() {
         "{report}"
     );
     assert!(out.report.has(Level::Skipped, "nosuchservice"), "{report}");
-    assert!(
-        out.report.has(Level::Skipped, "DHCP Lease Notification")
-            || report.contains("DHCP Lease Notification")
+    // DHCP Lease Notification → an e-mail channel, the templates and the scope's notify.
+    let n = &cfg.notifications;
+    let ch = n.channel("Email (imported)").expect(&report);
+    assert!(ch.enabled);
+    assert_eq!(ch.server.as_deref(), Some("mail.example.com"));
+    assert_eq!(ch.port, None, "465 is the default with tls");
+    assert_eq!(
+        ch.security,
+        Some(netronym_server::notifications::SmtpSecurity::Tls)
     );
+    assert_eq!(
+        (ch.username.as_deref(), ch.password.as_deref()),
+        (Some("u"), Some("p"))
+    );
+    assert_eq!(ch.from_name.as_deref(), Some("DNS"));
+    assert_eq!(ch.to, ["admin@example.com"]);
+    assert_eq!(
+        n.templates.dhcp_title.as_deref(),
+        Some("Lease in {SCOPE_NAME}")
+    );
+    assert!(
+        n.templates
+            .dhcp_body
+            .as_deref()
+            .unwrap()
+            .contains("{COMMENTS}")
+    );
+    let lan_scope = cfg.dhcp.scopes.iter().find(|s| s.name == "lan").unwrap();
+    assert_eq!(format!("{:?}", lan_scope.notify), "NewLease");
+    assert_eq!(lan_scope.notify_channels, ["Email (imported)"]);
+    assert!(
+        out.report.has(Level::Mapped, "notification channel"),
+        "{report}"
+    );
+    assert!(
+        out.report.has(Level::Approximated, "pollIntervalSeconds"),
+        "{report}"
+    );
+    assert!(out.report.has(Level::Skipped, "scope gone"), "{report}");
 
     // Drop Requests → [access].
     assert_eq!(cfg.access.exempt_clients.len(), 5);

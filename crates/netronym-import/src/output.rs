@@ -54,6 +54,7 @@ pub fn render(t: &Table, from: &str, command: &str) -> Result<String, String> {
             "filtering.client",
             "filtering.group",
             "dhcp.scope",
+            "notifications.channel",
         ],
     );
     let mut doc = toml_edit::DocumentMut::new();

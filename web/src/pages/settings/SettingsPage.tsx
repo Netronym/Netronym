@@ -10,6 +10,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { apiFetch, saveBlob } from "../../components/download";
 import { showError, showSaved } from "../../components/util";
 import { ListInput } from "../../components/ListInput";
+import { NotificationSettings } from "./NotificationSettings";
 
 type Json = Record<string, unknown>;
 
@@ -436,6 +437,7 @@ export function SettingsPage() {
               {t(s.title)}
             </Tabs.Tab>
           ))}
+          <Tabs.Tab value="notifications">{t("Notifications")}</Tabs.Tab>
           <Tabs.Tab value="advanced">{t("Advanced")}</Tabs.Tab>
         </Tabs.List>
         {SECTIONS.map((s) => (
@@ -480,6 +482,7 @@ export function SettingsPage() {
             </Card>
           </Tabs.Panel>
         ))}
+        <Tabs.Panel value="notifications">{settings.data && <NotificationSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
         <Tabs.Panel value="advanced">
           <Card withBorder maw={900}>
             <Title order={5}>{t("All settings as JSON")}</Title>

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use netronym_client::http::{Download, HttpSettings, Validators, download};
+use netronym_client::http::{Download, HttpSettings, Validators, download, request};
 use netronym_client::{Ipv6Mode, SystemResolver, TlsSettings};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -97,6 +97,62 @@ async fn conditional_redirects_and_limits() {
         download("ftp://example/x", &Validators::default(), &s)
             .await
             .is_err()
+    );
+}
+
+/// `request` sends the method, headers and body as given and returns any status with its body.
+#[tokio::test]
+async fn requests_with_a_method_headers_and_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut req = Vec::new();
+        let mut buf = vec![0u8; 4096];
+        while !String::from_utf8_lossy(&req).contains("{\"a\":1}") {
+            let n = sock.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            req.extend_from_slice(&buf[..n]);
+        }
+        sock.write_all(b"HTTP/1.1 418 I'm a teapot\r\nContent-Length: 4\r\n\r\nnope")
+            .await
+            .unwrap();
+        let _ = tx.send(String::from_utf8_lossy(&req).to_string());
+    });
+    let (status, body) = request(
+        "PUT",
+        &format!("http://{addr}/hook?x=1"),
+        "application/json",
+        br#"{"a":1}"#.to_vec(),
+        &[("X-Token".into(), "s3cret".into())],
+        &settings(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((status, body.as_slice()), (418, &b"nope"[..]));
+    let req = rx.await.unwrap();
+    let lower = req.to_ascii_lowercase();
+    assert!(req.starts_with("PUT /hook?x=1 HTTP/1.1\r\n"), "{req}");
+    assert!(lower.contains("x-token: s3cret\r\n"), "{req}");
+    assert!(
+        lower.contains("content-type: application/json\r\n"),
+        "{req}"
+    );
+    assert!(req.ends_with("\r\n\r\n{\"a\":1}"), "{req}");
+    assert!(
+        request(
+            "BAD METHOD",
+            "http://127.0.0.1:9/",
+            "text/plain",
+            Vec::new(),
+            &[],
+            &settings()
+        )
+        .await
+        .is_err()
     );
 }
 

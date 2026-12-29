@@ -19,10 +19,21 @@ test("dhcp: scopes, reservations, on/off", async ({ page }) => {
   await drawer.getByRole("textbox", { name: "MAC address" }).fill("aa:bb:cc:dd:ee:ff");
   await drawer.getByRole("textbox", { name: "Address", exact: true }).fill("192.168.77.10");
   await drawer.getByRole("textbox", { name: "Host name" }).fill("nas");
+  // Added after .10, but shown before it once saved: reservations are in address order.
+  await drawer.getByRole("button", { name: "Add a reservation" }).click();
+  await drawer.getByRole("textbox", { name: "MAC address" }).nth(1).fill("aa:bb:cc:dd:ee:01");
+  await drawer.getByRole("textbox", { name: "Address", exact: true }).nth(1).fill("192.168.77.9");
   await drawer.getByRole("button", { name: "Save" }).click();
   await expect(main.getByRole("cell", { name: "lan" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(main.getByText("192.168.77.100 – 192.168.77.199")).toBeVisible();
+  await main.getByRole("button", { name: "Edit" }).click();
+  const addresses = drawer.getByRole("textbox", { name: "Address", exact: true });
+  await expect(addresses).toHaveCount(2);
+  await expect(addresses.nth(0)).toHaveValue("192.168.77.9");
+  await expect(addresses.nth(1)).toHaveValue("192.168.77.10");
+  await drawer.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   // A bad scope is refused with the reason.
   await main.getByRole("button", { name: "Edit" }).click();

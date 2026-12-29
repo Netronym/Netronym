@@ -1,4 +1,6 @@
 import { cleanPolicy } from "../components/PolicyEditor";
+import { sortReservations } from "../pages/DhcpPage";
+import { reverseAddress, sortReverseRecords } from "../pages/zones/ZonePage";
 import { compareBy, ipKey, matchesQuery } from "../components/tablesort";
 import { additive, groupByAddress, inherited } from "../components/inherit";
 import { duplicateCount } from "../pages/filtering/ListsPage";
@@ -130,5 +132,26 @@ describe("table sorting and filtering", () => {
     const rows = [{ n: "b" }, { n: null }, { n: "a" }];
     expect([...rows].sort((x, y) => compareBy(x, y, (r) => r.n, "asc")).map((r) => r.n)).toEqual(["a", "b", null]);
     expect([...rows].sort((x, y) => compareBy(x, y, (r) => r.n, "desc")).map((r) => r.n)).toEqual(["b", "a", null]);
+  });
+});
+
+describe("address order", () => {
+  it("sorts DHCP reservations numerically, invalid addresses last", () => {
+    const r = sortReservations([{ address: "10.35.70.32" }, { address: "" }, { address: "10.35.70.9" }, { address: "10.35.70.100" }, { address: "10.35.70.20" }]);
+    expect(r.map((x) => x.address)).toEqual(["10.35.70.9", "10.35.70.20", "10.35.70.32", "10.35.70.100", ""]);
+  });
+  it("sorts reverse-zone records by the address they stand for", () => {
+    expect(reverseAddress("20.70.35.10.in-addr.arpa.")).toBe("10.35.70.20");
+    expect(reverseAddress("70.35.10.in-addr.arpa.")).toBeNull();
+    const zone = "70.35.10.in-addr.arpa.";
+    const names = ["100.70.35.10.in-addr.arpa.", "70.35.10.in-addr.arpa.", "11.70.35.10.in-addr.arpa.", "9.70.35.10.in-addr.arpa."];
+    expect(sortReverseRecords(zone, names.map((name) => ({ name }))).map((r) => r.name)).toEqual([
+      "70.35.10.in-addr.arpa.",
+      "9.70.35.10.in-addr.arpa.",
+      "11.70.35.10.in-addr.arpa.",
+      "100.70.35.10.in-addr.arpa.",
+    ]);
+    const fwd = [{ name: "b.example." }, { name: "a.example." }];
+    expect(sortReverseRecords("example.", fwd)).toEqual(fwd);
   });
 });

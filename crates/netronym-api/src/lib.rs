@@ -11,6 +11,7 @@ mod clusterview;
 pub mod error;
 pub mod listen;
 mod mcp;
+pub mod notifywatch;
 pub mod oui;
 pub mod routes;
 pub mod tools;
@@ -340,6 +341,7 @@ impl ApiState {
 
     /// Attaches the DNS server the API manages.
     pub fn with_server(mut self, server: Server) -> Self {
+        server.reloader.notifier().set_vendor_lookup(oui::vendor);
         server
             .pipeline
             .set_cluster_peers(cluster::peers_of(self.cluster.state().as_ref()));

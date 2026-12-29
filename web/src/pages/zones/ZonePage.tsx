@@ -15,6 +15,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 import { kindLabel } from "./ZonesPage";
 import { ListInput } from "../../components/ListInput";
+import { ipKey } from "../../components/tablesort";
 
 type Record = Schemas["RecordOut"];
 type Zone = Schemas["ZoneDetails"];
@@ -29,6 +30,25 @@ function useZone(name: string) {
 function relative(owner: string, zone: string) {
   if (owner === zone) return "@";
   return owner.endsWith(`.${zone}`) ? owner.slice(0, -zone.length - 1) : owner;
+}
+
+/** The address a reverse-zone record name stands for (`20.70.35.10.in-addr.arpa.` →
+ * `10.35.70.20`), or `null` for other names and partial addresses. */
+export function reverseAddress(name: string): string | null {
+  const m = /^((?:\d{1,3}\.){4})in-addr\.arpa\.?$/i.exec(name);
+  if (!m) return null;
+  return m[1].slice(0, -1).split(".").reverse().join(".");
+}
+
+/** In a reverse (in-addr.arpa) zone, records by the address they stand for, numerically (the
+ * zone's own name first); other zones keep the server's order. */
+export function sortReverseRecords<R extends { name: string }>(zone: string, records: R[]): R[] {
+  if (!/in-addr\.arpa\.?$/i.test(zone)) return records;
+  const key = (r: R) => {
+    const a = reverseAddress(r.name);
+    return a ? `1${ipKey(a)}` : `0${r.name}`;
+  };
+  return records.map((r, i) => ({ r, i, k: key(r) })).sort((x, y) => x.k.localeCompare(y.k) || x.i - y.i).map((x) => x.r);
 }
 
 function RecordModal({ zone, record, opened, onClose }: { zone: string; record: Record | null; opened: boolean; onClose: () => void }) {
@@ -155,7 +175,7 @@ function RecordsTab({ zone, editable, canDelete }: { zone: string; editable: boo
     },
     onError: showError,
   });
-  const list = (records.data ?? []).filter((r) => (!type || r.type === type) && (!filter || r.name.includes(filter.toLowerCase())));
+  const list = sortReverseRecords(zone, (records.data ?? []).filter((r) => (!type || r.type === type) && (!filter || r.name.includes(filter.toLowerCase()))));
   const types = [...new Set((records.data ?? []).map((r) => r.type))].sort();
   const modify = editable;
   return (

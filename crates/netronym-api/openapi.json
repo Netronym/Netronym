@@ -7883,6 +7883,85 @@
         ]
       }
     },
+    "/settings/notifications/test": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Sends a test message through a notification channel (saved, or as edited) and reports how\nit went.",
+        "operationId": "test_notification",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationTest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/settings/restore": {
       "post": {
         "tags": [
@@ -11642,6 +11721,181 @@
           }
         }
       },
+      "ChannelConfig": {
+        "type": "object",
+        "description": "A notification channel. Which fields apply depends on `type`.",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "bot_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "telegram (secret)."
+          },
+          "channel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "mattermost: post in this channel instead of the webhook's."
+          },
+          "chat_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "telegram: the chat, group or channel (`@name`) to write to."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "smtp: the sender address."
+          },
+          "from_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headers": {
+            "type": "object",
+            "description": "webhook: extra request headers (their values are secrets).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "icon_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "mattermost: the picture posts show."
+          },
+          "method": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "webhook: POST (default) or PUT."
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "smtp, ntfy (secret)."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "smtp: default 587 (465 with `tls`, 25 with `none`).",
+            "minimum": 0
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "gotify: 0-10 (default 5); ntfy: 1-5 (default 3).",
+            "minimum": 0
+          },
+          "security": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmtpSecurity"
+              }
+            ]
+          },
+          "server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "smtp: the mail server."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "smtp: the recipients."
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "gotify: the application token; ntfy: an access token (secret)."
+          },
+          "topic": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ntfy: the topic."
+          },
+          "type": {
+            "$ref": "#/components/schemas/ChannelType"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "gotify: the server; ntfy: the server (default https://ntfy.sh); webhook: where to send;\ntelegram: the Bot API (default https://api.telegram.org)."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "smtp, ntfy; mattermost: the name posts show."
+          },
+          "webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "discord, slack, mattermost: the incoming webhook (secret)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChannelType": {
+        "type": "string",
+        "enum": [
+          "smtp",
+          "gotify",
+          "ntfy",
+          "webhook",
+          "discord",
+          "slack",
+          "mattermost",
+          "telegram"
+        ]
+      },
       "CheckResult": {
         "type": "object",
         "required": [
@@ -13123,6 +13377,15 @@
           "secondary_catalog"
         ]
       },
+      "LeaseNotify": {
+        "type": "string",
+        "description": "Which leases send a notification (through `[notifications]` channels).",
+        "enum": [
+          "off",
+          "new_lease",
+          "new_device"
+        ]
+      },
       "Level": {
         "type": "string",
         "description": "How much a message matters.",
@@ -13920,6 +14183,46 @@
           "url": {
             "type": "string",
             "description": "Its web service."
+          }
+        }
+      },
+      "NotificationTest": {
+        "type": "object",
+        "properties": {
+          "channel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A saved channel, by name."
+          },
+          "config": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChannelConfig",
+                "description": "A channel as edited, not saved yet; `********` values are taken from the saved channel\nof the same name (`channel`, else its `name`)."
+              }
+            ]
+          }
+        }
+      },
+      "NotificationTestResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "What the server said, or why it failed."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "The message was accepted."
           }
         }
       },
@@ -15446,6 +15749,17 @@
             ],
             "description": "`siaddr`, the next server for booting (default: this server)."
           },
+          "notify": {
+            "$ref": "#/components/schemas/LeaseNotify",
+            "description": "Send a notification for new leases or new devices."
+          },
+          "notify_channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The `[notifications]` channels to send them to; empty: every enabled channel."
+          },
           "ntp_servers": {
             "type": "array",
             "items": {
@@ -15968,6 +16282,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "SmtpSecurity": {
+        "type": "string",
+        "description": "How an SMTP connection is secured.",
+        "enum": [
+          "starttls",
+          "tls",
+          "none"
+        ]
       },
       "Staged": {
         "type": "object",

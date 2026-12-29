@@ -1,7 +1,7 @@
 // DHCP: the on/off switch, scopes (an editor for the common fields plus JSON for the rest) and
 // leases (remove, reserve).
-import { ActionIcon, Alert, Badge, Button, Card, Code, Drawer, Group, JsonInput, NumberInput, SimpleGrid, Stack, Switch, Table, Text, Textarea, TextInput, Title, Tooltip } from "@mantine/core";
-import { IconLock, IconTrash } from "@tabler/icons-react";
+import { ActionIcon, Alert, Badge, Button, Card, Code, Drawer, Group, JsonInput, NumberInput, Select, SimpleGrid, Stack, Switch, Table, MultiSelect, Text, Textarea, TextInput, Title, Tooltip, UnstyledButton } from "@mantine/core";
+import { IconArrowDown, IconArrowUp, IconLock, IconSelector, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,11 +11,12 @@ import { useAuth } from "../auth";
 import { PageHeader } from "../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../components/util";
 import { ListInput } from "../components/ListInput";
+import { compareBy, ipKey, type SortDir } from "../components/tablesort";
 
 type Scope = Schemas["ScopeConfig"];
 type Reservation = Schemas["Reservation"];
 
-const EDITED = ["name", "range", "subnet_mask", "lease_hours", "router", "dns_servers", "domain_name", "domain_search", "exclusions", "reservations", "rapid_commit"] as const;
+const EDITED = ["name", "range", "subnet_mask", "lease_hours", "router", "dns_servers", "domain_name", "domain_search", "exclusions", "reservations", "rapid_commit", "notify", "notify_channels"] as const;
 
 const NEW_SCOPE: Scope = { name: "", range: ["", ""], subnet_mask: "255.255.255.0" };
 
@@ -38,10 +39,30 @@ function parseExclusions(t: string): string[][] {
     .map((p) => [p[0], p[1] ?? p[0]]);
 }
 
+/** The names of the notification channels, when this user may see the settings. */
+function useChannelNames(): string[] {
+  const { can } = useAuth();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => unwrap(api.GET("/settings")) as Promise<Record<string, unknown>>, enabled: can("settings", "view") });
+  const channels = ((settings.data?.notifications as { channel?: { name: string }[] } | undefined)?.channel ?? []).map((c) => c.name);
+  return channels;
+}
+
+/** Reservations in address order (numerically); ones without a valid address last. */
+export function sortReservations<R extends { address: string }>(list: R[]): R[] {
+  return [...list].sort((a, b) => compareBy(a, b, (r) => (/^\d+\.\d+\.\d+\.\d+$/.test(r.address.trim()) ? ipKey(r.address.trim()) : ""), "asc"));
+}
+
+type LeaseKey = "address" | "host" | "mac" | "scope" | "expires";
+
 function ScopeEditor({ initial, onClose }: { initial: Scope | null; onClose: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const [s, setS] = useState<Scope>(initial ?? NEW_SCOPE);
+  const channelNames = useChannelNames();
+  // Reservations by address; one added while editing stays last until saved.
+  const [s, setS] = useState<Scope>(() => {
+    const scope = initial ?? NEW_SCOPE;
+    return { ...scope, reservations: sortReservations(scope.reservations ?? []) };
+  });
   const [exclusions, setExclusions] = useState(exclusionsText(s.exclusions));
   const [advanced, setAdvanced] = useState(advancedOf(s));
   const set = (patch: Partial<Scope>) => setS({ ...s, ...patch });
@@ -55,10 +76,12 @@ function ScopeEditor({ initial, onClose }: { initial: Scope | null; onClose: () 
       } catch {
         throw new Error(t("The advanced settings are not valid JSON"));
       }
-      const body: Scope = { ...extra, ...s, exclusions: parseExclusions(exclusions) } as Scope;
+      const body: Scope = { ...extra, ...s, reservations: sortReservations(s.reservations ?? []), exclusions: parseExclusions(exclusions) } as Scope;
       if (!body.lease_hours) delete body.lease_hours;
       if (!body.router) delete body.router;
       if (!body.domain_name) delete body.domain_name;
+      if (!body.notify || body.notify === "off") delete body.notify;
+      if (!body.notify_channels?.length) delete body.notify_channels;
       return unwrap(api.PUT("/dhcp/scopes/{name}", { params: { path: { name: initial?.name ?? s.name } }, body }));
     },
     onSuccess: (data) => {
@@ -118,6 +141,28 @@ function ScopeEditor({ initial, onClose }: { initial: Scope | null; onClose: () 
         checked={s.rapid_commit ?? false}
         onChange={(e) => set({ rapid_commit: e.currentTarget.checked })}
       />
+      <SimpleGrid cols={2}>
+        <Select
+          label={t("Notify about leases")}
+          description={t("Through the notification channels in Settings")}
+          allowDeselect={false}
+          data={[
+            { value: "off", label: t("Off") },
+            { value: "new_lease", label: t("New leases") },
+            { value: "new_device", label: t("New devices only") },
+          ]}
+          value={s.notify ?? "off"}
+          onChange={(v) => set({ notify: (v ?? "off") as Scope["notify"] })}
+        />
+        <MultiSelect
+          label={t("Notification channels")}
+          description={t("Empty: every enabled channel")}
+          data={channelNames}
+          disabled={(s.notify ?? "off") === "off"}
+          value={s.notify_channels ?? []}
+          onChange={(v) => set({ notify_channels: v })}
+        />
+      </SimpleGrid>
       <JsonInput
         label={t("Advanced settings (JSON)")}
         description={t("Other scope settings: static_routes, ntp_servers, wins_servers, options, vendor_info, ping_check, offer_delay_ms, allow_only_reserved, ...")}
@@ -176,6 +221,22 @@ export function DhcpPage() {
   const status = useQuery({ queryKey: ["dhcp"], queryFn: () => unwrap(api.GET("/dhcp")) });
   const leases = useQuery({ queryKey: ["dhcp-leases"], queryFn: () => unwrap(api.GET("/dhcp/leases")), refetchInterval: 15_000 });
   const [editing, setEditing] = useState<Scope | null | undefined>(undefined);
+  const [leaseSort, setLeaseSort] = useState<{ key: LeaseKey; dir: SortDir }>({ key: "address", dir: "asc" });
+  const LeaseTh = ({ k, children }: { k: LeaseKey; children: React.ReactNode }) => (
+    <Table.Th>
+      <UnstyledButton
+        aria-label={t("Sort by {{column}}", { column: String(children) })}
+        onClick={() => setLeaseSort((x) => (x.key === k ? { key: k, dir: x.dir === "asc" ? "desc" : "asc" } : { key: k, dir: "asc" }))}
+      >
+        <Group gap={4} wrap="nowrap">
+          <Text size="sm" fw={600}>
+            {children}
+          </Text>
+          {leaseSort.key !== k ? <IconSelector size={14} opacity={0.4} /> : leaseSort.dir === "asc" ? <IconArrowUp size={14} /> : <IconArrowDown size={14} />}
+        </Group>
+      </UnstyledButton>
+    </Table.Th>
+  );
   const modify = can("dhcp", "modify");
   const refresh = (data?: Schemas["DhcpStatus"]) => {
     if (data) qc.setQueryData(["dhcp"], data);
@@ -313,16 +374,26 @@ export function DhcpPage() {
         <Table striped>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>{t("Address")}</Table.Th>
-              <Table.Th>{t("Host name")}</Table.Th>
-              <Table.Th>{t("MAC address")}</Table.Th>
-              <Table.Th>{t("Scope")}</Table.Th>
-              <Table.Th>{t("Expires")}</Table.Th>
+              <LeaseTh k="address">{t("Address")}</LeaseTh>
+              <LeaseTh k="host">{t("Host name")}</LeaseTh>
+              <LeaseTh k="mac">{t("MAC address")}</LeaseTh>
+              <LeaseTh k="scope">{t("Scope")}</LeaseTh>
+              <LeaseTh k="expires">{t("Expires")}</LeaseTh>
               <Table.Th />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {(leases.data ?? []).map((l) => (
+            {[...(leases.data ?? [])]
+              .sort((a, b) =>
+                compareBy(
+                  a,
+                  b,
+                  (l) =>
+                    ({ address: ipKey(l.address), host: l.host_name, mac: l.hardware_address, scope: l.scope, expires: l.expires })[leaseSort.key],
+                  leaseSort.dir,
+                ),
+              )
+              .map((l) => (
               <Table.Tr key={`${l.scope}/${l.client_id}`} data-testid="dhcp-lease">
                 <Table.Td>
                   {l.address} {l.reserved && <Badge size="xs" variant="light">{t("reserved")}</Badge>}

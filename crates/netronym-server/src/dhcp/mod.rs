@@ -21,6 +21,11 @@
 //! domain and a PTR record in the reverse zone (both created as primary zones when missing);
 //! the records go when the lease ends, except for reservations with a host name. Leases are saved
 //! in `<data_dir>/dhcp/leases.json`.
+//!
+//! A scope's `notify` sends a notification (`[notifications]`) for each new dynamic lease
+//! (`new_lease`: not renewals or reservations) or only for MAC addresses the scope never leased
+//! to before (`new_device`). The MAC addresses seen are kept in `<data_dir>/dhcp/seen-macs.json`,
+//! seeded with those of the leases and reservations at start.
 
 #[cfg(target_os = "linux")]
 mod net;
@@ -69,7 +74,7 @@ pub fn scope_interfaces(scopes: &[netronym_dhcp::config::ScopeConfig]) -> Vec<Sc
         .collect()
 }
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -175,6 +180,30 @@ pub struct DhcpService {
     defaults: PrimaryZoneDefaults,
     lease_file: PathBuf,
     section: Mutex<DhcpSection>,
+    notifier: std::sync::OnceLock<Arc<crate::notifications::Notifier>>,
+    /// MAC addresses each scope has leased to (for `notify = "new_device"`).
+    seen: Mutex<SeenMacs>,
+}
+
+/// Scope → MAC addresses (`aa-bb-...`) it ever leased an address to.
+type SeenMacs = BTreeMap<String, BTreeSet<String>>;
+
+fn seen_file(lease_file: &Path) -> PathBuf {
+    lease_file.with_file_name("seen-macs.json")
+}
+
+fn save_seen(path: &Path, seen: &SeenMacs) {
+    let written = (|| -> std::io::Result<()> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(seen).unwrap_or_default())?;
+        std::fs::rename(tmp, path)
+    })();
+    if let Err(e) = written {
+        tracing::warn!(error = %e, "DHCP seen MAC addresses not saved");
+    }
 }
 
 impl std::fmt::Debug for DhcpService {
@@ -216,7 +245,7 @@ impl DhcpService {
         let lease_file = data_dir.join("dhcp").join("leases.json");
         let mut saved = netronym_dhcp::store::load(&lease_file)?;
         let t = now();
-        let scopes = section
+        let scopes: Vec<Scope> = section
             .check()?
             .into_iter()
             .map(|s| {
@@ -227,13 +256,81 @@ impl DhcpService {
                 scope
             })
             .collect();
+        let seen_path = seen_file(&lease_file);
+        let loaded: SeenMacs = std::fs::read(&seen_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut seen = loaded.clone();
+        for s in &scopes {
+            let macs = seen.entry(s.name().to_string()).or_default();
+            macs.extend(s.leases().iter().map(Lease::hardware_address));
+            macs.extend(s.settings.config.reservations.iter().filter_map(|r| {
+                netronym_dhcp::config::parse_mac(&r.mac)
+                    .map(|m| netronym_dhcp::message::hex_dashed(&m))
+            }));
+        }
+        seen.retain(|_, m| !m.is_empty());
+        if seen != loaded {
+            save_seen(&seen_path, &seen);
+        }
         Ok(Arc::new(DhcpService {
             scopes: Mutex::new(scopes),
             zones,
             defaults,
             lease_file,
             section: Mutex::new(section.clone()),
+            notifier: std::sync::OnceLock::new(),
+            seen: Mutex::new(seen),
         }))
+    }
+
+    /// Lets new leases send notifications.
+    pub fn set_notifier(&self, n: Arc<crate::notifications::Notifier>) {
+        let _ = self.notifier.set(n);
+    }
+
+    /// Records that `scope` leased to `mac`; returns whether it never had before.
+    fn remember(&self, scope: &str, mac: &[u8]) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let added = seen
+            .entry(scope.to_string())
+            .or_default()
+            .insert(netronym_dhcp::message::hex_dashed(mac));
+        if added {
+            save_seen(&seen_file(&self.lease_file), &seen);
+        }
+        added
+    }
+
+    /// Sends the notifications the scope asks for about its new leases; `prior`: the addresses
+    /// the client had before the request.
+    fn notify(&self, settings: &ScopeSettings, events: &[Event], prior: &[Ipv4Addr]) {
+        use netronym_dhcp::config::LeaseNotify;
+        let c = &settings.config;
+        for e in events {
+            let Event::Leased(l) = e else { continue };
+            let new_device = self.remember(&c.name, &l.mac);
+            let wanted = !l.reserved
+                && match c.notify {
+                    LeaseNotify::Off => false,
+                    LeaseNotify::NewLease => !prior.contains(&l.address),
+                    LeaseNotify::NewDevice => new_device,
+                };
+            if let (true, Some(n)) = (wanted, self.notifier.get()) {
+                let info = crate::notifications::LeaseInfo {
+                    scope: c.name.clone(),
+                    host_name: l.host_name.clone(),
+                    address: l.address,
+                    mac: l.mac.clone(),
+                    obtained: l.obtained,
+                    expires: l.expires,
+                    comments: None,
+                    new_device,
+                };
+                n.lease(&info, &c.notify_channels);
+            }
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Scope>> {
@@ -584,11 +681,12 @@ impl DhcpService {
     ) -> Option<(Message, Ipv4Addr, ScopeSettings)> {
         let mut attempts = 0;
         loop {
-            let (processed, settings, sid) = {
+            let (processed, settings, sid, prior) = {
                 let mut scopes = self.lock();
                 let (i, sid) = Self::find_scope(&scopes, req, local, iface)?;
+                let prior = scopes[i].addresses_of(&req.chaddr);
                 let p = scopes[i].process(req, sid, now());
-                (p, scopes[i].settings.clone(), sid)
+                (p, scopes[i].settings.clone(), sid, prior)
             };
             let c = &settings.config;
             if let (Some(addr), true) = (processed.new_offer, c.ping_check)
@@ -605,6 +703,7 @@ impl DhcpService {
             }
             if !processed.events.is_empty() {
                 self.apply(&settings, &processed.events);
+                self.notify(&settings, &processed.events, &prior);
                 self.save();
             }
             if processed

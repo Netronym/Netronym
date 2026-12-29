@@ -916,6 +916,96 @@ updates" (`POST /api/v1/system/update/check`) checks at once. Reload: applies li
 enabled = false
 ```
 
+## [notifications]
+
+Notification channels, used by DHCP scopes (`notify`, `notify_channels` in
+[`[[dhcp.scope]]`](#dhcp)) and by the server messages (the dashboard's notifications). Sending
+never holds up DHCP or anything else: each channel gets its own task with a 15 second limit, and
+a failure is logged as a warning with the channel's name (never its secrets). HTTP channels use
+the server's HTTP client like list downloads: host names are resolved through the forwarders and
+`[proxy]` applies. E-mail connects to the mail server directly (the system resolver). Settings →
+Notifications edits all of this and has a "Send test" button per channel
+(`POST /api/v1/settings/notifications/test`). Secrets (`password`, `token`, `webhook_url`,
+`bot_token`, webhook `headers` values) show as `********` in the API and web UI; sending
+`********` back keeps the saved value of the channel with the same name. Reload: applies live.
+
+`[[notifications.channel]]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | Unique (case-insensitive); events and scopes name it. |
+| `type` | string | required | `smtp`, `gotify`, `ntfy`, `webhook`, `discord`, `slack`, `mattermost` or `telegram`. Only that type's keys below are accepted. |
+| `enabled` | boolean | `true` | A disabled channel sends nothing (but can be tested). |
+| `server` | string | required (smtp) | The mail server's host name or address. |
+| `port` | integer | `587` (smtp) | `465` with `security = "tls"`, `25` with `"none"`. |
+| `security` | string | `"starttls"` (smtp) | `starttls`, `tls` (from the start) or `none` (a trusted relay only). |
+| `username`, `password` | strings | none | smtp: login; ntfy: basic authentication (instead of `token`); mattermost: `username` is the name posts show. |
+| `from`, `from_name` | strings | `from` required (smtp) | The sender. |
+| `to` | list of strings | required (smtp) | The recipients. |
+| `url` | string | see description | gotify: the server (required); ntfy: the server (`https://ntfy.sh`); webhook: where to send (required); telegram: the Bot API (`https://api.telegram.org`). |
+| `token` | string | none | gotify: the application token (required); ntfy: an access token. |
+| `priority` | integer | `5` (gotify), `3` (ntfy) | gotify 0 to 10, ntfy 1 to 5. |
+| `topic` | string | required (ntfy) | The ntfy topic. |
+| `method` | string | `"POST"` | webhook: `POST` or `PUT`. |
+| `headers` | table of strings | `{}` | webhook: extra request headers, such as `Authorization`. |
+| `webhook_url` | string | required (discord, slack, mattermost) | The incoming webhook URL. |
+| `channel`, `icon_url` | strings | none | mattermost: post in another channel, with this picture. |
+| `bot_token`, `chat_id` | strings | required (telegram) | The bot's token and the chat (`-100...` or `@channel`) it writes to. |
+
+What each sends (title, message and fields such as scope, host name, IP and MAC address):
+
+- **smtp**: a plain-text e-mail, the title as subject, the message and the fields as text.
+- **gotify**: `POST <url>/message` with `X-Gotify-Key: <token>` and JSON `{title, message, priority}`.
+- **ntfy**: `POST <url>/<topic>` with `Title` and `Priority` headers (and `Authorization: Bearer` or basic), the text as body.
+- **webhook**: JSON `{"event", "title", "message", "fields": {...}, "time"}` (`event`: `dhcp_lease`, `test` or the message code; `time` RFC 3339).
+- **discord**: an embed with the title, the message, the fields and the time.
+- **slack**: `{"text": "*title*\nmessage..."}`.
+- **mattermost**: `text` with the title, the message and a table of the fields; `channel`, `username`, `icon_url` when set.
+- **telegram**: `POST <url>/bot<token>/sendMessage` with `{chat_id, text}`.
+
+`[notifications.events]` turns server messages into notifications, by message code: each
+`{ enabled = true, channels = [...] }` (`channels` empty: every enabled channel). Codes:
+`restart_needed`, `filter_list_failed`, `filter_list_duplicates`, `low_disk`, `low_memory`,
+`rate_limited`, `queries_not_logged`, `certificate_expired`, `certificate_expiring`,
+`certificate_unreadable`, `update_available`, `trust_anchor_refresh_failed`. The messages are
+checked every minute and a notification goes out when one appears (numbers in its text, such as
+free space, aside; a newer release is news). The messages present are remembered in
+`<data_dir>/notified-messages.json`, so a restart does not announce them again.
+
+`[notifications.templates]` words the DHCP lease notifications: `dhcp_title` (default
+`"{KIND} in DHCP scope {SCOPE_NAME}"`) and `dhcp_body` (default `"{HOST_NAME}
+({HARDWARE_ADDRESS}, {VENDOR}) got {IP_ADDRESS} until {LEASE_EXPIRES}."`), with the fields
+`{SCOPE_NAME}`, `{HOST_NAME}`, `{IP_ADDRESS}`, `{HARDWARE_ADDRESS}`, `{VENDOR}` (from the MAC
+address), `{LEASE_OBTAINED}`, `{LEASE_EXPIRES}`, `{COMMENTS}` and `{KIND}` (`New DHCP lease` or
+`New device`). Importing Technitium's DHCP Lease Notification app keeps its templates.
+
+```toml
+[[notifications.channel]]
+name = "Email"
+type = "smtp"
+server = "mail.example.com"
+username = "dns@example.com"
+password = "..."
+from = "dns@example.com"
+to = ["admin@example.com"]
+
+[[notifications.channel]]
+name = "Phone"
+type = "ntfy"
+topic = "netronym-alerts"
+
+[notifications.events]
+update_available = { enabled = true, channels = ["Email"] }
+filter_list_failed = { enabled = true }
+
+[[dhcp.scope]]
+name = "lan"
+range = ["192.168.1.100", "192.168.1.199"]
+subnet_mask = "255.255.255.0"
+notify = "new_device"
+notify_channels = ["Phone"]
+```
+
 ## [log]
 
 The server's own log. It always goes to standard error (the journal under systemd); with `dir`,
@@ -992,6 +1082,8 @@ seconds; dnsmasq, common on routers, pings an address for about three seconds be
 | `block_locally_administered` | boolean | `false` | Refuse MAC addresses with the locally administered bit (randomized MACs). |
 | `ignore_client_id` | boolean | `false` | Identify clients by MAC only, not by option 61. |
 | `rapid_commit` | boolean | `false` | Answer a DISCOVER carrying Rapid Commit (option 80) with an ACK at once (RFC 4039). Such addresses are not ping checked first. |
+| `notify` | string | `"off"` | Send a notification ([notifications](#notifications)) for leases: `"new_lease"` for every new dynamic lease (not renewals of the same address, not reservations), `"new_device"` only when a MAC address gets its first lease from this scope. The MAC addresses seen are kept in `<data_dir>/dhcp/seen-macs.json`, seeded at start with those of the current leases and reservations, so turning it on does not announce known devices. |
+| `notify_channels` | list of strings | `[]` | The notification channels to use, by name; empty: every enabled channel. |
 
 ```toml
 [dhcp]

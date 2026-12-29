@@ -34,6 +34,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(get_backup))
         .routes(routes!(block_page_ca))
         .routes(routes!(restart))
+        .routes(routes!(test_notification))
         .merge(restore)
 }
 
@@ -97,6 +98,61 @@ async fn patch_settings(
         settings,
         applied: report.applied,
         restart_needed: report.restart_needed,
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NotificationTest {
+    /// A saved channel, by name.
+    #[serde(default)]
+    channel: Option<String>,
+    /// A channel as edited, not saved yet; `********` values are taken from the saved channel
+    /// of the same name (`channel`, else its `name`).
+    #[serde(default)]
+    config: Option<netronym_server::notifications::ChannelConfig>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct NotificationTestResult {
+    /// The message was accepted.
+    ok: bool,
+    /// What the server said, or why it failed.
+    detail: String,
+}
+
+/// Sends a test message through a notification channel (saved, or as edited) and reports how
+/// it went.
+#[utoipa::path(post, path = "/settings/notifications/test", tag = "settings",
+    request_body = NotificationTest,
+    responses((status = 200, body = NotificationTestResult), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn test_notification(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    crate::Body(req): crate::Body<NotificationTest>,
+) -> ApiResult<Json<NotificationTestResult>> {
+    auth.require(Section::Settings, Access::Modify)?;
+    let notifier = s.server()?.reloader.notifier().clone();
+    let saved = notifier.config();
+    let channel = match (req.config, req.channel) {
+        (Some(mut c), name) => {
+            let name = name.unwrap_or_else(|| c.name.clone());
+            c.restore_secrets(saved.channel(&name));
+            c
+        }
+        (None, Some(name)) => saved
+            .channel(&name)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found(format!("no notification channel {name:?}")))?,
+        (None, None) => return Err(ApiError::bad_request("give channel or config")),
+    };
+    let result = notifier.test(&channel).await;
+    tracing::info!(user = %auth.0.username, channel = %channel.name, ok = result.is_ok(), "test notification");
+    Ok(Json(match result {
+        Ok(detail) => NotificationTestResult { ok: true, detail },
+        Err(detail) => NotificationTestResult { ok: false, detail },
     }))
 }
 

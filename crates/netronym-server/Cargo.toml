@@ -41,6 +41,7 @@ h3 = "0.0.8"
 h3-quinn = "0.0.10"
 tracing = "0.1"
 x509-parser = { version = "0.18", default-features = false }
+lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "tokio1", "tokio1-rustls", "builder", "ring", "webpki-roots"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.32", features = ["socket", "net", "uio", "fs"] }

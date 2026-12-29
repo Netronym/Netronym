@@ -455,6 +455,21 @@ fn main() -> ExitCode {
                 None
             }
         };
+        let api_server = netronym_api::Server {
+            pipeline: pipeline.clone(),
+            filters: filters.clone(),
+            reloader: reloader.clone(),
+            zones: manager.clone(),
+            zone_defaults: config.primary_zone_defaults(),
+            default_record_ttl: config.authoritative.default_record_ttl,
+            data_dir: config.data_dir.clone(),
+            apps: apps.clone(),
+            log_dir: config.log.dir.clone(),
+            dhcp: dhcp.as_ref().map(|d| d.service()),
+        };
+        reloader.notifier().set_vendor_lookup(netronym_api::oui::vendor);
+        // Server messages that appear send notifications (when [notifications.events] asks).
+        let _message_notifications = netronym_api::notifywatch::spawn(api_server.clone());
         let running = match netronym_server::start(
             pipeline.clone(),
             &config.listen,
@@ -501,18 +516,7 @@ fn main() -> ExitCode {
                 Err(e) => return fail(&e),
             };
             let state = match netronym_api::ApiState::open(&config.data_dir) {
-                Ok(s) => Arc::new(s.with_restart(restart.clone()).with_tools(Arc::new(Tools)).with_server(netronym_api::Server {
-                    pipeline: pipeline.clone(),
-                    filters: filters.clone(),
-                    reloader: reloader.clone(),
-                    zones: manager.clone(),
-                    zone_defaults: config.primary_zone_defaults(),
-                    default_record_ttl: config.authoritative.default_record_ttl,
-                    data_dir: config.data_dir.clone(),
-                    apps: apps.clone(),
-                    log_dir: config.log.dir.clone(),
-                    dhcp: dhcp.as_ref().map(|d| d.service()),
-                }).with_trusted_proxies(proxies, &config.http.real_ip_header).with_metrics_networks(metrics_networks).with_web_policy(
+                Ok(s) => Arc::new(s.with_restart(restart.clone()).with_tools(Arc::new(Tools)).with_server(api_server.clone()).with_trusted_proxies(proxies, &config.http.real_ip_header).with_metrics_networks(metrics_networks).with_web_policy(
                     policy,
                     config.http.login_attempts,
                     std::time::Duration::from_secs(config.http.login_block_secs),

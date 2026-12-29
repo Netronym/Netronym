@@ -20,7 +20,9 @@ From the Actions tab (the usual way):
      shows as Verified, signed by GitHub; the tag is not GPG-signed);
    - starts `release.yml` on the tag.
 
-   Pull afterwards (`git pull`): `main` has the version commit.
+   Pull afterwards (`git pull`): `main` has the version commit. The workflow runs on GitHub
+   and can't reach other mirrors, so push the commit and tag to them yourself:
+   `git pull && git push gitlab main --tags`.
 
 By hand, for a GPG-signed tag:
 

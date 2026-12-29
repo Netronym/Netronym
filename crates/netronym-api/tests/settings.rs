@@ -354,3 +354,158 @@ async fn test_upstreams_button() {
         .await;
     assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
 }
+
+/// Answers each HTTP request with 200 and passes on its body.
+async fn hook_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut req = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).to_string();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= len || n == 0 {
+                            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                                .await
+                                .unwrap();
+                            let _ = tx.send(text);
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), rx)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notification_channels() {
+    let e = env().await;
+    let (url, mut rx) = hook_server().await;
+    let channels = json!([
+        {"name": "Hook", "type": "webhook", "url": format!("{url}/h"), "headers": {"Authorization": "Bearer hook-secret"}},
+        {"name": "Chat", "type": "telegram", "bot_token": "123:SECRET", "chat_id": "42", "enabled": false},
+    ]);
+    let (status, r) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"notifications": {"channel": channels, "events": {"low_disk": {"enabled": true, "channels": ["Hook"]}}}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["applied"], json!(["notifications"]));
+    let file = e.file();
+    assert!(
+        file.contains("[[notifications.channel]]") && file.contains("name = \"Hook\""),
+        "{file}"
+    );
+    assert!(file.contains("bot_token = \"123:SECRET\""), "{file}");
+
+    // Secrets are hidden, and come back by channel name when sent back hidden.
+    let (_, v) = e.call("GET", "/settings", None).await;
+    let mut ch = v["notifications"]["channel"].clone();
+    assert_eq!(ch[0]["headers"]["Authorization"], "********");
+    assert_eq!(ch[1]["bot_token"], "********");
+    assert!(!v.to_string().contains("SECRET") && !v.to_string().contains("hook-secret"));
+    // Reordered, with a change: the secrets follow the names.
+    let chat = ch[1].clone();
+    ch[1] = ch[0].clone();
+    ch[0] = chat;
+    ch[0]["chat_id"] = "43".into();
+    let (status, r) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"notifications": {"channel": ch}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let file = e.file();
+    assert!(
+        file.contains("bot_token = \"123:SECRET\"") && file.contains("chat_id = \"43\""),
+        "{file}"
+    );
+    assert!(
+        file.contains("Authorization = \"Bearer hook-secret\""),
+        "{file}"
+    );
+    // A new channel can't borrow another's secret.
+    let (status, r) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"notifications": {"channel": [{"name": "Other", "type": "discord", "webhook_url": "********"}]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{r}");
+    assert!(r.to_string().contains("webhook_url is missing"), "{r}");
+
+    // Test messages: a saved channel, with its hidden header.
+    let (status, r) = e
+        .call(
+            "POST",
+            "/settings/notifications/test",
+            Some(json!({"channel": "hook"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["ok"], true, "{r}");
+    let got = rx.recv().await.unwrap();
+    assert!(got.starts_with("POST /h HTTP/1.1"), "{got}");
+    assert!(
+        got.to_ascii_lowercase()
+            .contains("authorization: bearer hook-secret"),
+        "{got}"
+    );
+    assert!(got.contains("\"event\":\"test\""), "{got}");
+    // An edited channel, not saved: nothing listens there.
+    let (_, r) = e
+        .call(
+            "POST",
+            "/settings/notifications/test",
+            Some(json!({"config": {"name": "Hook", "type": "webhook", "url": "http://127.0.0.1:9/x", "headers": {"Authorization": "********"}}})),
+        )
+        .await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(!r["detail"].as_str().unwrap().is_empty(), "{r}");
+    assert!(!r.to_string().contains("hook-secret"), "{r}");
+    let (_, r) = e
+        .call(
+            "POST",
+            "/settings/notifications/test",
+            Some(json!({"config": {"name": "New", "type": "webhook", "url": "not a url"}})),
+        )
+        .await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(
+        r["detail"].as_str().unwrap().contains("not an http(s) URL"),
+        "{r}"
+    );
+    let (status, _) = e
+        .call(
+            "POST",
+            "/settings/notifications/test",
+            Some(json!({"channel": "nope"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

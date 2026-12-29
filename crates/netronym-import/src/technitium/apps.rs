@@ -4,7 +4,8 @@
 //! lists filter lists, their domains and patterns custom rules), and Blocked Services and Safe
 //! Search set those groups' services and safe search. A network belongs to the group Advanced
 //! Blocking gives it, else the group the other app gives it. Drop Requests becomes `[access]`,
-//! the query log apps the built-in query log's retention. Apps Netronym has built in (Split
+//! the query log apps the built-in query log's retention. DHCP Lease Notification becomes an
+//! e-mail notification channel and the scopes' `notify`. Apps Netronym has built in (Split
 //! Horizon, Failover, Geo, ...) keep their configuration.
 
 use std::collections::BTreeMap;
@@ -563,6 +564,171 @@ fn query_logs(app: &str, v: &Json, t: &mut Table, r: &mut Report) {
     );
 }
 
+const LEASE_NOTIFICATION: &str = "DHCP Lease Notification";
+/// The channel DHCP Lease Notification's e-mail settings become.
+pub const IMPORTED_EMAIL: &str = "Email (imported)";
+
+/// DHCP Lease Notification's e-mail settings → a `smtp` notification channel and the
+/// templates. The scopes follow in [`lease_notification_scopes`], once they are imported.
+fn lease_notification(v: &Json, t: &mut Table, r: &mut Report) {
+    let area = format!("apps/{LEASE_NOTIFICATION}");
+    let Some(smtp) = v.get("smtp") else {
+        r.skipped(&area, "no e-mail settings: nothing to notify through");
+        return;
+    };
+    let text = |key: &str| {
+        smtp.get(key)
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+    };
+    let to = strings(smtp.get("alertTo"));
+    let (Some(server), Some(from)) = (text("smtpServer"), text("mailFrom")) else {
+        r.skipped(
+            &area,
+            "the e-mail settings have no server or sender address",
+        );
+        return;
+    };
+    if to.is_empty() {
+        r.skipped(&area, "the e-mail settings have no recipients");
+        return;
+    }
+    let mut ch = Table::new();
+    ch.insert("name".into(), IMPORTED_EMAIL.into());
+    ch.insert("type".into(), "smtp".into());
+    if !(boolean(v, "enabled", false) && boolean(smtp, "enabled", false)) {
+        ch.insert("enabled".into(), false.into());
+    }
+    ch.insert("server".into(), server.into());
+    let (security, default_port) = if boolean(smtp, "smtpOverTls", false) {
+        ("tls", 465)
+    } else if boolean(smtp, "startTls", false) {
+        ("starttls", 587)
+    } else {
+        ("none", 25)
+    };
+    if let Some(p) = smtp
+        .get("smtpPort")
+        .and_then(|p| p.as_i64())
+        .filter(|p| *p != default_port)
+    {
+        ch.insert("port".into(), Value::Integer(p));
+    }
+    if security != "starttls" {
+        ch.insert("security".into(), security.into());
+    }
+    if let Some(u) = text("username") {
+        ch.insert("username".into(), u.into());
+        if let Some(p) = text("password") {
+            ch.insert("password".into(), p.into());
+        }
+    }
+    ch.insert("from".into(), from.into());
+    if let Some(n) = text("mailFromName") {
+        ch.insert("from_name".into(), n.into());
+    }
+    ch.insert("to".into(), str_list(&to));
+    push_array(t, "notifications", "channel", ch);
+    if let Some(s) = text("subjectTemplate") {
+        set(t, "notifications.templates.dhcp_title", s);
+    }
+    if let Some(b) = smtp
+        .get("bodyTemplate")
+        .and_then(|b| b.as_str())
+        .filter(|b| !b.trim().is_empty())
+    {
+        set(
+            t,
+            "notifications.templates.dhcp_body",
+            b.replace("\r\n", "\n"),
+        );
+    }
+    r.mapped(
+        &area,
+        format!("e-mail settings and templates → notification channel \"{IMPORTED_EMAIL}\""),
+    );
+    r.approximated(
+        &area,
+        "apiUrl, apiToken and pollIntervalSeconds are not needed: the DHCP server sends the notifications itself",
+    );
+}
+
+/// DHCP Lease Notification's `scopeConfigs` → the imported scopes' `notify` (run after the
+/// scopes are imported).
+pub fn lease_notification_scopes(folders: &[AppFolder], t: &mut Table, r: &mut Report) {
+    let Some(v) = folders
+        .iter()
+        .find(|f| f.name == LEASE_NOTIFICATION)
+        .and_then(|f| f.config.as_deref())
+        .and_then(|c| parse(c).ok())
+    else {
+        return;
+    };
+    let area = format!("apps/{LEASE_NOTIFICATION}");
+    let have_channel = t
+        .get("notifications")
+        .and_then(|n| n.get("channel"))
+        .and_then(|c| c.as_array())
+        .is_some_and(|a| {
+            a.iter()
+                .any(|c| c.get("name").and_then(|n| n.as_str()) == Some(IMPORTED_EMAIL))
+        });
+    let configs = v
+        .get("scopeConfigs")
+        .and_then(|s| s.as_object())
+        .cloned()
+        .unwrap_or_default();
+    for (name, c) in configs {
+        if !boolean(&c, "enabled", false) {
+            continue;
+        }
+        let scope = t
+            .get_mut("dhcp")
+            .and_then(|d| d.get_mut("scope"))
+            .and_then(|s| s.as_array_mut())
+            .and_then(|a| {
+                a.iter_mut()
+                    .find(|s| s.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))
+            })
+            .and_then(|s| s.as_table_mut());
+        let Some(scope) = scope else {
+            r.skipped(
+                &area,
+                format!("scope {name}: no such DHCP scope was imported"),
+            );
+            continue;
+        };
+        if !have_channel {
+            r.skipped(
+                &area,
+                format!("scope {name}: no e-mail channel to notify through"),
+            );
+            continue;
+        }
+        let smtp_off = strings(c.get("disabledProviders"))
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case("smtp"));
+        if smtp_off {
+            r.approximated(
+                &area,
+                format!("scope {name}: e-mail is its only provider and it is disabled for it, so it does not notify"),
+            );
+            continue;
+        }
+        scope.insert("notify".into(), "new_lease".into());
+        scope.insert(
+            "notify_channels".into(),
+            str_list(&[IMPORTED_EMAIL.to_string()]),
+        );
+        r.mapped(
+            &area,
+            format!("scope {name}: notifies about new leases through \"{IMPORTED_EMAIL}\""),
+        );
+    }
+}
+
 /// Maps the apps; returns the apps Netronym has built in, to install with their files.
 pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<InstallApp> {
     let mut gs = Groups::default();
@@ -622,6 +788,9 @@ pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<InstallA
     }
     if let Some(v) = configs.remove("Drop Requests") {
         drop_requests(&v, t, r);
+    }
+    if let Some(v) = configs.remove(LEASE_NOTIFICATION) {
+        lease_notification(&v, t, r);
     }
     for (name, v) in std::mem::take(&mut configs) {
         if name.starts_with("Query Logs") {

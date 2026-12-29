@@ -137,6 +137,15 @@ impl Scope {
         v
     }
 
+    /// The addresses leased to `mac`.
+    pub fn addresses_of(&self, mac: &[u8]) -> Vec<Ipv4Addr> {
+        self.leases
+            .values()
+            .filter(|l| l.mac == mac)
+            .map(|l| l.address)
+            .collect()
+    }
+
     /// Replaces the settings, keeping leases; leases the new settings cannot keep end.
     pub fn reconfigure(&mut self, settings: ScopeSettings) -> Vec<Event> {
         self.settings = settings;

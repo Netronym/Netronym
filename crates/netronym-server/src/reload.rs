@@ -9,7 +9,7 @@
 //! - `rate_limit`, `trusted_proxies`, `locally_served_zones`, `access`, `default_records`,
 //!   `[[tsig_key]]`, `runtime_clients`;
 //! - `query_log`, `statistics`, `log_export`, `[dhcp]` scopes (turning DHCP on or off needs a
-//!   restart).
+//!   restart), `[notifications]`.
 //!
 //! Every other setting needs a restart; a reload that changes one says which.
 //!
@@ -68,6 +68,7 @@ pub struct Reloader {
     filters: Arc<FilterService>,
     certificates: Option<Arc<Certificates>>,
     dhcp: std::sync::OnceLock<Arc<crate::dhcp::DhcpService>>,
+    notifier: Arc<crate::notifications::Notifier>,
 }
 
 /// The settings that differ (compared by their debug form, which covers every field).
@@ -137,9 +138,15 @@ impl Reloader {
         filters: Arc<FilterService>,
         certificates: Option<Arc<Certificates>>,
     ) -> Reloader {
+        let notifier = crate::notifications::Notifier::new(
+            config.notifications.clone(),
+            &config.server_domain().to_string(),
+            pipeline.recursor().http_settings(64 << 10),
+        );
         Reloader {
             path: path.to_path_buf(),
             started: config.clone(),
+            notifier,
             current: Mutex::new(config),
             pipeline,
             filters,
@@ -148,9 +155,15 @@ impl Reloader {
         }
     }
 
-    /// Lets reloads reconfigure the DHCP scopes.
+    /// Lets reloads reconfigure the DHCP scopes (and DHCP send lease notifications).
     pub fn set_dhcp(&self, dhcp: Arc<crate::dhcp::DhcpService>) {
+        dhcp.set_notifier(self.notifier.clone());
         let _ = self.dhcp.set(dhcp);
+    }
+
+    /// Sends notifications with the `[notifications]` in use.
+    pub fn notifier(&self) -> &Arc<crate::notifications::Notifier> {
+        &self.notifier
     }
 
     /// The configuration in use.
@@ -217,6 +230,9 @@ impl Reloader {
         }
         if self.pipeline.set_log_export(&new.log_export) {
             report.applied.push("log_export");
+        }
+        if self.notifier.reconfigure(&new.notifications) {
+            report.applied.push("notifications");
         }
         if let Some(stats) = self.pipeline.stats() {
             let old = stats.settings();
@@ -331,7 +347,13 @@ impl Reloader {
             let mut table = crate::tomledit::to_table(&table).map_err(EditError::Invalid)?;
             crate::tomledit::as_array_of_tables(
                 &mut table,
-                &["zone", "tsig_key", "default_records", "dhcp.scope"],
+                &[
+                    "zone",
+                    "tsig_key",
+                    "default_records",
+                    "dhcp.scope",
+                    "notifications.channel",
+                ],
             );
             let mut doc: toml_edit::DocumentMut = text
                 .parse()
@@ -409,6 +431,23 @@ fn redact(v: &mut serde_json::Value) {
             *s = REDACTED.into();
         }
     }
+    if let Some(channels) = v
+        .pointer_mut("/notifications/channel")
+        .and_then(|c| c.as_array_mut())
+    {
+        for c in channels {
+            for key in crate::notifications::SECRET_FIELDS {
+                if let Some(s) = c.get_mut(*key).filter(|s| s.is_string()) {
+                    *s = REDACTED.into();
+                }
+            }
+            if let Some(h) = c.get_mut("headers").and_then(|h| h.as_object_mut()) {
+                for value in h.values_mut() {
+                    *value = REDACTED.into();
+                }
+            }
+        }
+    }
     // Log export headers usually carry credentials.
     if let Some(h) = v
         .pointer_mut("/log_export/http/headers")
@@ -420,8 +459,6 @@ fn redact(v: &mut serde_json::Value) {
     }
 }
 
-/// Puts the current secrets back where the patched settings still say [`REDACTED`]: cookie
-/// secrets and log export headers by key, TSIG secrets by key name.
 /// Secrets shown as `********` (JSON pointers).
 const SECRET_PATHS: &[&str] = &[
     "/proxy/password",
@@ -429,6 +466,9 @@ const SECRET_PATHS: &[&str] = &[
     "/http/ldap/bind_password",
 ];
 
+/// Puts the current secrets back where the patched settings still say [`REDACTED`]: cookie
+/// secrets and log export headers by key, TSIG secrets by key name, notification channel
+/// secrets by channel name.
 fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
     for path in SECRET_PATHS {
         if new.pointer(path).and_then(|s| s.as_str()) != Some(REDACTED) {
@@ -475,6 +515,53 @@ fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
                         o.remove(key);
                     }
                 }
+            }
+        }
+    }
+    let old_channels = old
+        .pointer("/notifications/channel")
+        .and_then(|c| c.as_array());
+    if let Some(channels) = new
+        .pointer_mut("/notifications/channel")
+        .and_then(|c| c.as_array_mut())
+    {
+        for c in channels {
+            let name = c.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+            let previous = old_channels.into_iter().flatten().find(|o| {
+                o.get("name")
+                    .and_then(|n| n.as_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            });
+            let Some(obj) = c.as_object_mut() else {
+                continue;
+            };
+            for key in crate::notifications::SECRET_FIELDS {
+                if obj.get(*key).and_then(|s| s.as_str()) != Some(REDACTED) {
+                    continue;
+                }
+                match previous.and_then(|p| p.get(*key)) {
+                    Some(s) => {
+                        obj.insert((*key).to_string(), s.clone());
+                    }
+                    None => {
+                        obj.remove(*key);
+                    }
+                }
+            }
+            if let Some(h) = obj.get_mut("headers").and_then(|h| h.as_object_mut()) {
+                let old_headers = previous.and_then(|p| p.get("headers"));
+                h.retain(|k, value| {
+                    if value.as_str() != Some(REDACTED) {
+                        return true;
+                    }
+                    match old_headers.and_then(|o| o.get(k)) {
+                        Some(o) => {
+                            *value = o.clone();
+                            true
+                        }
+                        None => false,
+                    }
+                });
             }
         }
     }

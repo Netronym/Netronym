@@ -145,6 +145,7 @@ fn secret_key(key: &str) -> bool {
         "private",
         "credential",
         "api_key",
+        "webhook_url",
     ]
     .iter()
     .any(|s| k.contains(s))

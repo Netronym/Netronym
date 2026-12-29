@@ -85,6 +85,9 @@
 //! [dhcp]                               # enabled, [[dhcp.scope]]; see dhcp/mod.rs and netronym-dhcp
 //! [runtime_clients]                    # MAC addresses and names of clients; see clients.rs
 //! [update_check]                       # enabled = true, url: daily check for a newer release
+//! [notifications]                      # [[notifications.channel]] (smtp, gotify, ntfy, webhook,
+//!                                      #   discord, slack, mattermost, telegram), events (server
+//!                                      #   messages), templates (DHCP leases); see notifications.rs
 //! [log]                                # the server log: dir = "/var/log/netronym" (daily files
 //!                                      #   netronym.YYYY-MM-DD.log), max_files = 30, level = "info"
 //! ipv4 = [{ prefix = 32, udp = 600, tcp = 600 }, { prefix = 24, udp = 6000, tcp = 6000 }]
@@ -578,6 +581,9 @@ pub struct Config {
     /// Daily check for a newer release (nothing is installed).
     #[serde(default)]
     pub update_check: crate::updatecheck::UpdateCheckConfig,
+    /// Notification channels, and the server messages that use them (see `notifications.rs`).
+    #[serde(default)]
+    pub notifications: crate::notifications::NotificationsConfig,
     /// DNS-over-TLS listeners.
     #[serde(default, deserialize_with = "crate::listenaddr::deserialize")]
     pub dot_listen: Vec<SocketAddr>,
@@ -1289,6 +1295,9 @@ impl Config {
         cfg.log_export.resolve(base).map_err(ConfigError::Invalid)?;
         cfg.dhcp.check().map_err(ConfigError::Invalid)?;
         cfg.update_check.validate().map_err(ConfigError::Invalid)?;
+        cfg.notifications
+            .validate(&cfg.dhcp.scopes)
+            .map_err(ConfigError::Invalid)?;
         if let Some(d) = &mut cfg.log.dir
             && d.is_relative()
         {
@@ -1951,6 +1960,19 @@ mod tests {
         assert!(Config::from_toml(&key("k", "hmac-sha999", "c2VjcmV0"), p).is_err());
         assert!(Config::from_toml(&key("k", "hmac-sha256", ""), p).is_err());
         assert!(Config::from_toml(&key(&"x".repeat(64), "hmac-sha256", "c2VjcmV0"), p).is_err());
+        let scope = "[dhcp]\n[[dhcp.scope]]\nname = \"lan\"\nrange = [\"10.0.0.10\", \"10.0.0.20\"]\nsubnet_mask = \"255.255.255.0\"\nnotify = \"new_lease\"\nnotify_channels = [\"Chat\"]\n";
+        let chat = "[[notifications.channel]]\nname = \"Chat\"\ntype = \"slack\"\nwebhook_url = \"https://hooks.example/x\"\n";
+        let err = Config::from_toml(scope, p).unwrap_err().to_string();
+        assert!(err.contains("no notification channel \"Chat\""), "{err}");
+        let cfg = Config::from_toml(&format!("{scope}{chat}"), p).unwrap();
+        assert_eq!(
+            cfg.dhcp.scopes[0].notify,
+            netronym_dhcp::config::LeaseNotify::NewLease
+        );
+        assert!(Config::from_toml(&format!("{chat}{chat}"), p).is_err());
+        assert!(
+            Config::from_toml("[notifications.events]\nbogus = { enabled = true }\n", p).is_err()
+        );
         let dup = key("k", "hmac-sha256", "c2VjcmV0") + &key("K.", "hmac-sha1", "c2VjcmV0");
         assert!(Config::from_toml(&dup, p).is_err());
         let ok =

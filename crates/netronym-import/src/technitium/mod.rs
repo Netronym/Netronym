@@ -251,6 +251,7 @@ pub fn import(
             Err(e) => report.skipped(n, e.to_string()),
         }
     }
+    apps::lease_notification_scopes(&folders, &mut t, &mut report);
     if let Some(d) = src.read("log.config")
         && let Err(e) = dhcp::map_log(&d, &mut t, &mut report)
     {

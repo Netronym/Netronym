@@ -1446,6 +1446,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/notifications/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends a test message through a notification channel (saved, or as edited) and reports how
+         *     it went.
+         */
+        post: operations["test_notification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/restore": {
         parameters: {
             query?: never;
@@ -2199,6 +2219,61 @@ export interface components {
             /** @description What uses it. */
             purpose: string;
         };
+        /** @description A notification channel. Which fields apply depends on `type`. */
+        ChannelConfig: {
+            /** @description telegram (secret). */
+            bot_token?: string | null;
+            /** @description mattermost: post in this channel instead of the webhook's. */
+            channel?: string | null;
+            /** @description telegram: the chat, group or channel (`@name`) to write to. */
+            chat_id?: string | null;
+            enabled?: boolean;
+            /** @description smtp: the sender address. */
+            from?: string | null;
+            from_name?: string | null;
+            /** @description webhook: extra request headers (their values are secrets). */
+            headers?: {
+                [key: string]: string;
+            };
+            /** @description mattermost: the picture posts show. */
+            icon_url?: string | null;
+            /** @description webhook: POST (default) or PUT. */
+            method?: string | null;
+            name: string;
+            /** @description smtp, ntfy (secret). */
+            password?: string | null;
+            /**
+             * Format: int32
+             * @description smtp: default 587 (465 with `tls`, 25 with `none`).
+             */
+            port?: number | null;
+            /**
+             * Format: int32
+             * @description gotify: 0-10 (default 5); ntfy: 1-5 (default 3).
+             */
+            priority?: number | null;
+            security?: null | components["schemas"]["SmtpSecurity"];
+            /** @description smtp: the mail server. */
+            server?: string | null;
+            /** @description smtp: the recipients. */
+            to?: string[];
+            /** @description gotify: the application token; ntfy: an access token (secret). */
+            token?: string | null;
+            /** @description ntfy: the topic. */
+            topic?: string | null;
+            type: components["schemas"]["ChannelType"];
+            /**
+             * @description gotify: the server; ntfy: the server (default https://ntfy.sh); webhook: where to send;
+             *     telegram: the Bot API (default https://api.telegram.org).
+             */
+            url?: string | null;
+            /** @description smtp, ntfy; mattermost: the name posts show. */
+            username?: string | null;
+            /** @description discord, slack, mattermost: the incoming webhook (secret). */
+            webhook_url?: string | null;
+        };
+        /** @enum {string} */
+        ChannelType: "smtp" | "gotify" | "ntfy" | "webhook" | "discord" | "slack" | "mattermost" | "telegram";
         CheckResult: {
             /** @description Addresses from a rewrite, hosts file or safe search. */
             addresses?: string[];
@@ -2723,6 +2798,11 @@ export interface components {
          */
         Kind: "primary" | "secondary" | "stub" | "forwarder" | "secondary_forwarder" | "catalog" | "secondary_catalog";
         /**
+         * @description Which leases send a notification (through `[notifications]` channels).
+         * @enum {string}
+         */
+        LeaseNotify: "off" | "new_lease" | "new_device";
+        /**
          * @description How much a message matters.
          * @enum {string}
          */
@@ -2972,6 +3052,17 @@ export interface components {
             role: components["schemas"]["NodeRole"];
             /** @description Its web service. */
             url: string;
+        };
+        NotificationTest: {
+            /** @description A saved channel, by name. */
+            channel?: string | null;
+            config?: null | components["schemas"]["ChannelConfig"];
+        };
+        NotificationTestResult: {
+            /** @description What the server said, or why it failed. */
+            detail: string;
+            /** @description The message was accepted. */
+            ok: boolean;
         };
         NxProofRequest: {
             /**
@@ -3520,6 +3611,10 @@ export interface components {
             name: string;
             /** @description `siaddr`, the next server for booting (default: this server). */
             next_server?: string | null;
+            /** @description Send a notification for new leases or new devices. */
+            notify?: components["schemas"]["LeaseNotify"];
+            /** @description The `[notifications]` channels to send them to; empty: every enabled channel. */
+            notify_channels?: string[];
             ntp_servers?: string[];
             /**
              * Format: int32
@@ -3695,6 +3790,11 @@ export interface components {
             /** Format: int32 */
             zsk_size?: number | null;
         };
+        /**
+         * @description How an SMTP connection is secured.
+         * @enum {string}
+         */
+        SmtpSecurity: "starttls" | "tls" | "none";
         /** @description What a staged restore contains. */
         Staged: {
             /** @description Installed apps. */
@@ -9371,6 +9471,61 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    test_notification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationTest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTestResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

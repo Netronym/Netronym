@@ -18,6 +18,7 @@ pub mod localroot;
 pub mod logexport;
 pub mod metrics;
 pub mod nameservers;
+pub mod notifications;
 pub mod notify;
 pub mod pipeline;
 pub mod proxyproto;

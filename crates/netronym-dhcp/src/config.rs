@@ -14,6 +14,8 @@
 //! reservations = [{ mac = "aa:bb:cc:dd:ee:ff", address = "192.168.1.10", host_name = "nas" }]
 //! static_routes = [{ destination = "10.0.0.0/8", router = "192.168.1.254" }]
 //! options = [{ code = 252, hex = "687474703a2f2f..." }]   # any other option, by code
+//! notify = "new_lease"              # off | new_lease | new_device: send a notification
+//! notify_channels = ["Email"]       # [notifications] channels; empty: every enabled one
 //! ```
 
 use std::collections::BTreeMap;
@@ -70,6 +72,25 @@ fn is_ping_timeout_default(v: &u32) -> bool {
 
 fn is_ping_retries_default(v: &u32) -> bool {
     *v == default_ping_retries()
+}
+
+/// Which leases send a notification (through `[notifications]` channels).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LeaseNotify {
+    #[default]
+    Off,
+    /// Every new dynamic lease (not renewals, not reservations).
+    NewLease,
+    /// Only a MAC address this server never leased an address to in the scope.
+    NewDevice,
+}
+
+impl LeaseNotify {
+    fn is_off(&self) -> bool {
+        *self == LeaseNotify::Off
+    }
 }
 
 /// One scope.
@@ -179,6 +200,12 @@ pub struct ScopeConfig {
     /// a round trip.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rapid_commit: bool,
+    /// Send a notification for new leases or new devices.
+    #[serde(default, skip_serializing_if = "LeaseNotify::is_off")]
+    pub notify: LeaseNotify,
+    /// The `[notifications]` channels to send them to; empty: every enabled channel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notify_channels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -584,10 +584,10 @@ pub enum Level {
 
 #[derive(Serialize, ToSchema)]
 pub struct ServerMessage {
-    level: Level,
+    pub(crate) level: Level,
     /// Stable identifier of the kind of message.
-    code: String,
-    text: String,
+    pub(crate) code: String,
+    pub(crate) text: String,
     /// The web UI page about it.
     link: Option<String>,
 }

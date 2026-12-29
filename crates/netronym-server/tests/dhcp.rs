@@ -270,3 +270,242 @@ async fn relay_conversation_and_dns_registration() {
     assert!(records(&zones, "lab.test.", "lab-pc.lab.test.", Rtype::A).is_empty());
     running.shutdown();
 }
+
+/// Notification webhook requests, by their JSON body.
+async fn webhook() -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (sock, _) = listener.accept().await.unwrap();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut r = BufReader::new(sock);
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).await.unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; len];
+                r.read_exact(&mut body).await.unwrap();
+                r.get_mut()
+                    .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+                let _ = tx.send(serde_json::from_slice(&body).unwrap());
+            });
+        }
+    });
+    (format!("http://{addr}/hook"), rx)
+}
+
+fn notifier(url: &str) -> Arc<netronym_server::notifications::Notifier> {
+    let mut ch = netronym_server::notifications::ChannelConfig::new(
+        "Hook",
+        netronym_server::notifications::ChannelType::Webhook,
+    );
+    ch.url = Some(url.into());
+    let config = netronym_server::notifications::NotificationsConfig {
+        channels: vec![ch],
+        ..Default::default()
+    };
+    let http = netronym_client::http::HttpSettings {
+        tls: netronym_client::TlsSettings::system(),
+        resolver: Arc::new(netronym_client::SystemResolver),
+        ipv6_mode: netronym_client::Ipv6Mode::Disabled,
+        proxy: None,
+        timeout: Duration::from_secs(5),
+        max_size: 1 << 16,
+        user_agent: "test".into(),
+    };
+    netronym_server::notifications::Notifier::new(config, "ns1.test", http)
+}
+
+struct NotifyLab {
+    dir: tempfile::TempDir,
+    zones: Arc<ZoneManager>,
+    relay_port: u16,
+}
+
+impl NotifyLab {
+    async fn start(
+        &self,
+        mode: &str,
+        url: &str,
+    ) -> (netronym_server::dhcp::Running, Relay, Arc<DhcpService>) {
+        let section: DhcpSection = toml::from_str(&format!(
+            "{SECTION}notify = \"{mode}\"\nnotify_channels = [\"Hook\"]\n"
+        ))
+        .unwrap();
+        let service = DhcpService::new(
+            &section,
+            self.dir.path(),
+            self.zones.clone(),
+            PrimaryZoneDefaults::default(),
+        )
+        .unwrap();
+        service.set_notifier(notifier(url));
+        let sock = UdpSocket::bind(("127.0.0.1", self.relay_port))
+            .await
+            .unwrap();
+        let running = service
+            .start(Ports {
+                bind: Ipv4Addr::LOCALHOST,
+                server: 0,
+                client: 0,
+                relay: self.relay_port,
+            })
+            .await
+            .unwrap();
+        let relay = Relay {
+            sock,
+            server: running.addr,
+        };
+        (running, relay, service)
+    }
+}
+
+async fn take_lease(relay: &Relay, mac: [u8; 6]) -> Ipv4Addr {
+    let offer = relay.ask(&msg(MessageType::Discover, mac)).await.unwrap();
+    let mut r = msg(MessageType::Request, mac);
+    r.options
+        .set(DhcpOption::ServerId(Ipv4Addr::LOCALHOST))
+        .unwrap();
+    r.options
+        .set(DhcpOption::RequestedIp(offer.yiaddr))
+        .unwrap();
+    let ack = relay.ask(&r).await.unwrap();
+    assert_eq!(ack.message_type(), Some(MessageType::Ack));
+    ack.yiaddr
+}
+
+async fn renew(relay: &Relay, mac: [u8; 6], addr: Ipv4Addr) {
+    let mut r = msg(MessageType::Request, mac);
+    r.ciaddr = addr;
+    let ack = relay.ask(&r).await.unwrap();
+    assert_eq!(ack.message_type(), Some(MessageType::Ack));
+}
+
+async fn release(relay: &Relay, mac: [u8; 6], addr: Ipv4Addr, service: &DhcpService) {
+    let mut rel = msg(MessageType::Release, mac);
+    rel.ciaddr = addr;
+    rel.options
+        .set(DhcpOption::ServerId(Ipv4Addr::LOCALHOST))
+        .unwrap();
+    let before = service.leases().len();
+    relay.send(&rel).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while service.leases().len() == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("released");
+}
+
+/// Waits a moment and returns everything received so far.
+async fn received(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut out = Vec::new();
+    while let Ok(v) = rx.try_recv() {
+        out.push(v);
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lease_notifications() {
+    let relay_port = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let lab = NotifyLab {
+        dir: tempfile::tempdir().unwrap(),
+        zones: Arc::new(ZoneManager::new(
+            Arc::new(RwLock::new(AuthZones::new())),
+            None,
+            BTreeSet::new(),
+        )),
+        relay_port,
+    };
+    let (url, mut rx) = webhook().await;
+    let (a, b, c) = (
+        [0x02, 0, 0, 0, 0, 1],
+        [0x02, 0, 0, 0, 0, 2],
+        [0x02, 0, 0, 0, 0, 3],
+    );
+
+    // new_lease: a new dynamic lease sends one; its renewal none; the reservation none.
+    let (running, relay, service) = lab.start("new_lease", &url).await;
+    let addr = take_lease(&relay, a).await;
+    let got = received(&mut rx).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["event"], "dhcp_lease");
+    assert_eq!(got[0]["title"], "New device in DHCP scope loop");
+    assert_eq!(got[0]["fields"]["IP address"], addr.to_string());
+    assert_eq!(got[0]["fields"]["MAC address"], "02-00-00-00-00-01");
+    renew(&relay, a, addr).await;
+    take_lease(&relay, [0xaa, 0xbb, 0xcc, 0, 0, 1]).await;
+    assert!(received(&mut rx).await.is_empty());
+    // After a release, the same device's next lease is new again.
+    release(&relay, a, addr, &service).await;
+    take_lease(&relay, a).await;
+    let got = received(&mut rx).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["title"], "New DHCP lease in DHCP scope loop");
+    running.shutdown();
+    drop(relay);
+
+    // new_device: only MAC addresses the scope never leased to.
+    let (running, relay, service) = lab.start("new_device", &url).await;
+    let addr = service
+        .leases()
+        .into_iter()
+        .find(|l| l.hardware_address == "02-00-00-00-00-01")
+        .unwrap()
+        .address
+        .parse()
+        .unwrap();
+    release(&relay, a, addr, &service).await;
+    take_lease(&relay, a).await;
+    assert!(
+        received(&mut rx).await.is_empty(),
+        "a was seen before the restart"
+    );
+    let addr_b = take_lease(&relay, b).await;
+    let got = received(&mut rx).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["fields"]["MAC address"], "02-00-00-00-00-02");
+    running.shutdown();
+    drop(relay);
+
+    // Without the seen list, it is seeded from the leases: b (leased) is not new, c is.
+    std::fs::remove_file(lab.dir.path().join("dhcp/seen-macs.json")).unwrap();
+    let (running, relay, service) = lab.start("new_device", &url).await;
+    release(&relay, b, addr_b, &service).await;
+    take_lease(&relay, b).await;
+    assert!(received(&mut rx).await.is_empty());
+    take_lease(&relay, c).await;
+    assert_eq!(received(&mut rx).await.len(), 1);
+    let seen = std::fs::read_to_string(lab.dir.path().join("dhcp/seen-macs.json")).unwrap();
+    assert!(
+        seen.contains("02-00-00-00-00-03") && seen.contains("AA-BB-CC-00-00-01"),
+        "{seen}"
+    );
+    running.shutdown();
+}

@@ -168,11 +168,26 @@ pub async fn post_for_body(
     headers: &[(String, String)],
     settings: &HttpSettings,
 ) -> Result<(u16, Vec<u8>), ClientError> {
+    request("POST", url, content_type, body, headers, settings).await
+}
+
+/// Sends `body` with `method` (`POST`, `PUT`, ...), `content_type` and extra `headers` to `url`
+/// (no redirects) and returns the status and the answer's body (at most `max_size` bytes),
+/// whatever the status.
+pub async fn request(
+    method: &str,
+    url: &str,
+    content_type: &str,
+    body: Vec<u8>,
+    headers: &[(String, String)],
+    settings: &HttpSettings,
+) -> Result<(u16, Vec<u8>), ClientError> {
+    let method = Method::from_bytes(method.as_bytes()).map_err(http_err)?;
     let parsed = url::Url::parse(url).map_err(http_err)?;
     timeout(settings.timeout, async {
         let r = request_once(
             &parsed,
-            Method::POST,
+            method,
             Some((content_type, Bytes::from(body))),
             &Validators::default(),
             None,
