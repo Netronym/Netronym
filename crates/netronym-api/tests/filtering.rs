@@ -520,10 +520,12 @@ async fn runtime_clients_and_mac_checks() {
         body,
         json!([
             {"ip": "192.168.1.20", "mac": "aa:bb:cc:dd:ee:01", "vendor": "private address",
-             "name": null, "source": null, "client": "Phone", "group": null,
+             "name": null, "source": null, "source_name": null, "source_type": null,
+             "client": "Phone", "group": null,
              "last_seen_ms": null, "first_seen_ms": null, "queries": 0},
             {"ip": "192.168.1.30", "mac": "00:00:0c:dd:ee:02", "vendor": "Cisco Systems, Inc",
-             "name": "laptop.home.arpa", "source": "dhcp", "client": null, "group": null,
+             "name": "laptop.home.arpa", "source": "dhcp", "source_name": null,
+             "source_type": null, "client": null, "group": null,
              "last_seen_ms": null, "first_seen_ms": null, "queries": 0},
         ])
     );

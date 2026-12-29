@@ -15,6 +15,17 @@ vulnerabilities privately to the maintainer, not in public issues.
   log); that user's own permissions apply.
 - **Imports:** files people bring from elsewhere, such as Technitium backups, `AdGuardHome.yaml`
   and Pi-hole Teleporter archives.
+- **mDNS** (`[runtime_clients] mdns`, on by default): a listen-only socket on UDP 5353 that reads
+  names from mDNS answers on the local network; it never sends. A record counts only for the
+  address its packet came from, and a name expires after 24 hours. Such names only label clients;
+  they never identify one by MAC address or by `host:` name.
+- **Device name sources** (`[[runtime_clients.source]]`): the server polls the routers and lease
+  files you list. A router's answer decides which MAC address an address has, so it can make a
+  MAC-identified client match: use `https://` with certificate checking (`tls_ca` for a
+  self-signed router) rather than `tls_verify = false` or plain `http://`. A saved secret
+  (shown as `********`) stays with its source only while the type, the URL's scheme, host and
+  port, `tls_verify` and `tls_ca` are unchanged; after any change it has to be typed again, so
+  editing a source cannot send its secret over plain HTTP, to another host or with weaker TLS.
 
 ## Amplification and abuse (DNS)
 

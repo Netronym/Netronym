@@ -3,16 +3,24 @@
 //!
 //! - MAC addresses, from the kernel's neighbour table (netlink, `/proc/net/arp` as a fallback)
 //!   and from DHCP leases, so `[[filtering.client]]` identifiers that are MAC addresses match;
-//! - names, from the hosts files, DHCP leases and reverse lookups (PTR, asked of this server,
-//!   so local zones answer first) of private addresses. They name clients in the query log and
-//!   statistics, and match `host:<name>` client identifiers.
+//! - names, from the hosts files, DHCP leases, routers and other DHCP servers
+//!   (`[[runtime_clients.source]]`, see `clients/sources.rs`), what devices announce over mDNS
+//!   (see `clients/mdns.rs`) and reverse lookups (PTR, asked of this server, so local zones
+//!   answer first) of private addresses. They name clients in the query log and statistics, and
+//!   match `host:<name>` client identifiers.
 //!
 //! ```toml
 //! [runtime_clients]
 //! neighbours = true      # read the neighbour table for MAC addresses (Linux)
 //! rdns = true            # look up the names of private addresses
+//! mdns = true            # listen to the names devices announce over mDNS (never sends)
 //! refresh_seconds = 60   # how often the neighbour table and leases are read
+//! [[runtime_clients.source]]   # a router or DHCP server's client list; see clients/sources.rs
 //! ```
+//!
+//! A name comes from the hosts files, else this server's DHCP leases, else the sources (in
+//! their order), else mDNS, else a reverse lookup. A MAC address comes from this server's DHCP
+//! leases, else the neighbour table, else the sources.
 //!
 //! Every address that queries is remembered too (first and last seen, query count), so clients
 //! show up even when no table names them: behind a router, on another VLAN, without a PTR
@@ -22,8 +30,10 @@
 //! queries may miss its MAC address or name; a MAC address is asked for again after
 //! [`MAC_RETRY`], a name after [`RDNS_NEGATIVE`].
 
+mod mdns;
 #[cfg(target_os = "linux")]
 mod netlink;
+pub mod sources;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -64,8 +74,24 @@ pub struct RuntimeClientsConfig {
     pub neighbours: bool,
     /// Look up the names of private addresses (RFC 1918, CGNAT, ULA, link-local, loopback).
     pub rdns: bool,
+    /// Listen to the names devices announce over mDNS (passive; never sends).
+    pub mdns: bool,
     /// How often the neighbour table and DHCP leases are read, seconds (at least 5).
     pub refresh_seconds: u64,
+    /// Routers, DHCP servers and lease files that name devices.
+    #[serde(rename = "source", skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<sources::SourceConfig>,
+}
+
+impl RuntimeClientsConfig {
+    /// Checks the sources and resolves their relative paths against `base`.
+    pub fn resolve(&mut self, base: &std::path::Path) -> Result<(), String> {
+        sources::validate(&self.sources)?;
+        for s in &mut self.sources {
+            s.resolve(base);
+        }
+        Ok(())
+    }
 }
 
 impl Default for RuntimeClientsConfig {
@@ -73,7 +99,9 @@ impl Default for RuntimeClientsConfig {
         RuntimeClientsConfig {
             neighbours: true,
             rdns: true,
+            mdns: true,
             refresh_seconds: 60,
+            sources: Vec::new(),
         }
     }
 }
@@ -131,6 +159,9 @@ pub struct RuntimeClient {
     /// The name from the most trusted source.
     pub name: Option<String>,
     pub source: Option<RuntimeSource>,
+    /// The `[[runtime_clients.source]]` that named it.
+    pub source_name: Option<String>,
+    pub source_type: Option<sources::SourceType>,
     /// When it last queried this server (Unix milliseconds), if it has since the start.
     pub last_seen_ms: Option<u64>,
     /// When it first queried since the start (Unix milliseconds).
@@ -162,6 +193,66 @@ struct Tables {
     rdns: HashMap<IpAddr, (Option<String>, Instant)>,
     /// Addresses whose MAC address was asked for, until when not to ask again.
     mac_asked: HashMap<IpAddr, Instant>,
+    /// From the sources: names with the source's name and type, and MAC addresses.
+    source_names: HashMap<IpAddr, (String, Arc<str>, sources::SourceType)>,
+    source_macs: HashMap<IpAddr, Mac>,
+    /// Names devices announced over mDNS.
+    mdns: HashMap<IpAddr, String>,
+}
+
+/// What the sources say, merged.
+struct SourceTables {
+    names: HashMap<IpAddr, (String, Arc<str>, sources::SourceType)>,
+    macs: HashMap<IpAddr, Mac>,
+}
+
+/// A name and where it came from.
+struct Named {
+    name: String,
+    source: RuntimeSource,
+    source_name: Option<Arc<str>>,
+    source_type: Option<sources::SourceType>,
+}
+
+impl Named {
+    fn new(name: &str, source: RuntimeSource) -> Named {
+        Named {
+            name: name.to_string(),
+            source,
+            source_name: None,
+            source_type: None,
+        }
+    }
+}
+
+impl Tables {
+    /// The name of `ip` from DHCP leases, the sources or (with `mdns`) mDNS.
+    fn learned_name(&self, ip: IpAddr, mdns: bool) -> Option<Named> {
+        if let Some(n) = self.dhcp_names.get(&ip) {
+            return Some(Named::new(n, RuntimeSource::Dhcp));
+        }
+        if let Some((n, source, kind)) = self.source_names.get(&ip) {
+            return Some(Named {
+                name: n.clone(),
+                source: RuntimeSource::Router,
+                source_name: Some(source.clone()),
+                source_type: Some(*kind),
+            });
+        }
+        if !mdns {
+            return None;
+        }
+        self.mdns
+            .get(&ip)
+            .map(|n| Named::new(n, RuntimeSource::Mdns))
+    }
+
+    fn mac(&self, ip: IpAddr) -> Option<Mac> {
+        self.macs
+            .get(&ip)
+            .or_else(|| self.source_macs.get(&ip))
+            .copied()
+    }
 }
 
 enum Ask {
@@ -177,6 +268,10 @@ pub struct ClientDirectory {
     config: RwLock<RuntimeClientsConfig>,
     dhcp: RwLock<Option<Arc<DhcpService>>>,
     asks: Mutex<Option<mpsc::Sender<Ask>>>,
+    poller: Mutex<sources::Poller>,
+    /// Wakes the source task: the settings changed, or a read is wanted now.
+    sources_wake: tokio::sync::Notify,
+    mdns_status: Mutex<sources::MdnsStatus>,
 }
 
 impl fmt::Debug for ClientDirectory {
@@ -278,6 +373,7 @@ impl ClientDirectory {
                 t.rdns.clear();
             }
         });
+        self.sources_wake.notify_one();
         true
     }
 
@@ -297,8 +393,8 @@ impl ClientDirectory {
         let ip = netronym_proto::net::canonical_ip(ip);
         let ask = {
             let t = self.tables.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(m) = t.macs.get(&ip) {
-                return Some(*m);
+            if let Some(m) = t.mac(ip) {
+                return Some(m);
             }
             t.mac_asked
                 .get(&ip)
@@ -310,12 +406,28 @@ impl ClientDirectory {
         None
     }
 
-    /// The name of `ip` and where it came from: the hosts files, then DHCP leases, then a
-    /// reverse lookup (started in the background when there is none yet or it is old).
+    /// The name of `ip` and where it came from: the hosts files, then DHCP leases, the sources
+    /// and mDNS, then a reverse lookup (started in the background when there is none yet or it
+    /// is old).
     pub fn name(
         &self,
         ip: IpAddr,
         filtering: Option<&Filtering>,
+    ) -> Option<(String, RuntimeSource)> {
+        self.name_from(ip, filtering, true)
+    }
+
+    /// The name `host:<name>` client identifiers match: [`name`](Self::name) without mDNS, whose
+    /// names any device on the network can claim for any address.
+    pub fn host_name(&self, ip: IpAddr, filtering: Option<&Filtering>) -> Option<String> {
+        self.name_from(ip, filtering, false).map(|n| n.0)
+    }
+
+    fn name_from(
+        &self,
+        ip: IpAddr,
+        filtering: Option<&Filtering>,
+        mdns: bool,
     ) -> Option<(String, RuntimeSource)> {
         let ip = netronym_proto::net::canonical_ip(ip);
         if let Some(n) = filtering.and_then(|f| f.hosts_name(ip)) {
@@ -323,8 +435,8 @@ impl ClientDirectory {
         }
         let (found, ask) = {
             let t = self.tables.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(n) = t.dhcp_names.get(&ip) {
-                return Some((n.clone(), RuntimeSource::Dhcp));
+            if let Some(n) = t.learned_name(ip, mdns) {
+                return Some((n.name, n.source));
             }
             match t.rdns.get(&ip) {
                 Some((n, until)) => (n.clone(), *until <= Instant::now()),
@@ -385,6 +497,9 @@ impl ClientDirectory {
             .keys()
             .chain(seen.keys())
             .chain(t.dhcp_names.keys())
+            .chain(t.source_names.keys())
+            .chain(t.source_macs.keys())
+            .chain(t.mdns.keys())
             .chain(
                 t.rdns
                     .iter()
@@ -401,9 +516,13 @@ impl ClientDirectory {
                 let s = seen.get(&ip);
                 RuntimeClient {
                     ip,
-                    mac: t.macs.get(&ip).map(Mac::to_string),
-                    source: named.as_ref().map(|n| n.1),
-                    name: named.map(|n| n.0),
+                    mac: t.mac(ip).map(|m| m.to_string()),
+                    source: named.as_ref().map(|n| n.source),
+                    source_name: named
+                        .as_ref()
+                        .and_then(|n| n.source_name.as_deref().map(str::to_string)),
+                    source_type: named.as_ref().and_then(|n| n.source_type),
+                    name: named.map(|n| n.name),
                     last_seen_ms: s.map(|s| s.last_ms.load(Ordering::Relaxed)),
                     first_seen_ms: s.map(|s| s.first_ms),
                     queries: s.map_or(0, |s| s.queries.load(Ordering::Relaxed)),
@@ -417,17 +536,17 @@ impl ClientDirectory {
         t: &Tables,
         ip: IpAddr,
         filtering: Option<&Filtering>,
-    ) -> Option<(String, RuntimeSource)> {
+    ) -> Option<Named> {
         if let Some(n) = filtering.and_then(|f| f.hosts_name(ip)) {
-            return Some((n.to_string(), RuntimeSource::HostsFile));
+            return Some(Named::new(n, RuntimeSource::HostsFile));
         }
-        if let Some(n) = t.dhcp_names.get(&ip) {
-            return Some((n.clone(), RuntimeSource::Dhcp));
+        if let Some(n) = t.learned_name(ip, true) {
+            return Some(n);
         }
         t.rdns
             .get(&ip)
-            .and_then(|(n, _)| n.clone())
-            .map(|n| (n, RuntimeSource::Rdns))
+            .and_then(|(n, _)| n.as_deref())
+            .map(|n| Named::new(n, RuntimeSource::Rdns))
     }
 
     /// Replaces the neighbour table entries and DHCP leases (what a refresh reads).
@@ -484,11 +603,155 @@ impl ClientDirectory {
         self.set_tables(neighbours, leases);
     }
 
-    /// Starts the background task: periodic refreshes, lookups of unknown addresses.
+    /// Starts the background tasks: periodic refreshes, lookups of unknown addresses, the
+    /// sources and mDNS.
     pub fn spawn(self: &Arc<Self>, pipeline: Weak<Pipeline>) -> tokio::task::JoinHandle<()> {
         let (tx, rx) = mpsc::channel(1024);
         *self.asks.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-        tokio::spawn(run(self.clone(), pipeline, rx))
+        let sources = self.spawn_sources();
+        let dir = self.clone();
+        tokio::spawn(async move {
+            let _sources = AbortOnDrop(sources);
+            run(dir, pipeline, rx).await;
+        })
+    }
+
+    /// Starts the task that reads the sources and listens to mDNS.
+    pub fn spawn_sources(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(run_sources(self.clone()))
+    }
+
+    fn poller(&self) -> std::sync::MutexGuard<'_, sources::Poller> {
+        self.poller.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Reads every enabled source now.
+    pub fn read_sources_now(&self) {
+        self.poller().all_due();
+        self.sources_wake.notify_one();
+    }
+
+    /// How the sources and mDNS listening are doing.
+    pub fn sources_status(&self) -> sources::SourcesStatus {
+        let config = self.config();
+        let running = self.poller().status();
+        let mut mdns = self
+            .mdns_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        mdns.enabled = config.mdns;
+        mdns.names = self.tables().mdns.len();
+        sources::SourcesStatus {
+            mdns,
+            sources: config
+                .sources
+                .iter()
+                .map(|c| {
+                    running
+                        .iter()
+                        .find(|s| s.name == c.name && s.kind == c.kind)
+                        .cloned()
+                        .unwrap_or_else(|| sources::SourceStatus {
+                            name: c.name.clone(),
+                            kind: c.kind,
+                            enabled: c.enabled,
+                            last_success_ms: None,
+                            last_attempt_ms: None,
+                            entries: 0,
+                            error: None,
+                            failures: 0,
+                        })
+                })
+                .collect(),
+        }
+    }
+
+    fn publish_sources(&self) {
+        let merged = self.poller().merged();
+        self.update(|t| {
+            t.source_names = merged.names;
+            t.source_macs = merged.macs;
+        });
+    }
+
+    /// Replaces the names heard over mDNS.
+    fn set_mdns(&self, names: HashMap<IpAddr, String>) {
+        self.update(|t| t.mdns = names);
+    }
+
+    fn set_mdns_status(&self, listening: bool, error: Option<String>) {
+        let mut s = self.mdns_status.lock().unwrap_or_else(|e| e.into_inner());
+        s.listening = listening;
+        s.error = error;
+    }
+}
+
+/// Aborts the task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Stops the mDNS task and clears what it published. The abort takes effect at the task's
+/// next `.await`, so it is awaited first: a write from the dying task must not land after
+/// the clearing.
+async fn stop_mdns(dir: &ClientDirectory, mut task: AbortOnDrop) {
+    task.0.abort();
+    let _ = (&mut task.0).await;
+    dir.set_mdns(HashMap::new());
+    dir.set_mdns_status(false, None);
+}
+
+/// Reads each enabled source when it is due, and starts or stops mDNS listening, as the
+/// settings say.
+async fn run_sources(dir: Arc<ClientDirectory>) {
+    type Read = (
+        sources::SourceConfig,
+        Option<std::time::SystemTime>,
+        Result<Vec<sources::Entry>, String>,
+    );
+    let mut reads: tokio::task::JoinSet<Read> = tokio::task::JoinSet::new();
+    let mut mdns: Option<AbortOnDrop> = None;
+    loop {
+        let config = dir.config();
+        if config.mdns && mdns.is_none() {
+            mdns = Some(AbortOnDrop(tokio::spawn(mdns::run(dir.clone()))));
+        } else if !config.mdns
+            && let Some(task) = mdns.take()
+        {
+            stop_mdns(&dir, task).await;
+        }
+        let now = Instant::now();
+        let (dropped, due, wake) = {
+            let mut p = dir.poller();
+            let dropped = p.sync(&config.sources, now);
+            let due = p.take_due(now);
+            (dropped, due, p.next_wake(now))
+        };
+        if dropped {
+            dir.publish_sources();
+        }
+        for (c, mtime) in due {
+            reads.spawn(async move {
+                let r = sources::read(&c).await;
+                (c, mtime, r)
+            });
+        }
+        tokio::select! {
+            Some(done) = reads.join_next(), if !reads.is_empty() => {
+                if let Ok((c, mtime, r)) = done
+                    && dir.poller().finish(&c, mtime, r)
+                {
+                    dir.publish_sources();
+                }
+            }
+            _ = tokio::time::sleep_until(wake.into()) => {}
+            _ = dir.sources_wake.notified() => {}
+        }
     }
 }
 
@@ -702,6 +965,65 @@ mod tests {
                 ("192.168.1.10".parse().unwrap(), mac("aa:bb:cc:dd:ee:01")),
                 ("192.168.1.12".parse().unwrap(), mac("aa:bb:cc:dd:ee:02")),
             ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopping_mdns_leaves_no_late_write_behind() {
+        let dir = Arc::new(ClientDirectory::new(RuntimeClientsConfig::default()));
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = {
+            let (dir, started) = (dir.clone(), started.clone());
+            tokio::spawn(async move {
+                // Busy until after the abort is requested; no `.await` before the writes.
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(200));
+                dir.set_mdns_status(true, None);
+                dir.set_mdns(HashMap::from([(
+                    "192.168.1.10".parse().unwrap(),
+                    "late.local".to_string(),
+                )]));
+            })
+        };
+        while !started.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        stop_mdns(&dir, AbortOnDrop(task)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!dir.sources_status().mdns.listening);
+        assert!(dir.tables().mdns.is_empty());
+    }
+
+    #[test]
+    fn mdns_names_are_shown_but_not_matched_by_host_identifiers() {
+        let d = ClientDirectory::new(RuntimeClientsConfig::default());
+        let a: IpAddr = "192.168.1.10".parse().unwrap();
+        let b: IpAddr = "192.168.1.11".parse().unwrap();
+        d.set_mdns(HashMap::from([
+            (a, "laptop.local".to_string()),
+            (b, "tv.local".to_string()),
+        ]));
+        assert_eq!(
+            d.name(a, None),
+            Some(("laptop.local".into(), RuntimeSource::Mdns))
+        );
+        assert_eq!(d.host_name(a, None), None);
+        // The other sources still match; an mDNS name never shadows a reverse lookup.
+        d.set_tables(
+            vec![],
+            vec![(b, mac("aa:bb:cc:dd:ee:03"), Some("tv.lan".into()))],
+        );
+        assert_eq!(d.host_name(b, None).as_deref(), Some("tv.lan"));
+        d.update(|t| {
+            t.rdns.insert(
+                a,
+                (Some("laptop.lan".into()), Instant::now() + RDNS_POSITIVE),
+            );
+        });
+        assert_eq!(d.host_name(a, None).as_deref(), Some("laptop.lan"));
+        assert_eq!(
+            d.name(a, None),
+            Some(("laptop.local".into(), RuntimeSource::Mdns))
         );
     }
 

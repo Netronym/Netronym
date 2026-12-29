@@ -245,9 +245,37 @@ url = "https://logs.example/in"
 headers = { Authorization = "Bearer xyz" }
 [cluster]
 shared_secret = 12345
+[[runtime_clients.source]]
+name = "fw"
+type = "opnsense"
+url = "https://192.0.2.1"
+api_key = "opn-key"
+api_secret = "opn-secret"
+[[runtime_clients.source]]
+name = "udm"
+type = "unifi"
+url = "https://192.0.2.2"
+username = "ro"
+password = "unifi-pass"
+[[runtime_clients.source]]
+name = "dns"
+type = "technitium"
+url = "http://192.0.2.3:5380"
+token = "tech-token"
 "#;
         let out = redacted_config(text);
-        for secret in ["hunter2", "abc", "\"p\"", "c2VjcmV0", "Bearer xyz", "12345"] {
+        for secret in [
+            "hunter2",
+            "abc",
+            "\"p\"",
+            "c2VjcmV0",
+            "Bearer xyz",
+            "12345",
+            "opn-key",
+            "opn-secret",
+            "unifi-pass",
+            "tech-token",
+        ] {
             assert!(!out.contains(secret), "{secret} left in:\n{out}");
         }
         assert!(

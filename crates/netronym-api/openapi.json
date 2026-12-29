@@ -5732,7 +5732,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "The addresses the server has learned about: every address that queried it (since the\nstart, and from the query log of the last 7 days), and those its neighbour table, DHCP\nleases, hosts files and reverse lookups know, with the client and group their requests get.",
+        "summary": "The addresses the server has learned about: every address that queried it (since the\nstart, and from the query log of the last 7 days), and those its neighbour table, DHCP\nleases, hosts files, device name sources, mDNS and reverse lookups know, with the client and\ngroup their requests get.",
         "operationId": "runtime_clients",
         "responses": {
           "200": {
@@ -7722,6 +7722,134 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/settings/client-sources/status": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "How the device name sources (`[[runtime_clients.source]]`) and mDNS listening are doing on\nthis server.",
+        "operationId": "client_sources_status",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourcesStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/settings/client-sources/test": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Reads a device name source once (saved, or as edited) and reports what it gave.",
+        "operationId": "test_client_source",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientSourceTest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientSourceTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "description": "",
             "content": {
               "application/json": {
@@ -12105,6 +12233,86 @@
         ],
         "description": "A persistent client as configured."
       },
+      "ClientSourceEntry": {
+        "type": "object",
+        "description": "One address a source named.",
+        "required": [
+          "ip"
+        ],
+        "properties": {
+          "ip": {
+            "type": "string"
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ClientSourceTest": {
+        "type": "object",
+        "properties": {
+          "config": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SourceConfig",
+                "description": "A source as edited, not saved yet; `********` values are taken from the saved source of\nthe same name (`source`, else its `name`)."
+              }
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A saved source, by name."
+          }
+        }
+      },
+      "ClientSourceTestResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "count",
+          "sample"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "The addresses it named (after its `networks` filter).",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "The source was read."
+          },
+          "sample": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClientSourceEntry"
+            },
+            "description": "The first few of them."
+          }
+        }
+      },
       "CloneRequest": {
         "type": "object",
         "required": [
@@ -13377,6 +13585,16 @@
           "secondary_catalog"
         ]
       },
+      "LeaseFormat": {
+        "type": "string",
+        "description": "The format of a lease file.",
+        "enum": [
+          "auto",
+          "dnsmasq",
+          "isc",
+          "kea"
+        ]
+      },
       "LeaseNotify": {
         "type": "string",
         "description": "Which leases send a notification (through `[notifications]` channels).",
@@ -13768,6 +13986,36 @@
           "text": {
             "type": "string",
             "description": "The rule as written."
+          }
+        }
+      },
+      "MdnsStatus": {
+        "type": "object",
+        "description": "How mDNS listening is doing.",
+        "required": [
+          "enabled",
+          "listening",
+          "names"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it isn't listening."
+          },
+          "listening": {
+            "type": "boolean",
+            "description": "Joined the mDNS group."
+          },
+          "names": {
+            "type": "integer",
+            "description": "Addresses named by what devices announced.",
+            "minimum": 0
           }
         }
       },
@@ -14302,6 +14550,16 @@
           }
         },
         "additionalProperties": false
+      },
+      "OpnsenseDhcp": {
+        "type": "string",
+        "description": "Which DHCP server an OPNsense box runs.",
+        "enum": [
+          "auto",
+          "kea",
+          "isc",
+          "dnsmasq"
+        ]
       },
       "OptionsDoc": {
         "type": "object",
@@ -15532,6 +15790,23 @@
               }
             ]
           },
+          "source_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With source `router`: the `[[runtime_clients.source]]` that named it, and its type."
+          },
+          "source_type": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SourceType"
+              }
+            ]
+          },
           "vendor": {
             "type": [
               "string",
@@ -15548,6 +15823,8 @@
           "whois",
           "arp",
           "rdns",
+          "mdns",
+          "router",
           "dhcp",
           "hosts_file"
         ]
@@ -16291,6 +16568,220 @@
           "tls",
           "none"
         ]
+      },
+      "SourceConfig": {
+        "type": "object",
+        "description": "A `[[runtime_clients.source]]`. Which fields apply depends on `type`.",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "unifi: an API key (`X-API-KEY`); opnsense: the API key (secret)."
+          },
+          "api_secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "opnsense: the API secret (secret)."
+          },
+          "dhcp": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OpnsenseDhcp",
+                "description": "opnsense: the DHCP server (default `auto`)."
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "format": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LeaseFormat",
+                "description": "lease_file: its format (default `auto`)."
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Unique; names the source in the client list and its status."
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only addresses in these networks are used (default: all)."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `username` (secret)."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "lease_file: the file (relative: to the configuration file's folder)."
+          },
+          "refresh_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds between reads (default 300, at least 30).",
+            "minimum": 0
+          },
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "unifi: the site (default `default`)."
+          },
+          "tls_ca": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A PEM file: its CA certificates are trusted, and a router certificate that is an exact\ncopy of one in it is accepted whatever its names and dates."
+          },
+          "tls_verify": {
+            "type": "boolean",
+            "description": "Check the certificate (default true); false accepts any, for self-signed routers."
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "technitium: an API token (secret)."
+          },
+          "type": {
+            "$ref": "#/components/schemas/SourceType"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The router or server (`https://192.168.1.1`); not lease_file."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "unifi (without an API key), mikrotik, fritzbox."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceStatus": {
+        "type": "object",
+        "description": "How a source is doing.",
+        "required": [
+          "name",
+          "type",
+          "enabled",
+          "entries",
+          "failures"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "integer",
+            "description": "Addresses in the last good read.",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last read failed (none when it worked)."
+          },
+          "failures": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Failed reads in a row.",
+            "minimum": 0
+          },
+          "last_attempt_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last read, good or not (Unix milliseconds).",
+            "minimum": 0
+          },
+          "last_success_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last good read (Unix milliseconds).",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SourceType"
+          }
+        }
+      },
+      "SourceType": {
+        "type": "string",
+        "enum": [
+          "technitium",
+          "unifi",
+          "opnsense",
+          "mikrotik",
+          "fritzbox",
+          "lease_file"
+        ]
+      },
+      "SourcesStatus": {
+        "type": "object",
+        "description": "Every source's status, in configuration order, and mDNS's.",
+        "required": [
+          "mdns",
+          "sources"
+        ],
+        "properties": {
+          "mdns": {
+            "$ref": "#/components/schemas/MdnsStatus"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceStatus"
+            }
+          }
+        }
       },
       "Staged": {
         "type": "object",

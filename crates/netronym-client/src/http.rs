@@ -182,13 +182,54 @@ pub async fn request(
     headers: &[(String, String)],
     settings: &HttpSettings,
 ) -> Result<(u16, Vec<u8>), ClientError> {
+    let r = exchange(method, url, Some((content_type, body)), headers, settings).await?;
+    Ok((r.status, r.body))
+}
+
+/// An answer with its headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    /// In the order received; names in lower case.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// The first value of header `name`.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Every value of header `name`.
+    pub fn headers_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.headers
+            .iter()
+            .filter(move |(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Sends `method` to `url` (no redirects) with an optional body (content type and bytes) and
+/// extra `headers`; returns the answer whatever its status, with its headers and body (at most
+/// `max_size` bytes).
+pub async fn exchange(
+    method: &str,
+    url: &str,
+    body: Option<(&str, Vec<u8>)>,
+    headers: &[(String, String)],
+    settings: &HttpSettings,
+) -> Result<Response, ClientError> {
     let method = Method::from_bytes(method.as_bytes()).map_err(http_err)?;
     let parsed = url::Url::parse(url).map_err(http_err)?;
     timeout(settings.timeout, async {
         let r = request_once(
             &parsed,
             method,
-            Some((content_type, Bytes::from(body))),
+            body.map(|(ct, b)| (ct, Bytes::from(b))),
             &Validators::default(),
             None,
             headers,
@@ -196,12 +237,21 @@ pub async fn request(
         )
         .await?;
         let status = r.status().as_u16();
+        let headers = r
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+            .collect();
         let body = http_body_util::Limited::new(r.into_body(), settings.max_size)
             .collect()
             .await
             .map_err(|e| ClientError::Http(format!("{url}: {e}")))?
             .to_bytes();
-        Ok((status, body.to_vec()))
+        Ok(Response {
+            status,
+            headers,
+            body: body.to_vec(),
+        })
     })
     .await
     .map_err(|_| ClientError::NoResponse(url.to_string()))?
@@ -304,8 +354,13 @@ async fn request_once(
         let mut req = Request::builder()
             .method(method.clone())
             .uri(uri)
-            .header(hyper::header::USER_AGENT, &settings.user_agent)
-            .header(hyper::header::ACCEPT, "*/*");
+            .header(hyper::header::USER_AGENT, &settings.user_agent);
+        if !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("accept"))
+        {
+            req = req.header(hyper::header::ACCEPT, "*/*");
+        }
         if !absolute {
             req = req.header(hyper::header::HOST, &authority);
         }

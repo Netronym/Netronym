@@ -12,6 +12,7 @@ import { PolicyEditor, cleanPolicy } from "../../components/PolicyEditor";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 import { policyOf, policySummary } from "./GroupsPage";
 import { ListInput } from "../../components/ListInput";
+import { sourceTypeLabel } from "../settings/ClientSourceSettings";
 import { groupByAddress, type Level } from "../../components/inherit";
 import { compareBy, ipKey, matchesQuery, type SortDir } from "../../components/tablesort";
 import type { TFunction } from "i18next";
@@ -54,7 +55,7 @@ function fromRuntime(r: RuntimeClient): Client {
   return { name: (r.name ?? "").split(".")[0] || r.ip, ids };
 }
 
-const SOURCES: Record<string, string> = { hosts_file: "hosts file", dhcp: "DHCP", rdns: "reverse DNS", arp: "neighbour table", whois: "WHOIS" };
+const SOURCES: Record<string, string> = { hosts_file: "hosts file", dhcp: "DHCP", rdns: "reverse DNS", arp: "neighbour table", whois: "WHOIS", mdns: "mDNS", router: "router" };
 
 export function ClientsPage() {
   const { t } = useTranslation();
@@ -292,8 +293,8 @@ export function ClientsPage() {
                 <Table.Td>
                   {r.name}
                   {r.source && (
-                    <Badge ml="xs" size="xs" variant="outline">
-                      {t(SOURCES[r.source] ?? r.source)}
+                    <Badge ml="xs" size="xs" variant="outline" tt="none" data-testid="name-source">
+                      {r.source_type && r.source_name ? `${t(sourceTypeLabel(r.source_type))} (${r.source_name})` : t(SOURCES[r.source] ?? r.source)}
                     </Badge>
                   )}
                 </Table.Td>

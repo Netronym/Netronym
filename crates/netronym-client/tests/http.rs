@@ -178,3 +178,78 @@ async fn live_https_download() {
         Download::NotModified
     );
 }
+
+/// An HTTPS server with a self-signed certificate for `unifi.local` (not the address it is
+/// reached at), answering every request with 200 and the request's headers; returns its URL
+/// and the certificate as PEM.
+async fn self_signed_server() -> (String, String) {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let ck = rcgen::generate_simple_self_signed(vec!["unifi.local".into()]).unwrap();
+    let pem = ck.cert.pem();
+    let cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![ck.cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(ck.signing_key.serialize_der().into()),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (sock, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(sock).await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 4096];
+                let n = tls.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nSet-Cookie: a=1; path=/\r\nSet-Cookie: b=2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}",
+                    head.len()
+                );
+                let _ = tls.write_all(reply.as_bytes()).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    (format!("https://{addr}/x"), pem)
+}
+
+#[tokio::test]
+async fn pinned_and_unchecked_certificates() {
+    use netronym_client::http::exchange;
+    let (url, pem) = self_signed_server().await;
+    let mut s = settings();
+    s.max_size = 1 << 16;
+    let accept = [("accept".to_string(), "application/json".to_string())];
+    assert!(
+        exchange("GET", &url, None, &accept, &s).await.is_err(),
+        "not trusted"
+    );
+    s.tls = Arc::new(TlsSettings::system_and_pinned_pem(pem.as_bytes()).unwrap());
+    let r = exchange("GET", &url, None, &accept, &s).await.unwrap();
+    assert_eq!(r.status, 200);
+    let echoed = String::from_utf8_lossy(&r.body).to_ascii_lowercase();
+    assert!(echoed.contains("accept: application/json"), "{echoed}");
+    assert!(!echoed.contains("accept: */*"), "{echoed}");
+    assert_eq!(r.headers_named("set-cookie").count(), 2);
+    let other = rcgen::generate_simple_self_signed(vec!["unifi.local".into()]).unwrap();
+    s.tls = Arc::new(TlsSettings::system_and_pinned_pem(other.cert.pem().as_bytes()).unwrap());
+    assert!(
+        exchange("GET", &url, None, &[], &s).await.is_err(),
+        "another certificate"
+    );
+    s.tls = Arc::new(TlsSettings::insecure());
+    assert_eq!(
+        exchange("GET", &url, None, &[], &s).await.unwrap().status,
+        200
+    );
+    assert!(TlsSettings::system_and_pinned_pem(b"nothing").is_err());
+}

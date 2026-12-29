@@ -14,6 +14,34 @@ the following GPL-3.0 projects, translated to Rust and modified:
   Copyright (C) AdGuard Software Ltd.
     The filtering rule engine, rewrites, hosts files, clients and safe search.
 
+It also contains code and test data adapted from the following project, under its MIT
+license (it is dual-licensed Apache-2.0 OR MIT):
+
+  TelltaleDNS            - https://github.com/paimonsoror/telltaledns
+  Copyright (c) 2026 The TelltaleDNS Authors
+    Reading device names from routers (the FRITZ!Box TR-064 Digest sign-in, the UniFi
+    and OPNsense fields used), passive mDNS naming, and the dnsmasq lease file test data.
+
+  Its license:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
 Modules derived from these projects name the source files they came from in their
 module documentation.
 

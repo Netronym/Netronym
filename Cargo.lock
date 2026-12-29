@@ -1940,6 +1940,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "lettre",
+ "md-5",
  "netronym-client",
  "netronym-dhcp",
  "netronym-dnssec",

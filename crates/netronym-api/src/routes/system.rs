@@ -595,8 +595,8 @@ pub struct ServerMessage {
 const LOW_DISK_BYTES: u64 = 512 << 20;
 
 /// Things that need attention, worst first: failed list refreshes, settings waiting for a
-/// restart, low disk space or memory, rate-limited clients, queries not logged, failed trust
-/// anchor refreshes.
+/// restart, low disk space or memory, rate-limited clients, queries not logged, device name
+/// sources that fail, failed trust anchor refreshes.
 pub fn collect(server: &Server) -> Vec<ServerMessage> {
     let mut out = Vec::new();
     let mut add = |level, code: &str, text: String, link: Option<&str>| {
@@ -762,6 +762,38 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             ),
             update.url.as_deref(),
         );
+    }
+    let failing: Vec<_> = server
+        .pipeline
+        .clients()
+        .sources_status()
+        .sources
+        .into_iter()
+        .filter(|s| s.enabled && s.failures >= netronym_server::clients::sources::FAILURES_REPORTED)
+        .collect();
+    match failing.as_slice() {
+        [] => {}
+        [s] => add(
+            Level::Warning,
+            "client_source_failed",
+            format!(
+                "Device name source {} could not be read: {}",
+                s.name,
+                s.error.as_deref().unwrap_or("unknown error")
+            ),
+            Some("/settings?tab=devices"),
+        ),
+        [s, ..] => add(
+            Level::Warning,
+            "client_source_failed",
+            format!(
+                "{} device name sources could not be read, e.g. {}: {}",
+                failing.len(),
+                s.name,
+                s.error.as_deref().unwrap_or("unknown error")
+            ),
+            Some("/settings?tab=devices"),
+        ),
     }
     if let Some(e) = netronym_server::trustanchors::last_failure() {
         add(

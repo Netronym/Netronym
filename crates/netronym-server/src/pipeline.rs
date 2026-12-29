@@ -528,7 +528,7 @@ impl Pipeline {
             None
         };
         let name = if filtering.uses_host_names() {
-            self.clients.name(ip, Some(filtering)).map(|n| n.0)
+            self.clients.host_name(ip, Some(filtering))
         } else {
             None
         };

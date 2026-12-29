@@ -83,7 +83,8 @@
 //! [statistics]                         # retention_days
 //! [log_export]                         # queries to a file, HTTP or syslog; see logexport.rs
 //! [dhcp]                               # enabled, [[dhcp.scope]]; see dhcp/mod.rs and netronym-dhcp
-//! [runtime_clients]                    # MAC addresses and names of clients; see clients.rs
+//! [runtime_clients]                    # MAC addresses and names of clients, mdns, [[runtime_clients.source]]
+//!                                      #   (routers, DHCP servers, lease files); see clients.rs
 //! [update_check]                       # enabled = true, url: daily check for a newer release
 //! [notifications]                      # [[notifications.channel]] (smtp, gotify, ntfy, webhook,
 //!                                      #   discord, slack, mattermost, telegram), events (server
@@ -1294,6 +1295,9 @@ impl Config {
         }
         cfg.log_export.resolve(base).map_err(ConfigError::Invalid)?;
         cfg.dhcp.check().map_err(ConfigError::Invalid)?;
+        cfg.runtime_clients
+            .resolve(base)
+            .map_err(ConfigError::Invalid)?;
         cfg.update_check.validate().map_err(ConfigError::Invalid)?;
         cfg.notifications
             .validate(&cfg.dhcp.scopes)

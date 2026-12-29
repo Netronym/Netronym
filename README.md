@@ -33,7 +33,9 @@ Pi-hole installations.
 - **Serving clients:**
   - the same encrypted protocols, plus the PROXY protocol and plain DoH behind a reverse proxy;
   - per-client rate limits;
-  - per-client names (ClientIDs) for DoT, DoH and DoQ.
+  - per-client names (ClientIDs) for DoT, DoH and DoQ;
+  - device names and MAC addresses from the neighbour table, DHCP, routers (UniFi, OPNsense,
+    MikroTik, FRITZ!Box), Technitium DNS Server, lease files, mDNS and reverse DNS.
 - **Filtering** per client and group:
   - AdGuard-syntax block and allow lists, kept up to date;
   - custom rules, DNS rewrites and hosts files;

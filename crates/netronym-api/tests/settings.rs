@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use axum::http::{StatusCode, header};
 use common::Env;
 use serde_json::json;
@@ -508,4 +510,258 @@ async fn notification_channels() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The reply to a Technitium lease-list request: the list for `?token=right`, else an
+/// invalid-token error.
+fn technitium_reply(req: &str) -> String {
+    let body = if req.starts_with("GET /api/dhcp/leases/list?token=right ") {
+        r#"{"response":{"leases":[{"scope":"Default","type":"Dynamic","hardwareAddress":"AA-BB-CC-00-00-01","address":"192.168.7.20","hostName":"tablet","leaseObtained":"x","leaseExpires":"y"}]},"status":"ok"}"#
+    } else {
+        r#"{"status":"invalid-token","errorMessage":"Invalid token or session expired."}"#
+    };
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Answers Technitium's lease list for `?token=right`, else an invalid-token error.
+async fn technitium_server() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap();
+                let reply = technitium_reply(&String::from_utf8_lossy(&buf[..n]));
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// The same over HTTPS with a self-signed certificate; returns the URL and the certificate
+/// as PEM.
+async fn technitium_tls_server() -> (String, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let ck = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let pem = ck.cert.pem();
+    let cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![ck.cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(ck.signing_key.serialize_der().into()),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (sock, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(sock).await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 8192];
+                let n = tls.read(&mut buf).await.unwrap_or(0);
+                let reply = technitium_reply(&String::from_utf8_lossy(&buf[..n]));
+                let _ = tls.write_all(reply.as_bytes()).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    (format!("https://{addr}"), pem)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn testing_an_unchanged_source_with_a_relative_tls_ca_keeps_its_secret() {
+    let e = env().await;
+    let (url, pem) = technitium_tls_server().await;
+    std::fs::write(e.client.dir.path().join("udm.pem"), pem).unwrap();
+    let source = json!({"name": "tdns", "type": "technitium", "url": url, "token": "right", "tls_ca": "udm.pem"});
+    let (status, r) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"runtime_clients": {"mdns": false, "source": [source]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    // As the UI sends it back: the path as written, the token still masked.
+    let (_, r) = e
+        .call(
+            "POST",
+            "/settings/client-sources/test",
+            Some(json!({"config": {"name": "tdns", "type": "technitium", "url": url, "token": "********", "tls_ca": "udm.pem"}})),
+        )
+        .await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["sample"][0]["name"], "tablet", "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_name_sources() {
+    let e = env().await;
+    let url = technitium_server().await;
+    std::fs::write(
+        e.client.dir.path().join("dhcp.leases"),
+        "0 aa:bb:cc:00:00:01 192.168.1.20 phone *\n0 aa:bb:cc:00:00:02 192.168.1.21 laptop *\n",
+    )
+    .unwrap();
+    let sources = json!([
+        {"name": "leases", "type": "lease_file", "path": "dhcp.leases"},
+        {"name": "tdns", "type": "technitium", "url": url, "token": "right"},
+        {"name": "broken", "type": "technitium", "url": url, "token": "wrong"},
+    ]);
+    let (status, r) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"runtime_clients": {"mdns": false, "source": sources}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(
+        r["settings"]["runtime_clients"]["source"][1]["token"],
+        "********"
+    );
+    assert!(e.file().contains("token = \"right\""));
+    let (status, r) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"runtime_clients": {"source": [{"name": "x", "type": "unifi", "url": "https://192.0.2.1"}]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{r}");
+    assert!(r.to_string().contains("give api_key"), "{r}");
+
+    // Tests: a saved source; an edited one with the saved secret; a failing one.
+    let (status, r) = e
+        .call(
+            "POST",
+            "/settings/client-sources/test",
+            Some(json!({"source": "leases"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(
+        (r["ok"].clone(), r["count"].clone()),
+        (json!(true), json!(2)),
+        "{r}"
+    );
+    assert_eq!(
+        r["sample"][0],
+        json!({"ip": "192.168.1.20", "mac": "aa:bb:cc:00:00:01", "name": "phone"})
+    );
+    let (_, r) = e
+        .call(
+            "POST",
+            "/settings/client-sources/test",
+            Some(json!({"config": {"name": "tdns", "type": "technitium", "url": url, "token": "********", "networks": ["192.168.7.0/24"]}})),
+        )
+        .await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["sample"][0]["name"], "tablet", "{r}");
+    // The saved token is not lent to another address, even by naming the saved source.
+    let (_, r) = e
+        .call(
+            "POST",
+            "/settings/client-sources/test",
+            Some(json!({"source": "tdns", "config": {"name": "elsewhere", "type": "technitium", "url": "http://192.0.2.77:5380", "token": "********"}})),
+        )
+        .await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(
+        r["error"].as_str().unwrap().contains("token is missing"),
+        "{r}"
+    );
+    let (_, r) = e
+        .call(
+            "POST",
+            "/settings/client-sources/test",
+            Some(json!({"source": "broken"})),
+        )
+        .await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(
+        r["error"].as_str().unwrap().contains("not valid") && !r.to_string().contains("wrong"),
+        "{r}"
+    );
+    let (status, _) = e
+        .call(
+            "POST",
+            "/settings/client-sources/test",
+            Some(json!({"source": "nope"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Status, names in the client list, and a server message for the source that fails.
+    let (_, st) = e.call("GET", "/settings/client-sources/status", None).await;
+    assert_eq!(st["sources"][0]["name"], "leases");
+    assert!(st["sources"][0]["last_success_ms"].is_null(), "{st}");
+    assert_eq!(st["mdns"]["enabled"], false);
+    let task = e.pipeline.clients().spawn_sources();
+    for _ in 0..netronym_server::clients::sources::FAILURES_REPORTED {
+        let before = e.pipeline.clients().sources_status().sources[2].failures;
+        e.pipeline.clients().read_sources_now();
+        for _ in 0..200 {
+            if e.pipeline.clients().sources_status().sources[2].failures > before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+    let (_, st) = e.call("GET", "/settings/client-sources/status", None).await;
+    assert_eq!(st["sources"][0]["entries"], 2, "{st}");
+    assert_eq!(st["sources"][1]["entries"], 1, "{st}");
+    assert!(
+        st["sources"][2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not valid"),
+        "{st}"
+    );
+    let (_, clients) = e.call("GET", "/filtering/runtime-clients", None).await;
+    let tablet = clients
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["ip"] == "192.168.7.20")
+        .unwrap_or_else(|| panic!("{clients}"));
+    assert_eq!(
+        (
+            tablet["name"].clone(),
+            tablet["source"].clone(),
+            tablet["source_name"].clone(),
+            tablet["source_type"].clone()
+        ),
+        (
+            json!("tablet"),
+            json!("router"),
+            json!("tdns"),
+            json!("technitium")
+        )
+    );
+    let (_, messages) = e.call("GET", "/messages", None).await;
+    let m = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["code"] == "client_source_failed")
+        .unwrap_or_else(|| panic!("{messages}"));
+    assert!(m["text"].as_str().unwrap().contains("broken"), "{m}");
+    task.abort();
 }

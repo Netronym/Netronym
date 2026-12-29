@@ -1023,7 +1023,8 @@ export interface paths {
         /**
          * The addresses the server has learned about: every address that queried it (since the
          *     start, and from the query log of the last 7 days), and those its neighbour table, DHCP
-         *     leases, hosts files and reverse lookups know, with the client and group their requests get.
+         *     leases, hosts files, device name sources, mDNS and reverse lookups know, with the client and
+         *     group their requests get.
          */
         get: operations["runtime_clients"];
         put?: never;
@@ -1418,6 +1419,43 @@ export interface paths {
         get: operations["block_page_ca"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/client-sources/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How the device name sources (`[[runtime_clients.source]]`) and mDNS listening are doing on
+         *     this server.
+         */
+        get: operations["client_sources_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/client-sources/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reads a device name source once (saved, or as edited) and reports what it gave. */
+        post: operations["test_client_source"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2354,6 +2392,27 @@ export interface components {
             /** @description Tags for `$ctag` rules (besides the group's). */
             tags?: string[];
         };
+        /** @description One address a source named. */
+        ClientSourceEntry: {
+            ip: string;
+            mac?: string | null;
+            name?: string | null;
+        };
+        ClientSourceTest: {
+            config?: null | components["schemas"]["SourceConfig"];
+            /** @description A saved source, by name. */
+            source?: string | null;
+        };
+        ClientSourceTestResult: {
+            /** @description The addresses it named (after its `networks` filter). */
+            count: number;
+            /** @description Why it failed. */
+            error?: string | null;
+            /** @description The source was read. */
+            ok: boolean;
+            /** @description The first few of them. */
+            sample: components["schemas"]["ClientSourceEntry"][];
+        };
         CloneRequest: {
             /** @description The new zone's name. */
             name: string;
@@ -2798,6 +2857,11 @@ export interface components {
          */
         Kind: "primary" | "secondary" | "stub" | "forwarder" | "secondary_forwarder" | "catalog" | "secondary_catalog";
         /**
+         * @description The format of a lease file.
+         * @enum {string}
+         */
+        LeaseFormat: "auto" | "dnsmasq" | "isc" | "kea";
+        /**
          * @description Which leases send a notification (through `[notifications]` channels).
          * @enum {string}
          */
@@ -2917,6 +2981,16 @@ export interface components {
             source: string;
             /** @description The rule as written. */
             text: string;
+        };
+        /** @description How mDNS listening is doing. */
+        MdnsStatus: {
+            enabled: boolean;
+            /** @description Why it isn't listening. */
+            error?: string | null;
+            /** @description Joined the mDNS group. */
+            listening: boolean;
+            /** @description Addresses named by what devices announced. */
+            names: number;
         };
         MergedLists: {
             /**
@@ -3100,6 +3174,11 @@ export interface components {
              */
             domain: string;
         };
+        /**
+         * @description Which DHCP server an OPNsense box runs.
+         * @enum {string}
+         */
+        OpnsenseDhcp: "auto" | "kea" | "isc" | "dnsmasq";
         /** @description [`ZoneOptions`] with enums and networks as strings. */
         OptionsDoc: {
             /** @default null */
@@ -3536,6 +3615,9 @@ export interface components {
              */
             queries: number;
             source?: null | components["schemas"]["RuntimeSource"];
+            /** @description With source `router`: the `[[runtime_clients.source]]` that named it, and its type. */
+            source_name?: string | null;
+            source_type?: null | components["schemas"]["SourceType"];
             /**
              * @description The organisation the MAC address was assigned to (IEEE registry), or `private address`
              *     for a randomised one.
@@ -3546,7 +3628,7 @@ export interface components {
          * @description Where a runtime client's name came from, lowest priority first (AdGuard Home `Source`).
          * @enum {string}
          */
-        RuntimeSource: "whois" | "arp" | "rdns" | "dhcp" | "hosts_file";
+        RuntimeSource: "whois" | "arp" | "rdns" | "mdns" | "router" | "dhcp" | "hosts_file";
         /** @description Which engines safe search covers. */
         SafeSearch: {
             /** @default true */
@@ -3795,6 +3877,77 @@ export interface components {
          * @enum {string}
          */
         SmtpSecurity: "starttls" | "tls" | "none";
+        /** @description A `[[runtime_clients.source]]`. Which fields apply depends on `type`. */
+        SourceConfig: {
+            /** @description unifi: an API key (`X-API-KEY`); opnsense: the API key (secret). */
+            api_key?: string | null;
+            /** @description opnsense: the API secret (secret). */
+            api_secret?: string | null;
+            dhcp?: null | components["schemas"]["OpnsenseDhcp"];
+            enabled?: boolean;
+            format?: null | components["schemas"]["LeaseFormat"];
+            /** @description Unique; names the source in the client list and its status. */
+            name: string;
+            /** @description Only addresses in these networks are used (default: all). */
+            networks?: string[];
+            /** @description With `username` (secret). */
+            password?: string | null;
+            /** @description lease_file: the file (relative: to the configuration file's folder). */
+            path?: string | null;
+            /**
+             * Format: int64
+             * @description Seconds between reads (default 300, at least 30).
+             */
+            refresh_seconds?: number | null;
+            /** @description unifi: the site (default `default`). */
+            site?: string | null;
+            /**
+             * @description A PEM file: its CA certificates are trusted, and a router certificate that is an exact
+             *     copy of one in it is accepted whatever its names and dates.
+             */
+            tls_ca?: string | null;
+            /** @description Check the certificate (default true); false accepts any, for self-signed routers. */
+            tls_verify?: boolean;
+            /** @description technitium: an API token (secret). */
+            token?: string | null;
+            type: components["schemas"]["SourceType"];
+            /** @description The router or server (`https://192.168.1.1`); not lease_file. */
+            url?: string | null;
+            /** @description unifi (without an API key), mikrotik, fritzbox. */
+            username?: string | null;
+        };
+        /** @description How a source is doing. */
+        SourceStatus: {
+            enabled: boolean;
+            /** @description Addresses in the last good read. */
+            entries: number;
+            /** @description Why the last read failed (none when it worked). */
+            error?: string | null;
+            /**
+             * Format: int32
+             * @description Failed reads in a row.
+             */
+            failures: number;
+            /**
+             * Format: int64
+             * @description The last read, good or not (Unix milliseconds).
+             */
+            last_attempt_ms?: number | null;
+            /**
+             * Format: int64
+             * @description The last good read (Unix milliseconds).
+             */
+            last_success_ms?: number | null;
+            name: string;
+            type: components["schemas"]["SourceType"];
+        };
+        /** @enum {string} */
+        SourceType: "technitium" | "unifi" | "opnsense" | "mikrotik" | "fritzbox" | "lease_file";
+        /** @description Every source's status, in configuration order, and mDNS's. */
+        SourcesStatus: {
+            mdns: components["schemas"]["MdnsStatus"];
+            sources: components["schemas"]["SourceStatus"][];
+        };
         /** @description What a staged restore contains. */
         Staged: {
             /** @description Installed apps. */
@@ -9383,6 +9536,96 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    client_sources_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourcesStatus"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    test_client_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientSourceTest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientSourceTestResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

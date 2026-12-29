@@ -643,7 +643,7 @@ hold the request's address most specifically; failing that, only the global sett
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `name` | string | required | Unique name; also what `$client` rules can name. |
-| `ids` | list of strings | required | At least one: IP addresses, networks (`192.168.1.0/24`), MAC addresses (`aa:bb:cc:dd:ee:ff`), ClientIDs (1 to 63 letters, digits and hyphens) and host names (`host:laptop.home.arpa`, the name from the hosts files, a DHCP lease or a reverse lookup). Each identifier may belong to one client only. |
+| `ids` | list of strings | required | At least one: IP addresses, networks (`192.168.1.0/24`), MAC addresses (`aa:bb:cc:dd:ee:ff`), ClientIDs (1 to 63 letters, digits and hyphens) and host names (`host:laptop.home.arpa`, the name from the hosts files, a DHCP lease, a router or a reverse lookup; not mDNS). Each identifier may belong to one client only. |
 | `group` | string | none | The group whose policy the client inherits; it must exist. |
 | `tags` | list of strings | `[]` | Tags for `$ctag` rules, besides the group's. |
 | `enabled` | boolean | `true` | A disabled client is ignored: its devices are unknown clients (they take the group of their network). |
@@ -754,11 +754,17 @@ blocking_mode = { mode = "custom_ip", ipv4 = "192.168.1.1" }
 ## [runtime_clients]
 
 What the server learns about the addresses querying it. MAC addresses come from the kernel's
-neighbour table (Linux; in a container only with host networking) and DHCP leases; names come
-from the hosts files, DHCP leases and reverse lookups of private addresses (RFC 1918, CGNAT, ULA,
-link-local, loopback), asked of this server so local zones answer first. They let clients be
-identified by MAC address or `host:` name, name unconfigured clients in the query log and
-statistics, and are listed on the Clients page (`GET /api/v1/filtering/runtime-clients`).
+neighbour table (Linux; in a container only with host networking), DHCP leases and the device
+name sources below; names come from the hosts files, DHCP leases, the sources, what devices
+announce over mDNS and reverse lookups of private addresses (RFC 1918, CGNAT, ULA, link-local,
+loopback), asked of this server so local zones answer first. They let clients be identified by
+MAC address or `host:` name (not an mDNS name), name unconfigured clients in the query log and statistics, and are
+listed on the Clients page (`GET /api/v1/filtering/runtime-clients`, which says where each name
+came from: `source`, and for a router or lease file `source_name` and `source_type`).
+
+A name comes from the hosts files first, then this server's own DHCP leases, then the sources in
+the order they are listed, then mDNS, then a reverse lookup. A MAC address comes from this
+server's DHCP leases, then the neighbour table, then the sources.
 
 An address not seen before is looked up in the background, so its first queries may miss its
 MAC address or name; a missing MAC address is asked for again after 5 minutes, a failed reverse
@@ -768,9 +774,160 @@ lookup after 10 minutes, and names from reverse lookups are kept for an hour.
 | --- | --- | --- | --- |
 | `neighbours` | boolean | `true` | Read the neighbour table for MAC addresses. |
 | `rdns` | boolean | `true` | Look up the names of private addresses. |
+| `mdns` | boolean | `true` | Use the names devices announce over mDNS (below). |
 | `refresh_seconds` | integer | `60` | How often the neighbour table and DHCP leases are read (at least 5). |
+| `[[runtime_clients.source]]` | list | none | Routers, DHCP servers and lease files that name devices (below). |
 
-Applies on reload.
+Applies on reload. Settings → Device names in the web UI edits them, tests a source and shows
+each source's status (`GET /api/v1/settings/client-sources/status`,
+`POST /api/v1/settings/client-sources/test`).
+
+### mDNS
+
+Phones, speakers, printers and NAS boxes announce names such as `Kitchen-HomePod.local`. With
+`mdns = true` the server joins the mDNS groups (224.0.0.251 and ff02::fb, UDP port 5353) and reads
+the A and AAAA records for `<name>.local` in the answers other devices send. It only listens:
+it never sends an mDNS packet. It shares port 5353 with avahi or systemd-resolved (`SO_REUSEADDR`;
+on Linux its sockets are bound to the group addresses, so unicast answers meant for the host's own
+responder are left to it); if the port can't be shared (or no interface is up yet), it logs why, shows "Not listening"
+in the settings, and tries again after 30 seconds, then after twice as long each time up to 10
+minutes. It needs to be on the devices' network: a native install, or a container with host networking. At
+most 4096 addresses are remembered (the oldest are dropped first); a goodbye (TTL 0) withdraws a
+name, and a name not heard again within 24 hours is forgotten. An address record counts only when
+it names the address the packet was sent from (a device can't name another device's address).
+Anything on the network can still claim its own name, so mDNS names are for display (the query
+log, statistics and Clients page): they are not matched by `host:` client identifiers, and they
+don't identify a client by MAC address.
+
+### [[runtime_clients.source]]
+
+When another device hands out the addresses (a router, Technitium DNS Server, a dnsmasq on the
+same host), its client list names the devices and gives their MAC addresses, so clients
+identified by MAC address match. Each enabled source is read in the background every
+`refresh_seconds`; a lease file also when it changes. A read that fails keeps the last good
+list, is tried again after a minute, and after three failures in a row the server message
+`client_source_failed` appears (it can send a notification, see [`[notifications]`](#notifications)).
+Sources are read by each server for itself; a cluster doesn't share them.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | Unique; shown with the names it gives ("UniFi (home)"). |
+| `type` | string | required | `technitium`, `unifi`, `opnsense`, `mikrotik`, `fritzbox` or `lease_file`. |
+| `enabled` | boolean | `true` | Read it. |
+| `url` | string | required (not `lease_file`) | `http://` or `https://` address of the router or server (scheme, host, port, optional path; no query). |
+| `api_key` | string (secret) | none | `unifi`: an API key; `opnsense`: the API key. |
+| `api_secret` | string (secret) | none | `opnsense`: the API secret. |
+| `username` | string | none | `unifi` (instead of an API key), `mikrotik` (required), `fritzbox` (optional). |
+| `password` | string (secret) | none | With `username`. |
+| `token` | string (secret) | none | `technitium`: an API token. |
+| `site` | string | `"default"` | `unifi`: the site. |
+| `dhcp` | string | `"auto"` | `opnsense`: `kea`, `isc`, `dnsmasq`, or `auto` (the first of them with leases). |
+| `path` | string (path) | required (`lease_file`) | The lease file, relative to the configuration file's folder. |
+| `format` | string | `"auto"` | `lease_file`: `dnsmasq`, `isc`, `kea`, or `auto` (told from the contents). |
+| `networks` | list of networks | all | Only addresses in these networks are used. |
+| `refresh_seconds` | integer | `300` | Seconds between reads (30 to 86400). |
+| `tls_verify` | boolean | `true` | `https://`: check the certificate; `false` accepts any (anything on the network could then pose as the router). |
+| `tls_ca` | string (path) | none | `https://`: a PEM file whose CA certificates are trusted; a router certificate that is an exact copy of one in it is accepted whatever its names and dates, so a self-signed router's own certificate works (`openssl s_client -connect 192.168.1.1:443 </dev/null \| openssl x509 > router.pem`). |
+
+Only the keys a type takes are accepted. Secrets show as `********` in the settings API and
+`netronymd diagnose`, and `********` sent back keeps the saved secret of the source with the same
+name, as long as its `type`, the scheme (`http`/`https`), host and port of its `url`, `tls_verify`
+and `tls_ca` are unchanged (otherwise type the secret again, so a saved secret is never sent to
+another place or over a weaker connection). The settings API takes a `previous_name` on a source to keep the secrets of a source that
+is renamed in the same request; it isn't a setting and is not written to the file. Error messages
+and statuses never hold a secret or the query string of a URL. They are kept in `netronym.toml`, so keep that file readable by the service only.
+
+**Technitium DNS Server**: its DHCP leases (`GET /api/dhcp/leases/list`). Create an API token
+(Administration → Sessions → Create Token) for a user with the DHCP Server *view* permission.
+
+```toml
+[[runtime_clients.source]]
+name = "tdns"
+type = "technitium"
+url = "http://192.168.1.2:5380"
+token = "..."
+```
+
+**UniFi**: UniFi OS consoles (UDM, UCG, Cloud Key: `https://192.168.1.1`) and the classic
+Network application (`https://controller:8443`). The connected clients, plus clients seen in
+the last 30 days that are offline now (for addresses no connected client holds; they name the
+address but give no MAC address), named by their UniFi alias, else their host name. Sign in with
+an API key (Network 9+: Settings → Control Plane → Integrations) or a local read-only user
+(`username`, `password`; a console's session cookie and CSRF token are handled). Consoles have a
+self-signed certificate naming `unifi.local`: save it as `tls_ca`, or set `tls_verify = false`.
+
+```toml
+[[runtime_clients.source]]
+name = "home"
+type = "unifi"
+url = "https://192.168.1.1"
+api_key = "..."
+# username = "netronym"   # or a local read-only user
+# password = "..."
+# site = "default"
+tls_ca = "/etc/netronym/udm.pem"
+```
+
+**OPNsense**: the DHCP leases of Kea, ISC or Dnsmasq, named by the host name the device sent,
+else the reservation's description. Create an API key and secret (System → Access → Users →
+API keys) for a user allowed the DHCP lease pages (e.g. *Services: Kea DHCP: Leases*,
+*Status: DHCP leases*, or *Services: Dnsmasq DNS/DHCP: Leases*).
+
+```toml
+[[runtime_clients.source]]
+name = "fw"
+type = "opnsense"
+url = "https://192.168.1.1"
+api_key = "..."
+api_secret = "..."
+dhcp = "kea"              # or isc, dnsmasq, auto
+```
+
+**MikroTik**: RouterOS 7.1+ REST API (`GET /rest/ip/dhcp-server/lease`; the `www-ssl` service,
+or `www` from 7.9). Bound leases at their current address and static leases; named by the
+lease's comment (first line), else the host name. A read-only user:
+`/user group add name=netronym-read policy=read,api,rest-api`, then
+`/user add name=netronym group=netronym-read password=...`.
+
+```toml
+[[runtime_clients.source]]
+name = "rb"
+type = "mikrotik"
+url = "https://192.168.88.1"
+username = "netronym"
+password = "..."
+tls_ca = "/etc/netronym/mikrotik-ca.pem"
+```
+
+**FRITZ!Box**: the active hosts of the TR-064 Hosts service (port 49000 over `http://`, 49443
+over `https://` with a self-signed certificate). With a user of the box (System → FRITZ!Box
+Users; HTTP Digest) the whole host list is read at once; without one, each host is read in
+turn, which needs Home Network → Network → Network Settings → *Allow access for applications*.
+In a Mesh, point it at the Mesh Master.
+
+```toml
+[[runtime_clients.source]]
+name = "box"
+type = "fritzbox"
+url = "http://192.168.178.1:49000"
+username = "netronym"
+password = "..."
+```
+
+**Lease file**: a DHCP server's lease file on this host, read again when it changes:
+dnsmasq (`/var/lib/misc/dnsmasq.leases`, OpenWrt `/tmp/dhcp.leases`), ISC dhcpd
+(`/var/lib/dhcp/dhcpd.leases`; the last block of each address, active and not ended) or Kea's
+memfile (`/var/lib/kea/kea-leases4.csv`; the last row of each address, assigned and not ended).
+The service user must be able to read it.
+
+```toml
+[[runtime_clients.source]]
+name = "dnsmasq"
+type = "lease_file"
+path = "/var/lib/misc/dnsmasq.leases"
+format = "dnsmasq"
+networks = ["192.168.1.0/24"]
+```
 
 ## [block_page]
 
@@ -967,7 +1124,7 @@ What each sends (title, message and fields such as scope, host name, IP and MAC 
 `{ enabled = true, channels = [...] }` (`channels` empty: every enabled channel). Codes:
 `restart_needed`, `filter_list_failed`, `filter_list_duplicates`, `low_disk`, `low_memory`,
 `rate_limited`, `queries_not_logged`, `certificate_expired`, `certificate_expiring`,
-`certificate_unreadable`, `update_available`, `trust_anchor_refresh_failed`. The messages are
+`certificate_unreadable`, `update_available`, `client_source_failed`, `trust_anchor_refresh_failed`. The messages are
 checked every minute and a notification goes out when one appears (numbers in its text, such as
 free space, aside; a newer release is news). The messages present are remembered in
 `<data_dir>/notified-messages.json`, so a restart does not announce them again.

@@ -58,6 +58,10 @@ pub const EVENTS: &[(&str, &str)] = &[
     ("certificate_unreadable", "A certificate cannot be read"),
     ("update_available", "A newer Netronym release is available"),
     (
+        "client_source_failed",
+        "A device name source could not be read",
+    ),
+    (
         "trust_anchor_refresh_failed",
         "The root trust anchor refresh failed",
     ),

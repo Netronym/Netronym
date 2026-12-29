@@ -35,6 +35,8 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(block_page_ca))
         .routes(routes!(restart))
         .routes(routes!(test_notification))
+        .routes(routes!(client_sources_status))
+        .routes(routes!(test_client_source))
         .merge(restore)
 }
 
@@ -153,6 +155,109 @@ async fn test_notification(
     Ok(Json(match result {
         Ok(detail) => NotificationTestResult { ok: true, detail },
         Err(detail) => NotificationTestResult { ok: false, detail },
+    }))
+}
+
+/// How the device name sources (`[[runtime_clients.source]]`) and mDNS listening are doing on
+/// this server.
+#[utoipa::path(get, path = "/settings/client-sources/status", tag = "settings",
+    responses((status = 200, body = netronym_server::clients::sources::SourcesStatus),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn client_sources_status(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+) -> ApiResult<Json<netronym_server::clients::sources::SourcesStatus>> {
+    auth.require(Section::Settings, Access::View)?;
+    Ok(Json(s.server()?.pipeline.clients().sources_status()))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ClientSourceTest {
+    /// A saved source, by name.
+    #[serde(default)]
+    source: Option<String>,
+    /// A source as edited, not saved yet; `********` values are taken from the saved source of
+    /// the same name (`source`, else its `name`).
+    #[serde(default)]
+    config: Option<netronym_server::clients::sources::SourceConfig>,
+}
+
+/// One address a source named.
+#[derive(Serialize, ToSchema)]
+pub struct ClientSourceEntry {
+    ip: String,
+    mac: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClientSourceTestResult {
+    /// The source was read.
+    ok: bool,
+    /// The addresses it named (after its `networks` filter).
+    count: usize,
+    /// The first few of them.
+    sample: Vec<ClientSourceEntry>,
+    /// Why it failed.
+    error: Option<String>,
+}
+
+/// Reads a device name source once (saved, or as edited) and reports what it gave.
+#[utoipa::path(post, path = "/settings/client-sources/test", tag = "settings",
+    request_body = ClientSourceTest,
+    responses((status = 200, body = ClientSourceTestResult), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn test_client_source(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    crate::Body(req): crate::Body<ClientSourceTest>,
+) -> ApiResult<Json<ClientSourceTestResult>> {
+    auth.require(Section::Settings, Access::Modify)?;
+    let server = s.server()?;
+    let saved = server.pipeline.clients().config().sources;
+    let find = |name: &str| saved.iter().find(|c| c.name.eq_ignore_ascii_case(name));
+    let source = match (req.config, req.source) {
+        (Some(mut c), name) => {
+            let name = name.unwrap_or_else(|| c.name.clone());
+            // Resolved first: the saved source's paths are absolute, so a relative `tls_ca`
+            // would look like a changed destination and lose the saved secrets.
+            if let Some(dir) = server.reloader.path().parent() {
+                c.resolve(dir);
+            }
+            c.restore_secrets(find(&name));
+            c
+        }
+        (None, Some(name)) => find(&name)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found(format!("no device name source {name:?}")))?,
+        (None, None) => return Err(ApiError::bad_request("give source or config")),
+    };
+    let result = netronym_server::clients::sources::read(&source).await;
+    tracing::info!(user = %auth.0.username, source = %source.name, ok = result.is_ok(), "device name source test");
+    Ok(Json(match result {
+        Ok(entries) => ClientSourceTestResult {
+            ok: true,
+            count: entries.len(),
+            sample: entries
+                .iter()
+                .take(10)
+                .map(|e| ClientSourceEntry {
+                    ip: e.ip.to_string(),
+                    mac: e.mac.map(|m| m.to_string()),
+                    name: e.name.clone(),
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => ClientSourceTestResult {
+            ok: false,
+            count: 0,
+            sample: Vec::new(),
+            error: Some(e),
+        },
     }))
 }
 

@@ -12,6 +12,8 @@ import { showError, showSaved } from "../../components/util";
 import { cleanList, ListInput } from "../../components/ListInput";
 import { ForwarderQuickSelect } from "../../components/ForwarderQuickSelect";
 import { NotificationSettings } from "./NotificationSettings";
+import { ClientSourceSettings } from "./ClientSourceSettings";
+import { useSearchParams } from "react-router";
 
 type Json = Record<string, unknown>;
 
@@ -426,6 +428,8 @@ export function SettingsPage() {
     onError: showError,
   });
   const modify = can("settings", "modify");
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(params.get("tab") ?? "server");
   return (
     <>
       <PageHeader title={t("Settings")} description={t("Saved into netronym.toml, keeping its comments. Empty fields use the default.")} />
@@ -441,13 +445,14 @@ export function SettingsPage() {
           </Group>
         </Alert>
       )}
-      <Tabs defaultValue="server" keepMounted={false}>
+      <Tabs value={tab} onChange={(v) => v && setTab(v)} keepMounted={false}>
         <Tabs.List mb="md">
           {SECTIONS.map((s) => (
             <Tabs.Tab key={s.id} value={s.id}>
               {t(s.title)}
             </Tabs.Tab>
           ))}
+          <Tabs.Tab value="devices">{t("Device names")}</Tabs.Tab>
           <Tabs.Tab value="notifications">{t("Notifications")}</Tabs.Tab>
           <Tabs.Tab value="advanced">{t("Advanced")}</Tabs.Tab>
         </Tabs.List>
@@ -493,6 +498,7 @@ export function SettingsPage() {
             </Card>
           </Tabs.Panel>
         ))}
+        <Tabs.Panel value="devices">{settings.data && <ClientSourceSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
         <Tabs.Panel value="notifications">{settings.data && <NotificationSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
         <Tabs.Panel value="advanced">
           <Card withBorder maw={900}>

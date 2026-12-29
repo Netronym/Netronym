@@ -88,8 +88,8 @@ pub struct ClientInfo<'a> {
     pub client_id: Option<&'a str>,
     /// The address's MAC, when known.
     pub mac: Option<&'a [u8]>,
-    /// The address's runtime name (hosts files, DHCP, reverse DNS), when known; for `host:`
-    /// identifiers.
+    /// The address's runtime name (hosts files, DHCP, routers, reverse DNS; not mDNS, which any
+    /// device can claim), when known; for `host:` identifiers.
     pub name: Option<&'a str>,
 }
 
@@ -357,6 +357,10 @@ pub enum RuntimeSource {
     Whois,
     Arp,
     Rdns,
+    /// A name the device announced over mDNS.
+    Mdns,
+    /// A router, another DHCP server or a lease file (`[[runtime_clients.source]]`).
+    Router,
     Dhcp,
     HostsFile,
 }

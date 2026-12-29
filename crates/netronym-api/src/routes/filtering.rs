@@ -1225,6 +1225,9 @@ pub struct RuntimeClientInfo {
     /// The name from the most trusted source.
     name: Option<String>,
     source: Option<netronym_filter::RuntimeSource>,
+    /// With source `router`: the `[[runtime_clients.source]]` that named it, and its type.
+    source_name: Option<String>,
+    source_type: Option<netronym_server::clients::sources::SourceType>,
     /// The persistent client its requests match, if any.
     client: Option<String>,
     /// The group its requests use, if any.
@@ -1240,7 +1243,8 @@ pub struct RuntimeClientInfo {
 
 /// The addresses the server has learned about: every address that queried it (since the
 /// start, and from the query log of the last 7 days), and those its neighbour table, DHCP
-/// leases, hosts files and reverse lookups know, with the client and group their requests get.
+/// leases, hosts files, device name sources, mDNS and reverse lookups know, with the client and
+/// group their requests get.
 #[utoipa::path(get, path = "/filtering/runtime-clients", tag = "filtering",
     responses((status = 200, body = Vec<RuntimeClientInfo>), (status = 401, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -1277,6 +1281,8 @@ async fn runtime_clients(
                         mac: None,
                         name: row.client_name,
                         source: None,
+                        source_name: None,
+                        source_type: None,
                         last_seen_ms: u64::try_from(row.last_ms).ok(),
                         first_seen_ms: u64::try_from(row.first_ms).ok(),
                         queries: row.queries,
@@ -1305,6 +1311,8 @@ async fn runtime_clients(
                 mac: c.mac,
                 name: c.name,
                 source: c.source,
+                source_name: c.source_name,
+                source_type: c.source_type,
                 client: eff.client.clone(),
                 group: eff.group.clone(),
                 last_seen_ms: c.last_seen_ms,
@@ -1723,7 +1731,7 @@ async fn check(
                 .and_then(|ip| runtime.mac(ip))
                 .map(|m| m.as_slice().to_vec()),
         };
-    let host = ip.and_then(|ip| runtime.name(ip, Some(&f))).map(|n| n.0);
+    let host = ip.and_then(|ip| runtime.host_name(ip, Some(&f)));
     let info = ClientInfo {
         ip,
         client_id: q.client_id.as_deref().filter(|c| !c.is_empty()),

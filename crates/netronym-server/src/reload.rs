@@ -353,6 +353,7 @@ impl Reloader {
                     "default_records",
                     "dhcp.scope",
                     "notifications.channel",
+                    "runtime_clients.source",
                 ],
             );
             let mut doc: toml_edit::DocumentMut = text
@@ -448,6 +449,18 @@ fn redact(v: &mut serde_json::Value) {
             }
         }
     }
+    if let Some(sources) = v
+        .pointer_mut("/runtime_clients/source")
+        .and_then(|c| c.as_array_mut())
+    {
+        for c in sources {
+            for key in crate::clients::sources::SECRET_FIELDS {
+                if let Some(s) = c.get_mut(*key).filter(|s| s.is_string()) {
+                    *s = REDACTED.into();
+                }
+            }
+        }
+    }
     // Log export headers usually carry credentials.
     if let Some(h) = v
         .pointer_mut("/log_export/http/headers")
@@ -468,7 +481,7 @@ const SECRET_PATHS: &[&str] = &[
 
 /// Puts the current secrets back where the patched settings still say [`REDACTED`]: cookie
 /// secrets and log export headers by key, TSIG secrets by key name, notification channel
-/// secrets by channel name.
+/// secrets by channel name, device name source secrets by source name.
 fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
     for path in SECRET_PATHS {
         if new.pointer(path).and_then(|s| s.as_str()) != Some(REDACTED) {
@@ -565,6 +578,13 @@ fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
             }
         }
     }
+    restore_by_name(
+        new,
+        old,
+        "/runtime_clients/source",
+        crate::clients::sources::SECRET_FIELDS,
+        source_keeps_secrets,
+    );
     let old_keys = old.get("tsig_key").and_then(|k| k.as_array());
     if let Some(keys) = new.get_mut("tsig_key").and_then(|k| k.as_array_mut()) {
         for k in keys {
@@ -583,6 +603,73 @@ fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
                 .and_then(|o| o.get("secret").cloned());
             if let Some(s) = secret {
                 k["secret"] = s;
+            }
+        }
+    }
+}
+
+/// Whether a device name source keeps its secrets: same type, scheme, host and port of the
+/// `url`, and the same `tls_verify` and `tls_ca`.
+fn source_keeps_secrets(new: &serde_json::Value, old: &serde_json::Value) -> bool {
+    fn destination(v: &serde_json::Value) -> crate::clients::sources::Destination<'_> {
+        (
+            v.get("url").and_then(|u| u.as_str()),
+            v.get("tls_verify")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(true),
+            v.get("tls_ca").and_then(|c| c.as_str()),
+        )
+    }
+    new.get("type") == old.get("type")
+        && crate::clients::sources::same_destination(destination(old), destination(new))
+}
+
+/// In the array at `pointer`, puts back each of `fields` that says [`REDACTED`] from the old
+/// entry of the same `name` (or drops it when there is none, or `keeps` says not to). An entry
+/// that was renamed says its old name in `previous_name`, which is removed here (it is not a
+/// setting).
+fn restore_by_name(
+    new: &mut serde_json::Value,
+    old: &serde_json::Value,
+    pointer: &str,
+    fields: &[&str],
+    keeps: impl Fn(&serde_json::Value, &serde_json::Value) -> bool,
+) {
+    let old_entries = old.pointer(pointer).and_then(|c| c.as_array());
+    let Some(entries) = new.pointer_mut(pointer).and_then(|c| c.as_array_mut()) else {
+        return;
+    };
+    for c in entries {
+        let name = |c: &serde_json::Value, key: &str| {
+            c.get(key).and_then(|n| n.as_str()).map(str::to_string)
+        };
+        let was = name(c, "previous_name")
+            .or_else(|| name(c, "name"))
+            .unwrap_or_default();
+        let previous = old_entries
+            .into_iter()
+            .flatten()
+            .find(|o| {
+                o.get("name")
+                    .and_then(|n| n.as_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&was))
+            })
+            .filter(|o| keeps(c, o));
+        let Some(obj) = c.as_object_mut() else {
+            continue;
+        };
+        obj.remove("previous_name");
+        for key in fields {
+            if obj.get(*key).and_then(|s| s.as_str()) != Some(REDACTED) {
+                continue;
+            }
+            match previous.and_then(|p| p.get(*key)) {
+                Some(s) => {
+                    obj.insert((*key).to_string(), s.clone());
+                }
+                None => {
+                    obj.remove(*key);
+                }
             }
         }
     }
@@ -913,6 +1000,171 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
         );
         assert!(
             written.contains("access = { blocked_questions"),
+            "{written}"
+        );
+    }
+
+    #[tokio::test]
+    async fn device_name_source_secrets_are_hidden_and_kept_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, pipeline) = setup(dir.path());
+        std::fs::write(&path, BASE).unwrap();
+        reloader.reload().unwrap();
+        let sources = serde_json::json!([
+            {"name": "fw", "type": "opnsense", "url": "https://192.0.2.1", "api_key": "k-123", "api_secret": "s-456", "enabled": false},
+            {"name": "dns", "type": "technitium", "url": "http://192.0.2.2:5380", "token": "t-789", "enabled": false},
+        ]);
+        let (after, report) = reloader
+            .edit_settings(
+                &serde_json::json!({"runtime_clients": {"mdns": false, "source": sources}}),
+            )
+            .unwrap();
+        assert_eq!(report.applied, ["runtime_clients"]);
+        assert_eq!(
+            after["runtime_clients"]["source"][0]["api_secret"],
+            REDACTED
+        );
+        assert_eq!(after["runtime_clients"]["source"][1]["token"], REDACTED);
+        assert!(!after.to_string().contains("s-456"));
+        assert_eq!(pipeline.clients().config().sources.len(), 2);
+        // Reordered and hidden: the secrets follow the names; a new source gets none.
+        let mut list = after["runtime_clients"]["source"].clone();
+        list.as_array_mut().unwrap().reverse();
+        list[1]["url"] = "https://192.0.2.1/api".into();
+        list.as_array_mut().unwrap().push(serde_json::json!(
+            {"name": "new", "type": "technitium", "url": "http://192.0.2.3", "token": REDACTED}
+        ));
+        let e = reloader
+            .edit_settings(&serde_json::json!({"runtime_clients": {"source": list.clone()}}))
+            .unwrap_err();
+        assert!(e.to_string().contains("token is missing"), "{e}");
+        list.as_array_mut().unwrap().pop();
+        reloader
+            .edit_settings(&serde_json::json!({"runtime_clients": {"source": list}}))
+            .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("[[runtime_clients.source]]")
+                && written.contains("api_secret = \"s-456\"")
+                && written.contains("token = \"t-789\"")
+                && written.contains("https://192.0.2.1/api"),
+            "{written}"
+        );
+        let c = pipeline.clients().config();
+        assert_eq!(c.sources[0].name, "dns");
+        assert_eq!(c.sources[1].api_key.as_deref(), Some("k-123"));
+    }
+
+    #[tokio::test]
+    async fn a_renamed_device_name_source_keeps_its_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, pipeline) = setup(dir.path());
+        std::fs::write(&path, BASE).unwrap();
+        reloader.reload().unwrap();
+        let sources = serde_json::json!([
+            {"name": "fw", "type": "opnsense", "url": "https://192.0.2.1", "api_key": "k-123", "api_secret": "s-456", "enabled": false},
+        ]);
+        let (after, _) = reloader
+            .edit_settings(
+                &serde_json::json!({"runtime_clients": {"mdns": false, "source": sources}}),
+            )
+            .unwrap();
+        let shown = after["runtime_clients"]["source"].clone();
+        // The new name alone finds no secrets.
+        let mut renamed = shown.clone();
+        renamed[0]["name"] = "firewall".into();
+        let e = reloader
+            .edit_settings(&serde_json::json!({"runtime_clients": {"source": renamed.clone()}}))
+            .unwrap_err();
+        assert!(e.to_string().contains("is missing"), "{e}");
+        // With the old name it does, and `previous_name` is not kept.
+        renamed[0]["previous_name"] = "fw".into();
+        reloader
+            .edit_settings(&serde_json::json!({"runtime_clients": {"source": renamed}}))
+            .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("name = \"firewall\"")
+                && written.contains("api_secret = \"s-456\"")
+                && !written.contains("previous_name"),
+            "{written}"
+        );
+        let c = pipeline.clients().config();
+        assert_eq!(c.sources[0].name, "firewall");
+        assert_eq!(c.sources[0].api_key.as_deref(), Some("k-123"));
+        assert!(
+            !reloader
+                .settings()
+                .unwrap()
+                .to_string()
+                .contains("previous_name")
+        );
+    }
+
+    #[tokio::test]
+    async fn device_name_source_secrets_stay_with_their_type_and_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, _) = setup(dir.path());
+        std::fs::write(&path, BASE).unwrap();
+        reloader.reload().unwrap();
+        let sources = serde_json::json!([
+            {"name": "dns", "type": "technitium", "url": "http://192.0.2.2:5380", "token": "t-789", "enabled": false},
+            {"name": "tls", "type": "technitium", "url": "https://192.0.2.3", "token": "t-abc", "tls_ca": "/ca.pem", "enabled": false},
+        ]);
+        let (after, _) = reloader
+            .edit_settings(
+                &serde_json::json!({"runtime_clients": {"mdns": false, "source": sources}}),
+            )
+            .unwrap();
+        let shown = after["runtime_clients"]["source"].clone();
+        // Another host, scheme, port, certificate checking or type: the secret has to be
+        // typed again.
+        let rejected = |source: usize, edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut moved = shown.clone();
+            edit(&mut moved[source]);
+            let e = reloader
+                .edit_settings(&serde_json::json!({"runtime_clients": {"source": moved}}))
+                .unwrap_err();
+            assert!(e.to_string().contains("token is missing"), "{e}");
+        };
+        rejected(0, &|s| s["url"] = "http://attacker.example:5380".into());
+        rejected(0, &|s| s["url"] = "http://192.0.2.2:5381".into());
+        rejected(0, &|s| s["url"] = "http://192.0.2.2".into());
+        rejected(0, &|s| s["url"] = "https://192.0.2.2:5380".into());
+        rejected(1, &|s| s["url"] = "https://192.0.2.3:8443".into());
+        rejected(1, &|s| {
+            s.as_object_mut().unwrap().remove("tls_ca");
+            s["tls_verify"] = false.into();
+        });
+        rejected(1, &|s| s["tls_ca"] = "/other.pem".into());
+        rejected(1, &|s| {
+            s.as_object_mut().unwrap().remove("tls_ca");
+        });
+        let mut retyped = shown.clone();
+        retyped[0]["type"] = "mikrotik".into();
+        retyped[0]["username"] = "u".into();
+        retyped[0]["password"] = REDACTED.into();
+        retyped[0].as_object_mut().unwrap().remove("token");
+        let e = reloader
+            .edit_settings(&serde_json::json!({"runtime_clients": {"source": retyped}}))
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("username and password go together"),
+            "{e}"
+        );
+        // The same place (the default port spelled out, another path) keeps it.
+        let mut same = shown.clone();
+        same[0]["url"] = "http://192.0.2.2:5380/api".into();
+        same[1]["url"] = "HTTPS://192.0.2.3:443".into();
+        reloader
+            .edit_settings(&serde_json::json!({"runtime_clients": {"source": same}}))
+            .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("token = \"t-789\"") && written.contains("token = \"t-abc\""),
             "{written}"
         );
     }
