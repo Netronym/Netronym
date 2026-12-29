@@ -100,9 +100,6 @@ pub struct AppInfo {
     pub name: String,
     pub version: String,
     pub description: String,
-    /// Deprecated, always true (every app of the build runs); kept for compatibility for one
-    /// release.
-    pub installed: bool,
     /// Compiled into this build (a folder without a matching app is not).
     pub available: bool,
     /// A `dnsApp.config` exists (otherwise the app runs with its default configuration).
@@ -361,7 +358,6 @@ impl AppManager {
             name: name.clone(),
             version: d.map(|d| d.version.to_string()).unwrap_or_default(),
             description: d.map(|d| d.description.to_string()).unwrap_or_default(),
-            installed: true,
             available: d.is_some(),
             configured: self.dir.join(folder).join(CONFIG_FILE).is_file(),
             default_config: d.and_then(|d| d.default_config).map(str::to_string),

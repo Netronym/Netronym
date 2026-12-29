@@ -43,12 +43,11 @@ async fn always_available() {
     let wimd = find(&r, "What Is My Dns");
     assert_eq!(
         (
-            wimd["installed"].clone(),
             wimd["available"].clone(),
             wimd["configured"].clone(),
             wimd["retired"].clone()
         ),
-        (json!(true), json!(true), json!(false), json!(false))
+        (json!(true), json!(false), json!(false))
     );
     assert_eq!(wimd["classes"][0]["class_path"], "WhatIsMyDns.App");
     assert_eq!(find(&r, "Split Horizon")["retired"], true);
@@ -76,21 +75,6 @@ async fn always_available() {
         assert!(matches!(&m.answers[0].rdata, Rdata::A(a) if a.to_string() == ADDR));
     };
     answers().await;
-    assert!(
-        !e.client
-            .dir
-            .path()
-            .join("data/apps/What Is My Dns")
-            .exists()
-    );
-
-    // Installing is a no-op that returns the app.
-    let (s, r) = e.call("PUT", "/apps/what%20is%20my%20dns", None).await;
-    assert_eq!(
-        (s, r["name"].clone()),
-        (StatusCode::OK, json!("What Is My Dns")),
-        "{r}"
-    );
     assert!(
         !e.client
             .dir
@@ -173,7 +157,7 @@ async fn always_available() {
     );
     answers().await;
 
-    for method in ["GET", "PUT", "DELETE"] {
+    for method in ["GET", "DELETE"] {
         let (s, _) = e.call(method, "/apps/Nope", None).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{method}");
     }

@@ -44,13 +44,11 @@ pub const SHARED_BLOCK_PAGE: &[&str] = &["title", "heading", "message", "show_re
 /// How long a call to another node may take.
 pub const NODE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The app whose default configuration an older node would write when it installs the app.
-const ZONE_ALIAS: &str = "Zone Alias";
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SharedApp {
     pub name: String,
-    pub config: Option<String>,
+    /// Its `dnsApp.config` (only configured apps are shared).
+    pub config: String,
 }
 
 /// The shared settings.
@@ -95,19 +93,16 @@ pub async fn gather(state: &ApiState) -> ApiResult<SharedConfig> {
         .map_err(edit_err)?;
     let filtering = serde_json::to_value(&section).map_err(internal)?;
     let mut apps = Vec::new();
-    // Every app is listed, configured or not (`config: None`): a secondary of the previous
-    // version uninstalls (deletes the files of) every app it has that is not listed. The one
-    // exception is an unconfigured Zone Alias, which that version would install with its old
-    // example default; a node of this version clears the configuration of apps not listed.
-    for a in server.apps.list().await.into_iter().filter(|a| a.available) {
-        let config = server.apps.config(&a.name).await.ok().flatten();
-        if config.is_none() && a.name == ZONE_ALIAS {
+    for a in server.apps.list().await {
+        if !(a.available && a.configured) {
             continue;
         }
-        apps.push(SharedApp {
-            name: a.name,
-            config,
-        });
+        if let Some(config) = server.apps.config(&a.name).await.ok().flatten() {
+            apps.push(SharedApp {
+                name: a.name,
+                config,
+            });
+        }
     }
     Ok(SharedConfig {
         settings,
@@ -202,24 +197,13 @@ async fn apply_apps(server: &Server, wanted: &[SharedApp]) -> ApiResult<bool> {
             continue;
         }
         let current = server.apps.config(&app.name).await.ok().flatten();
-        match &app.config {
-            Some(cfg) if current.as_deref() != Some(cfg) => {
-                server
-                    .apps
-                    .set_config(&app.name, cfg)
-                    .await
-                    .map_err(internal)?;
-                changed = true;
-            }
-            None if current.is_some() => {
-                server
-                    .apps
-                    .clear_config(&app.name)
-                    .await
-                    .map_err(internal)?;
-                changed = true;
-            }
-            _ => {}
+        if current.as_deref() != Some(app.config.as_str()) {
+            server
+                .apps
+                .set_config(&app.name, &app.config)
+                .await
+                .map_err(internal)?;
+            changed = true;
         }
     }
     for a in local.iter().filter(|a| a.configured && a.available) {

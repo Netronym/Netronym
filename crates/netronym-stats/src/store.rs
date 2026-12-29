@@ -66,25 +66,7 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         .map_err(err)?;
     c.execute_batch(SCHEMA)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    migrate(&c).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(c)
-}
-
-/// Adds the columns newer versions log to databases made by older ones.
-fn migrate(c: &Connection) -> Result<(), String> {
-    let mut st = c.prepare("PRAGMA table_info(queries)").map_err(err)?;
-    let cols = st
-        .query_map([], |r| r.get::<_, String>(1))
-        .map_err(err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(err)?;
-    for (name, ty) in [("upstream", "TEXT"), ("dnssec", "INTEGER")] {
-        if !cols.iter().any(|c| c == name) {
-            c.execute_batch(&format!("ALTER TABLE queries ADD COLUMN {name} {ty}"))
-                .map_err(err)?;
-        }
-    }
-    Ok(())
 }
 
 pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<(), String> {

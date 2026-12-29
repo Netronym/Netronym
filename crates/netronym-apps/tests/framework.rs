@@ -220,7 +220,7 @@ async fn apps_end_to_end() {
     assert!(!dir.path().join("apps/What Is My Dns").exists());
     let list = apps.list().await;
     let wimd = list.iter().find(|a| a.name == "What Is My Dns").unwrap();
-    assert!(wimd.installed && wimd.available && !wimd.configured && !wimd.retired);
+    assert!(wimd.available && !wimd.configured && !wimd.retired);
     assert_eq!(wimd.classes[0].kinds, ["app_record"]);
     let r = ask(&p, "whoami.example.", Rtype::A).await;
     assert_eq!(
@@ -353,7 +353,7 @@ async fn apps_end_to_end() {
         ["203.0.113.2"]
     );
     let q = apps2.get("query logs (sqlite)").await.unwrap();
-    assert!(q.installed && !q.available && q.error.is_some());
+    assert!(!q.available && q.error.is_some());
     assert!(apps2.reset("query logs (sqlite)").await.is_err());
     assert!(dir.path().join("apps/Query Logs (Sqlite)").exists());
     assert!(

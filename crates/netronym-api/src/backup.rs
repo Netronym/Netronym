@@ -33,9 +33,8 @@ struct Manifest {
     format: u32,
     netronym_version: String,
     created: String,
-    /// The sections the backup holds (older backups: everything they hold).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    parts: Option<Vec<Part>>,
+    /// The sections the backup holds.
+    parts: Vec<Part>,
 }
 
 fn io(e: impl std::fmt::Display) -> String {
@@ -127,32 +126,21 @@ impl Part {
         }
     }
 
-    /// A comma-separated list of sections. The names of older versions still work: `config`
-    /// (every configuration section), `filter_lists`, `query_log` and `dhcp_leases`.
+    /// A comma-separated list of sections.
     pub fn parse_list(s: &str) -> Result<Vec<Part>, String> {
         let mut out = Vec::new();
         for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-            let parts: Vec<Part> = match name {
-                "config" => Part::CONFIG.to_vec(),
-                "filter_lists" => vec![Part::Filtering],
-                "query_log" => vec![Part::History],
-                "dhcp_leases" => vec![Part::Dhcp],
-                _ => vec![
-                    Part::ALL
-                        .into_iter()
-                        .find(|p| p.name() == name)
-                        .ok_or_else(|| {
-                            format!(
-                                "unknown section {name:?} (one of {})",
-                                Part::ALL.map(Part::name).join(", ")
-                            )
-                        })?,
-                ],
-            };
-            for p in parts {
-                if !out.contains(&p) {
-                    out.push(p);
-                }
+            let p = Part::ALL
+                .into_iter()
+                .find(|p| p.name() == name)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown section {name:?} (one of {})",
+                        Part::ALL.map(Part::name).join(", ")
+                    )
+                })?;
+            if !out.contains(&p) {
+                out.push(p);
             }
         }
         out.sort();
@@ -402,7 +390,7 @@ pub fn create(config_path: &Path, data_dir: &Path, opts: BackupOptions) -> Resul
         format: FORMAT,
         netronym_version: env!("CARGO_PKG_VERSION").into(),
         created: jiff::Timestamp::now().to_string(),
-        parts: Some(held),
+        parts: held,
     };
     add(
         &mut tar,
@@ -538,17 +526,9 @@ impl Archive {
         })
     }
 
-    /// The sections it holds: as its manifest says, or (older backups) every configuration
-    /// section and the data it has.
+    /// The sections it holds, as its manifest says.
     fn available(&self) -> Vec<Part> {
-        let mut out = self.manifest.parts.clone().unwrap_or_else(|| {
-            let mut v = Part::CONFIG.to_vec();
-            v.extend(self.files.iter().filter_map(|(p, _)| Part::of(p)));
-            if !self.app_dirs.is_empty() {
-                v.push(Part::Apps);
-            }
-            v
-        });
+        let mut out = self.manifest.parts.clone();
         out.sort();
         out.dedup();
         out
@@ -977,10 +957,9 @@ mod tests {
         assert!(e.contains("nothing to restore"), "{e}");
         assert!(!data2.join(PENDING).exists());
         assert_eq!(
-            Part::parse_list("query_log, zones,dhcp_leases").unwrap(),
+            Part::parse_list("history, zones,dhcp").unwrap(),
             [Part::Zones, Part::Dhcp, Part::History]
         );
-        assert_eq!(Part::parse_list("config").unwrap(), Part::CONFIG);
         assert!(Part::parse_list("everything").is_err());
     }
 

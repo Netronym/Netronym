@@ -86,7 +86,6 @@ export function App() {
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/backup" element={<BackupPage />} />
         <Route path="tools/dns-client" element={<DnsClientPage />} />
-        <Route path="apps" element={<Navigate to="/settings?tab=record-types" replace />} />
         <Route path="admin/users" element={<UsersPage />} />
         <Route path="admin/roles" element={<RolesPage />} />
         <Route path="admin/sessions" element={<SessionsPage />} />

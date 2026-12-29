@@ -26,7 +26,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .layer(axum::extract::DefaultBodyLimit::max(256 << 20));
     OpenApiRouter::new()
         .routes(routes!(list_apps))
-        .routes(routes!(get_app, install_app_compat, reset_app))
+        .routes(routes!(get_app, reset_app))
         .routes(routes!(get_config, set_config, clear_config))
         .routes(routes!(list_files))
         .merge(uploads)
@@ -72,21 +72,6 @@ async fn get_app(
     Path(name): Path<String>,
 ) -> ApiResult<Json<AppInfo>> {
     require_view(&auth)?;
-    Ok(Json(s.server()?.apps.get(&name).await?))
-}
-
-/// Deprecated: does nothing; every app of the build runs. Will be removed. Returns the app
-/// (404 for a name not in this build).
-#[utoipa::path(put, path = "/apps/{name}", tag = "apps", params(("name" = String, Path)),
-    responses((status = 200, body = AppInfo), (status = 401, body = ErrorBody),
-        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)),
-    security(("session" = []), ("token" = [])))]
-async fn install_app_compat(
-    State(s): State<Arc<ApiState>>,
-    auth: Auth,
-    Path(name): Path<String>,
-) -> ApiResult<Json<AppInfo>> {
-    auth.require(Section::Apps, Access::Modify)?;
     Ok(Json(s.server()?.apps.get(&name).await?))
 }
 

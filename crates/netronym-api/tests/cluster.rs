@@ -358,19 +358,13 @@ hosts_files = []
 
     let cfg = gather(&a.client.state).await.unwrap();
     assert_eq!(hash(&cfg), hash(&gather(&a.client.state).await.unwrap()));
-    // Every app is listed, configured or not: a secondary of the previous version deletes the
-    // files of the apps that are not (the Geo databases). Only an unconfigured Zone Alias is
-    // left out; that version would install it with its old example default.
+    // Only configured apps are shared.
     let listed = |cfg: &netronym_api::clustersync::SharedConfig, name: &str| {
-        cfg.apps
-            .iter()
-            .find(|x| x.name == name)
-            .map(|x| x.config.is_some())
+        cfg.apps.iter().any(|x| x.name == name)
     };
-    assert_eq!(listed(&cfg, "What Is My Dns"), Some(true));
-    assert_eq!(listed(&cfg, "Geo Distance"), Some(false));
-    assert_eq!(listed(&cfg, "Failover"), Some(false));
-    assert_eq!(listed(&cfg, "Zone Alias"), None);
+    assert!(listed(&cfg, "What Is My Dns"));
+    assert!(!listed(&cfg, "Failover"));
+    assert!(!listed(&cfg, "Zone Alias"));
     let changed = apply(&b.client.state, cfg.clone()).await.unwrap();
     assert_eq!(changed, ["settings", "filtering", "users", "apps"]);
     let file = b.file();
@@ -414,11 +408,7 @@ hosts_files = []
     let (_, app) = b.call("GET", "/apps/What%20Is%20My%20Dns", None).await;
     assert_eq!(app["configured"], false, "the configuration was cleared");
     let after = gather(&a.client.state).await.unwrap();
-    assert_eq!(
-        listed(&after, "What Is My Dns"),
-        Some(false),
-        "still listed"
-    );
+    assert!(!listed(&after, "What Is My Dns"), "no longer shared");
     assert!(!b.file().contains("maximum_entries"));
     let (_, users) = b.call("GET", "/admin/users", None).await;
     assert!(!users.to_string().contains("carol"));

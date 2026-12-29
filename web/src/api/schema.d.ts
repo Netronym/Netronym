@@ -163,11 +163,7 @@ export interface paths {
         };
         /** One app. Needs Apps view or Zones view. */
         get: operations["get_app"];
-        /**
-         * Deprecated: does nothing; every app of the build runs. Will be removed. Returns the app
-         *     (404 for a name not in this build).
-         */
-        put: operations["install_app_compat"];
+        put?: never;
         post?: never;
         /**
          * Resets an app: deletes its folder (configuration and files). An app of this build keeps
@@ -2194,11 +2190,6 @@ export interface components {
             description: string;
             /** @description Why the app is not running, if it failed to start. */
             error?: string | null;
-            /**
-             * @description Deprecated, always true (every app of the build runs); kept for compatibility for one
-             *     release.
-             */
-            installed: boolean;
             /** @description The app's name; for a folder of an app not in this build, the folder's name. */
             name: string;
             /** @description Not offered for new APP records in the web UI; existing records keep working. */
@@ -5023,51 +5014,6 @@ export interface operations {
         };
     };
     get_app: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppInfo"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    install_app_compat: {
         parameters: {
             query?: never;
             header?: never;

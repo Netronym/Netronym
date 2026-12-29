@@ -26,11 +26,6 @@ test("record types: APP record forms, settings, files", async ({ page }) => {
   const main = page.getByRole("main");
   const dialog = page.getByRole("dialog");
 
-  // The old Apps page is the Record types tab of the settings.
-  await page.goto("/apps");
-  await expect(page).toHaveURL(/tab=record-types/);
-  await expect(page.getByRole("link", { name: "Apps", exact: true })).toHaveCount(0);
-
   // What is my DNS needs no setup.
   await page.getByRole("link", { name: "Zones" }).click();
   await page.getByRole("button", { name: "Add a zone" }).click();

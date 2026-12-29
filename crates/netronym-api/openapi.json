@@ -1000,73 +1000,6 @@
           }
         ]
       },
-      "put": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "Deprecated: does nothing; every app of the build runs. Will be removed. Returns the app\n(404 for a name not in this build).",
-        "operationId": "install_app_compat",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppInfo"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      },
       "delete": {
         "tags": [
           "apps"
@@ -11684,7 +11617,6 @@
           "name",
           "version",
           "description",
-          "installed",
           "available",
           "configured",
           "retired",
@@ -11721,10 +11653,6 @@
               "null"
             ],
             "description": "Why the app is not running, if it failed to start."
-          },
-          "installed": {
-            "type": "boolean",
-            "description": "Deprecated, always true (every app of the build runs); kept for compatibility for one\nrelease."
           },
           "name": {
             "type": "string",

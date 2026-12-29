@@ -414,37 +414,6 @@ fn anonymized_clients() {
 }
 
 #[test]
-fn old_databases_get_the_new_columns() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let c = rusqlite::Connection::open(dir.path().join("querylog.db")).unwrap();
-        c.execute_batch(
-            "CREATE TABLE queries (id INTEGER PRIMARY KEY, time INTEGER NOT NULL,
-             client TEXT NOT NULL, client_name TEXT, grp TEXT, protocol TEXT NOT NULL,
-             qname TEXT NOT NULL, qtype TEXT NOT NULL, rcode TEXT NOT NULL, kind TEXT NOT NULL,
-             reason TEXT, rule TEXT, list INTEGER, service TEXT, answer TEXT,
-             elapsed_us INTEGER NOT NULL);
-             INSERT INTO queries (time, client, protocol, qname, qtype, rcode, kind, elapsed_us)
-             VALUES (1, '192.0.2.1', 'udp', 'old.test', 'A', 'NOERROR', 'recursive', 5);",
-        )
-        .unwrap();
-    }
-    let s = Stats::open(dir.path(), Settings::default()).unwrap();
-    s.record(Entry {
-        upstream: Some("192.0.2.53".into()),
-        ..entry(now_ms(), "192.0.2.1", "new.test", Kind::Recursive)
-    });
-    s.flush();
-    let rows = s.search(&Search::default()).unwrap().entries;
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].upstream.as_deref(), Some("192.0.2.53"));
-    assert_eq!(
-        (rows[1].qname.as_str(), rows[1].upstream.as_deref()),
-        ("old.test", None)
-    );
-}
-
-#[test]
 fn blocked_clients_upstreams_ranges_and_activity() {
     let dir = tempfile::tempdir().unwrap();
     let s = Stats::open(dir.path(), Settings::default()).unwrap();
