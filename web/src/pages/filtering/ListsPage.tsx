@@ -1,7 +1,7 @@
-import { ActionIcon, Badge, Button, Group, Modal, Popover, SegmentedControl, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, Group, Modal, NumberInput, Popover, SegmentedControl, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useDisclosure } from "@mantine/hooks";
-import { IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconHeartbeat, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -9,9 +9,10 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
+import { ListHealthModal } from "../../components/ListHealthModal";
 import { PreviewButton } from "../../components/PreviewButton";
 import { listLabel } from "../../components/FilterListPicker";
-import { listUpdateBody } from "../../components/lists";
+import { healthBadges, listUpdateBody, spanLabel } from "../../components/lists";
 import { SuspectsCard } from "../../components/SuspectsCard";
 import { confirmDelete, showError, showSaved, when } from "../../components/util";
 
@@ -107,9 +108,36 @@ export function ListsPage() {
   const [opened, { open, close }] = useDisclosure();
   const [editing, setEditing] = useState<List | null>(null);
   const [params, setParams] = useSearchParams();
-  const failedOnly = params.get("failed") === "1";
+  const days = [1, 7, 30].includes(Number(params.get("days"))) ? Number(params.get("days")) : 7;
+  const filter = params.get("failed") === "1" ? "failed" : params.get("stale") === "1" ? "stale" : params.get("idle") === "1" ? "idle" : "all";
+  const health = useQuery({
+    queryKey: ["lists-health", days],
+    queryFn: () => unwrap(api.GET("/filtering/lists/health", { params: { query: { days, node: "cluster" } } })),
+    refetchInterval: 60_000,
+  });
+  const healthById = new Map((health.data?.lists ?? []).map((h) => [h.list_id, h]));
+  const span = spanLabel(days);
   const failedCount = (lists.data ?? []).filter((l) => l.error).length;
-  const shown = (lists.data ?? []).filter((l) => !failedOnly || l.error);
+  const staleCount = (lists.data ?? []).filter((l) => healthById.get(l.id)?.stale_since).length;
+  const idleCount = (lists.data ?? []).filter((l) => healthById.get(l.id)?.idle).length;
+  const shown = (lists.data ?? []).filter(
+    (l) => filter === "all" || (filter === "failed" && l.error) || (filter === "stale" && healthById.get(l.id)?.stale_since) || (filter === "idle" && healthById.get(l.id)?.idle),
+  );
+  const setView = (change: { days?: number; filter?: string }) => {
+    const f = change.filter ?? filter;
+    const d = change.days ?? days;
+    const next: Record<string, string> = {};
+    if (f === "failed") next.failed = "1";
+    if (f === "stale") next.stale = "1";
+    if (f === "idle") next.idle = "1";
+    if (d !== 7) next.days = String(d);
+    setParams(next, { replace: true });
+  };
+  const [healthOf, setHealthOf] = useState<List | null>(null);
+  const listName = (id: number) => {
+    const l = (lists.data ?? []).find((x) => x.id === id);
+    return l ? listLabel(l) : `#${id}`;
+  };
   const trial = useQuery({
     queryKey: ["lists-trial"],
     queryFn: () => unwrap(api.GET("/filtering/lists/trial")),
@@ -117,12 +145,13 @@ export function ListsPage() {
     refetchInterval: 30_000,
   });
   const form = useForm({
-    initialValues: { name: "", url: "", kind: "block" as "block" | "allow", mode: "enforce" as "enforce" | "trial", enabled: true, comment: "" },
+    initialValues: { name: "", url: "", kind: "block" as "block" | "allow", mode: "enforce" as "enforce" | "trial", enabled: true, comment: "", stale: "" as number | "" },
     validate: { url: (v) => (v.trim() ? null : t("Enter a URL or a file path")) },
   });
   const changed = () => {
     void qc.invalidateQueries({ queryKey: ["lists"] });
     void qc.invalidateQueries({ queryKey: ["lists-trial"] });
+    void qc.invalidateQueries({ queryKey: ["lists-health"] });
     void qc.invalidateQueries({ queryKey: ["filtering"] });
   };
   const formBody = (v: typeof form.values) => ({
@@ -132,6 +161,7 @@ export function ListsPage() {
     mode: v.kind === "allow" ? ("enforce" as const) : v.mode,
     enabled: v.enabled,
     comment: v.comment.trim() || null,
+    stale_after_days: v.stale === "" ? null : v.stale,
   });
   const save = useMutation({
     mutationFn: async (v: typeof form.values) => {
@@ -195,8 +225,8 @@ export function ListsPage() {
     setEditing(l);
     form.setValues(
       l
-        ? { name: l.name ?? "", url: l.url, kind: l.kind ?? "block", mode: l.mode ?? "enforce", enabled: l.enabled ?? true, comment: l.comment ?? "" }
-        : { name: "", url: "", kind: "block", mode: "enforce", enabled: true, comment: "" },
+        ? { name: l.name ?? "", url: l.url, kind: l.kind ?? "block", mode: l.mode ?? "enforce", enabled: l.enabled ?? true, comment: l.comment ?? "", stale: l.stale_after_days ?? "" }
+        : { name: "", url: "", kind: "block", mode: "enforce", enabled: true, comment: "", stale: "" },
     );
     open();
   };
@@ -225,17 +255,31 @@ export function ListsPage() {
           )
         }
       />
-      {(failedCount > 0 || failedOnly) && (
+      <Group mb="sm" gap="md">
+        {(failedCount > 0 || staleCount > 0 || idleCount > 0 || filter !== "all") && (
+          <SegmentedControl
+            value={filter}
+            onChange={(v) => setView({ filter: v })}
+            data={[
+              { value: "all", label: t("All ({{n}})", { n: lists.data?.length ?? 0 }) },
+              { value: "failed", label: t("Failed ({{n}})", { n: failedCount }) },
+              { value: "stale", label: t("Stale ({{n}})", { n: staleCount }) },
+              { value: "idle", label: t("No matches ({{n}})", { n: idleCount }) },
+            ]}
+          />
+        )}
         <SegmentedControl
-          mb="sm"
-          value={failedOnly ? "failed" : "all"}
-          onChange={(v) => setParams(v === "failed" ? { failed: "1" } : {}, { replace: true })}
+          size="xs"
+          value={String(days)}
+          onChange={(v) => setView({ days: Number(v) })}
+          aria-label={t("Window for hits")}
           data={[
-            { value: "all", label: t("All ({{n}})", { n: lists.data?.length ?? 0 }) },
-            { value: "failed", label: t("Failed ({{n}})", { n: failedCount }) },
+            { value: "1", label: spanLabel(1) },
+            { value: "7", label: spanLabel(7) },
+            { value: "30", label: spanLabel(30) },
           ]}
         />
-      )}
+      </Group>
       <Table.ScrollContainer minWidth={760}>
         <Table striped highlightOnHover>
           <Table.Thead>
@@ -244,12 +288,16 @@ export function ListsPage() {
               <Table.Th>{t("Name")}</Table.Th>
               <Table.Th>{t("Kind")}</Table.Th>
               <Table.Th>{t("Rules")}</Table.Th>
+              <Table.Th>{t("Hits ({{span}})", { span })}</Table.Th>
               <Table.Th>{t("Updated")}</Table.Th>
               <Table.Th />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {shown.map((l) => (
+            {shown.map((l) => {
+              const h = healthById.get(l.id);
+              const badges = healthBadges(h, days, listName);
+              return (
               <Table.Tr key={l.id}>
                 <Table.Td>
                   <Switch checked={l.enabled ?? true} disabled={!modify} onChange={() => toggle.mutate(l)} aria-label={t("Enabled")} />
@@ -262,6 +310,17 @@ export function ListsPage() {
                     {l.url}
                   </Text>
                   {l.comment && <Text size="xs">{l.comment}</Text>}
+                  {badges.length > 0 && (
+                    <Group gap={4} mt={2}>
+                      {badges.map((b) => (
+                        <Tooltip key={b.key} label={b.tooltip} multiline w={280}>
+                          <Badge color={b.color} variant="light" data-testid={`badge-${b.key}`}>
+                            {b.label}
+                          </Badge>
+                        </Tooltip>
+                      ))}
+                    </Group>
+                  )}
                   {l.mode === "trial" && <TrialStats
                       stats={stats.get(l.id)}
                       onEnforce={modify ? () => enforce.mutate(l) : undefined}
@@ -285,32 +344,78 @@ export function ListsPage() {
                     )}
                   </Group>
                 </Table.Td>
-                <Table.Td>{l.rule_lines.toLocaleString()}</Table.Td>
-                <Table.Td>{when(l.updated)}</Table.Td>
                 <Table.Td>
-                  {modify && (
-                    <Group gap={4} justify="flex-end" wrap="nowrap">
-                      <Tooltip label={t("Update now")}>
-                        <ActionIcon variant="subtle" loading={refresh.isPending && refresh.variables === l.id} onClick={() => refresh.mutate(l.id)} aria-label={t("Update now")}>
-                          <IconRefresh size={16} />
-                        </ActionIcon>
-                      </Tooltip>
-                      <ActionIcon variant="subtle" onClick={() => edit(l)} aria-label={t("Edit")}>
-                        <IconPencil size={16} />
-                      </ActionIcon>
-                      {can("filtering", "delete") && (
-                        <ActionIcon variant="subtle" color="red" onClick={() => confirmDelete(l.name ?? l.url, () => remove.mutate(l.id))} aria-label={t("Delete")}>
-                          <IconTrash size={16} />
-                        </ActionIcon>
-                      )}
-                    </Group>
+                  {l.rule_lines.toLocaleString()}
+                  {h?.loaded && (
+                    <Text size="xs" c="dimmed">
+                      {t("{{n}} unique", { n: h.unique_rules.toLocaleString() })}
+                    </Text>
                   )}
                 </Table.Td>
+                <Table.Td data-testid={`hits-${l.id}`}>
+                  {l.mode === "trial" || !h?.loaded ? (
+                    "—"
+                  ) : (
+                    <>
+                      {h.hits.toLocaleString()}
+                      {h.hits > 0 && (
+                        <Text size="xs" c="dimmed">
+                          {t("{{n}} only here", { n: h.sole_hits.toLocaleString() })}
+                        </Text>
+                      )}
+                    </>
+                  )}
+                </Table.Td>
+                <Table.Td>{when(l.updated)}</Table.Td>
+                <Table.Td>
+                  <Group gap={4} justify="flex-end" wrap="nowrap">
+                    {h && (
+                      <Tooltip label={t("Health")}>
+                        <ActionIcon variant="subtle" onClick={() => setHealthOf(l)} aria-label={t("Health")}>
+                          <IconHeartbeat size={16} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                    {modify && (
+                      <>
+                        <Tooltip label={t("Update now")}>
+                          <ActionIcon variant="subtle" loading={refresh.isPending && refresh.variables === l.id} onClick={() => refresh.mutate(l.id)} aria-label={t("Update now")}>
+                            <IconRefresh size={16} />
+                          </ActionIcon>
+                        </Tooltip>
+                        <ActionIcon variant="subtle" onClick={() => edit(l)} aria-label={t("Edit")}>
+                          <IconPencil size={16} />
+                        </ActionIcon>
+                        {can("filtering", "delete") && (
+                          <ActionIcon variant="subtle" color="red" onClick={() => confirmDelete(l.name ?? l.url, () => remove.mutate(l.id))} aria-label={t("Delete")}>
+                            <IconTrash size={16} />
+                          </ActionIcon>
+                        )}
+                      </>
+                    )}
+                  </Group>
+                </Table.Td>
               </Table.Tr>
-            ))}
+              );
+            })}
           </Table.Tbody>
         </Table>
       </Table.ScrollContainer>
+      {(health.data?.unreachable_nodes?.length ?? 0) > 0 && (
+        <Text size="xs" c="dimmed" mt="xs">
+          {t("Hits do not include {{nodes}}: not reachable.", { nodes: health.data?.unreachable_nodes?.join(", ") })}
+        </Text>
+      )}
+      {healthOf && healthById.get(healthOf.id) && (
+        <ListHealthModal
+          list={healthOf}
+          health={healthById.get(healthOf.id)!}
+          days={days}
+          lists={lists.data ?? []}
+          healthOf={(id) => healthById.get(id)}
+          onClose={() => setHealthOf(null)}
+        />
+      )}
       {lists.data?.length === 0 && (
         <Text c="dimmed" ta="center" mt="xl">
           {t("No filter lists yet.")}
@@ -354,6 +459,14 @@ export function ListsPage() {
               </Stack>
             )}
             <TextInput label={t("Comment")} {...form.getInputProps("comment")} />
+            <NumberInput
+              label={t("Stale after (days)")}
+              description={t("Downloaded lists only. Empty: the default ({{n}} days); 0: never.", { n: health.data?.stale_after_days ?? 30 })}
+              min={0}
+              max={3650}
+              allowDecimal={false}
+              {...form.getInputProps("stale")}
+            />
             <Switch label={t("Enabled")} {...form.getInputProps("enabled", { type: "checkbox" })} />
             <Group justify="flex-end">
               <PreviewButton

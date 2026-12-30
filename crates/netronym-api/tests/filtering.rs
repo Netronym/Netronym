@@ -1417,6 +1417,231 @@ mode = \"trial\"
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn list_health() {
+    let config = format!(
+        "{CONFIG}
+[[filtering.filter_list]]
+id = 2
+name = \"Two\"
+url = \"lists/two.txt\"
+
+[[filtering.filter_list]]
+id = 3
+name = \"Three\"
+url = \"lists/three.txt\"
+"
+    );
+    let e = Env::with_files(
+        &config,
+        &[
+            ("lists/local.txt", "||only1.test^\n"),
+            ("lists/two.txt", "||shared.test^\n||only2.test^\n"),
+            ("lists/three.txt", "||shared.test^\n"),
+        ],
+    )
+    .await;
+    let addr = common::ADDR;
+    for name in ["shared.test.", "shared.test.", "only2.test."] {
+        assert_eq!(e.resolve(name, addr).await, ["0.0.0.0"], "{name}");
+    }
+    e.pipeline.stats().unwrap().flush();
+
+    let (status, h) = e.call("GET", "/filtering/lists/health?days=1", None).await;
+    assert_eq!(status, StatusCode::OK, "{h}");
+    assert_eq!(
+        (h["days"].clone(), h["stale_after_days"].clone()),
+        (json!(1), json!(30))
+    );
+    let l = |id: usize| h["lists"][id - 1].clone();
+    assert_eq!(
+        (l(1)["list_id"].clone(), l(3)["list_id"].clone()),
+        (json!(1), json!(3))
+    );
+    assert_eq!(
+        (l(2)["hits"].clone(), l(2)["sole_hits"].clone()),
+        (json!(3), json!(1)),
+        "{h}"
+    );
+    assert_eq!(
+        (l(3)["hits"].clone(), l(3)["sole_hits"].clone()),
+        (json!(2), json!(0)),
+        "{h}"
+    );
+    assert_eq!(l(1)["hits"], 0);
+    assert_eq!(
+        l(3)["covered_by"],
+        json!({"list_id": 2, "percent": 100}),
+        "{h}"
+    );
+    assert_eq!(l(2)["unique_rules"], 1);
+    assert_eq!(l(2)["rules"], 2);
+    assert_eq!(l(2)["overlaps"], json!([{"list_id": 3, "rules": 1}]));
+    assert!(l(2).get("covered_by").is_none(), "{h}");
+    assert!(h["counted_since"].is_string(), "{h}");
+    assert!(
+        h["lists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["idle"] == false),
+        "just loaded: {h}"
+    );
+    for days in ["0", "91"] {
+        let (status, _) = e
+            .call("GET", &format!("/filtering/lists/health?days={days}"), None)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "days={days}");
+    }
+
+    // Top rules: list 3 is credited although list 2 was the one reported.
+    let (status, t) = e
+        .call("GET", "/filtering/lists/3/top-rules?days=1", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    assert_eq!(t["query_log"], true);
+    assert_eq!(
+        t["rules"],
+        json!([{"rule": "||shared.test^", "count": 2}]),
+        "{t}"
+    );
+    let (_, t) = e
+        .call("GET", "/filtering/lists/2/top-rules?days=1&limit=1", None)
+        .await;
+    assert_eq!(
+        t["rules"],
+        json!([{"rule": "||shared.test^", "count": 2}]),
+        "{t}"
+    );
+    let (status, _) = e.call("GET", "/filtering/lists/99/top-rules", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A list whose content has not changed for 40 days raises a message.
+    let url = "http://127.0.0.1:9/stale.txt";
+    let (status, added) = e
+        .call(
+            "POST",
+            "/filtering/lists",
+            Some(json!({"name": "Old", "url": url})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{added}");
+    let id = added["id"].as_u64().unwrap();
+    let now = jiff::Timestamp::now().as_second();
+    std::fs::write(
+        e.data_dir.join(format!("filters/{id}.txt")),
+        "||old.test^\n",
+    )
+    .unwrap();
+    std::fs::write(
+        e.data_dir.join(format!("filters/{id}.json")),
+        json!({"source": url, "checked": now, "updated": now - 40 * 86_400}).to_string(),
+    )
+    .unwrap();
+    let stale = |v: &Value| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["code"] == "filter_list_stale")
+            .cloned()
+    };
+    let (_, v) = e.call("GET", "/messages", None).await;
+    let m = stale(&v).unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(m["level"], "info");
+    assert!(
+        m["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Filter list Old has not changed since "),
+        "{m}"
+    );
+    assert_eq!(m["link"], "/filtering/lists?stale=1");
+    let (_, h) = e.call("GET", "/filtering/lists/health", None).await;
+    let old = h["lists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["list_id"] == id)
+        .unwrap();
+    assert!(old["stale_since"].is_string(), "{old}");
+
+    let (status, _) = e
+        .call(
+            "PUT",
+            &format!("/filtering/lists/{id}"),
+            Some(json!({"name": "Old", "url": url, "stale_after_days": 0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, v) = e.call("GET", "/messages", None).await;
+    assert!(stale(&v).is_none(), "{v}");
+    let (status, _) = e
+        .call(
+            "PATCH",
+            "/filtering",
+            Some(json!({"stale_after_days": 4000})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, o) = e
+        .call("PATCH", "/filtering", Some(json!({"stale_after_days": 10})))
+        .await;
+    assert_eq!(
+        (status, o["stale_after_days"].clone()),
+        (StatusCode::OK, json!(10))
+    );
+    assert!(e.file().contains("stale_after_days = 10"), "{}", e.file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_health_needs_filtering_view() {
+    let e = Env::new(CONFIG).await;
+    let (s, r) = e
+        .call(
+            "PATCH",
+            "/admin/roles/Everyone",
+            Some(json!({"permissions": {"dashboard": ["view"]}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, r) = e
+        .call(
+            "POST",
+            "/admin/roles",
+            Some(json!({"name": "Watchers", "permissions": {"dashboard": ["view"]}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let (s, r) = e
+        .call(
+            "POST",
+            "/admin/users",
+            Some(
+                json!({"username": "wanda", "password": "wanda password", "groups": ["Watchers"]}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let login = e
+        .client
+        .send(
+            common::ADDR,
+            "POST",
+            "/session",
+            None,
+            Some(json!({"username": "wanda", "password": "wanda password", "cookie": false})),
+        )
+        .await;
+    let token = login.body["token"].as_str().unwrap().to_string();
+    for path in ["/filtering/lists/health", "/filtering/lists/1/top-rules"] {
+        let r = e
+            .client
+            .send(common::ADDR, "GET", path, Some(&token), None)
+            .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
 const PREVIEW_CONFIG: &str = r#"
 listen = ["127.0.0.1:5300"]
 data_dir = "data"
@@ -1465,6 +1690,7 @@ fn logged(
         reason: None,
         rule: None,
         list: None,
+        also_lists: Vec::new(),
         upstream: None,
         dnssec: None,
         service: None,

@@ -5,6 +5,7 @@
 //! [filtering]
 //! update_interval_hours = 24       # how often lists are checked; 0: only on request
 //! max_list_size_mb = 256           # larger downloads fail
+//! stale_after_days = 30            # message for downloaded lists unchanged this long; 0: never
 //! hosts_files = ["/etc/hosts"]     # answered by the filter (default: /etc/hosts); [] for none
 //! rules = ["||ads.example^"]       # global settings: see netronym-filter's Policy
 //!
@@ -29,7 +30,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -55,6 +56,13 @@ pub struct FilteringSection {
         skip_serializing_if = "is_default_max_size"
     )]
     pub max_list_size_mb: u64,
+    /// A downloaded list whose content hasn't changed for this many days raises a message; 0:
+    /// never.
+    #[serde(
+        default = "default_stale_days",
+        skip_serializing_if = "is_default_stale_days"
+    )]
+    pub stale_after_days: u32,
     /// `None`: the system's hosts file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts_files: Option<Vec<PathBuf>>,
@@ -90,6 +98,7 @@ impl Default for FilteringSection {
         FilteringSection {
             update_interval_hours: default_interval(),
             max_list_size_mb: default_max_size(),
+            stale_after_days: default_stale_days(),
             hosts_files: None,
             lists: Vec::new(),
             block_firefox_doh: false,
@@ -105,6 +114,14 @@ fn default_interval() -> u32 {
 
 fn default_max_size() -> u64 {
     256
+}
+
+fn default_stale_days() -> u32 {
+    30
+}
+
+fn is_default_stale_days(v: &u32) -> bool {
+    *v == default_stale_days()
 }
 
 fn is_default_interval(v: &u32) -> bool {
@@ -143,6 +160,9 @@ pub struct FilterListConfig {
     /// A note for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// Overrides `[filtering] stale_after_days` for this list; 0: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_after_days: Option<u32>,
 }
 
 fn is_enforce(m: &ListMode) -> bool {
@@ -185,7 +205,7 @@ impl FilteringSection {
     }
 }
 
-fn is_remote(url: &str) -> bool {
+pub fn is_remote(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
@@ -249,6 +269,10 @@ pub struct ListMeta {
     /// The last refresh's error, if it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Unix seconds since the list's rules have been in use: the first download, enabling it,
+    /// or a change of URL, kind or mode.
+    #[serde(default)]
+    pub loaded_since: u64,
 }
 
 /// The outcome of refreshing one list.
@@ -337,6 +361,15 @@ impl ListStore {
         serde_json::from_str(&text).ok()
     }
 
+    /// Notes that list `l`'s rules came into use now (it was enabled, or its URL, kind or mode
+    /// changed), if a copy of it is stored.
+    pub fn mark_loaded(&self, l: &FilterListConfig) {
+        if let Some(mut meta) = self.meta(l.id).filter(|m| m.source == l.url) {
+            meta.loaded_since = now_secs();
+            self.save_meta(l.id, &meta);
+        }
+    }
+
     /// The cached copies, by id (empty for lists never downloaded).
     /// The cached copies of the enabled lists (disabled lists are not read: no rules use them).
     pub fn cached(&self) -> BTreeMap<u32, String> {
@@ -353,10 +386,22 @@ impl ListStore {
     }
 
     fn write_atomic(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
+        static WRITES: AtomicU64 = AtomicU64::new(0);
         std::fs::create_dir_all(&self.dir)?;
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        std::fs::write(&tmp, data)?;
-        std::fs::rename(&tmp, path)
+        // A name of its own per write: `1.txt` and `1.json` shared `1.tmp<pid>` once, and two
+        // refreshes of one list (the API's and the updater's) could swap their contents.
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(
+            ".tmp{}-{}",
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = path.with_file_name(name);
+        let result = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
 
     fn save_meta(&self, id: u32, meta: &ListMeta) {
@@ -516,6 +561,9 @@ impl ListStore {
                             meta.etag = validators.etag;
                             meta.last_modified = validators.last_modified;
                             meta.updated = meta.checked;
+                            if meta.loaded_since == 0 {
+                                meta.loaded_since = meta.checked;
+                            }
                             meta.rule_lines = parsed.rule_lines;
                             meta.title = parsed.title;
                             meta.checksum = parsed.checksum;
@@ -754,6 +802,16 @@ impl std::ops::Deref for StoreRef {
 
 const PAUSES_FILE: &str = "pauses.json";
 
+/// What the compiled lists depend on: the section without the staleness thresholds.
+fn build_inputs(s: &FilteringSection) -> FilteringSection {
+    let mut s = s.clone();
+    s.stale_after_days = 0;
+    for l in &mut s.lists {
+        l.stale_after_days = None;
+    }
+    s
+}
+
 /// The current filtering state, rebuilt when lists or hosts files change.
 #[derive(Debug)]
 pub struct FilterService {
@@ -975,8 +1033,17 @@ impl FilterService {
     /// lists not downloaded yet are fetched by the updater right away. On an error nothing
     /// changes.
     pub fn reconfigure(&self, section: FilteringSection) -> Result<bool, String> {
-        if self.config().0 == section {
+        let old = self.config();
+        if old.0 == section {
             return Ok(false);
+        }
+        if build_inputs(&old.0) == build_inputs(&section) {
+            // Only the staleness thresholds changed: the compiled lists stay.
+            let _one = self.rebuilding.lock().unwrap_or_else(|e| e.into_inner());
+            let store = ListStore::new(&self.data_dir, &section)?;
+            let mut config = self.config.write().unwrap_or_else(|e| e.into_inner());
+            *config = Arc::new((section, store));
+            return Ok(true);
         }
         let store = ListStore::new(&self.data_dir, &section)?;
         validate_upstreams(&section.config)?;
@@ -994,6 +1061,15 @@ impl FilterService {
         };
         let old_lists = old_config.0.lists.clone();
         self.trial.config_changed(&old_lists, &new_lists);
+        let store = self.store();
+        for l in new_lists.iter().filter(|l| l.enabled) {
+            let was_active = old_lists.iter().any(|o| {
+                o.id == l.id && o.enabled && o.url == l.url && o.kind == l.kind && o.mode == l.mode
+            });
+            if !was_active {
+                store.mark_loaded(l);
+            }
+        }
         drop(old);
         if let Some(f) = RETURN_FREED_MEMORY.get() {
             f();

@@ -49,6 +49,10 @@ pub const EVENTS: &[(&str, &str)] = &[
         "filter_list_duplicates",
         "Filter lists are downloaded twice",
     ),
+    (
+        "filter_list_stale",
+        "A filter list has not changed for a long time",
+    ),
     ("low_disk", "Low disk space"),
     ("low_memory", "Low memory"),
     ("rate_limited", "Clients are rate limited"),

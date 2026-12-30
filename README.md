@@ -40,6 +40,7 @@ Pi-hole installations.
   - AdGuard-syntax block and allow lists, kept up to date;
   - custom rules, DNS rewrites and hosts files;
   - trial lists that count what they would block before you enforce them, and over-blocking suspects (names retried or allowed right after a block);
+  - list health: hits per list and rule, overlap, lists that never match, and stale lists;
   - a preview of any filtering change against the last hours of real queries: what would be newly blocked, newly allowed or answered differently, by name and client;
   - blocked services with pause schedules, and safe search;
   - timed pauses for everyone, a group or a client (they survive restarts and apply cluster-wide);

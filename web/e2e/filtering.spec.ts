@@ -516,3 +516,53 @@ test("a rule change can be previewed against the query log", async ({ page }) =>
   const saved = await page.request.get("/api/v1/filtering/rules");
   expect(JSON.stringify(await saved.json())).not.toContain("preview.e2e.example.net");
 });
+
+test("list health shows hits, overlap and top rules", async ({ page }) => {
+  test.skip(!process.env.NETRONYM_CONFIG, "needs the server's configuration directory");
+  const dir = path.dirname(process.env.NETRONYM_CONFIG ?? "");
+  fs.writeFileSync(path.join(dir, "health-a.txt"), "||health.e2e.example.net^\n||only-a.e2e.example.net^\n");
+  fs.writeFileSync(path.join(dir, "health-b.txt"), "||health.e2e.example.net^\n");
+  await login(page);
+  const add = async (name: string, url: string) => {
+    const r = await page.request.post("/api/v1/filtering/lists", { data: { name, url } });
+    expect(r.status()).toBe(201);
+    return (await r.json()).id as number;
+  };
+  const idA = await add("Health A", "health-a.txt");
+  const idB = await add("Health B", "health-b.txt");
+
+  // Not under .test: those names are answered locally, not decided by the filter.
+  const answer = await page.request.post("/api/v1/tools/dns-query", { data: { server: "this", name: "health.e2e.example.net" } });
+  expect(answer.status()).toBe(200);
+
+  await page.getByRole("link", { name: "Filter lists" }).click();
+  const rowB = page.getByRole("row").filter({ hasText: "Health B" });
+  await expect(rowB).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        await page.reload();
+        const hits = Number.parseInt((await page.getByTestId(`hits-${idB}`).textContent({ timeout: 5000 }).catch(() => "")) ?? "", 10);
+        const covered = await rowB.getByText(/100% also in/).count();
+        return hits >= 1 && covered > 0;
+      },
+      { timeout: 25_000, intervals: [1000, 2000, 3000] },
+    )
+    .toBe(true);
+  await expect(page.getByTestId(`hits-${idA}`)).toContainText("1");
+
+  await rowB.getByRole("button", { name: "Health" }).click();
+  const dialog = page.getByRole("dialog", { name: "Health of Health B" });
+  await expect(dialog.getByTestId("list-overlap").getByRole("row").filter({ hasText: "Health A" })).toBeVisible();
+  await expect(dialog.getByTestId("list-top-rules").getByText("||health.e2e.example.net^")).toBeVisible({ timeout: 30_000 });
+  await expect(dialog.getByTestId("removal-suggested")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // By file name: row B's badge also says "Health A".
+  for (const file of ["health-a.txt", "health-b.txt"]) {
+    const row = page.getByRole("row").filter({ hasText: file });
+    await row.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+    await expect(row).toHaveCount(0);
+  }
+});

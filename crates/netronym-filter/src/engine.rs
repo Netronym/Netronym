@@ -86,6 +86,8 @@ impl<'a> Request<'a> {
 pub struct ListStats {
     /// Rules the engine uses.
     pub rules: usize,
+    /// Distinct rules this list holds; a rule written twice counts once.
+    pub held: usize,
     /// Lines that are not valid rules.
     pub invalid: usize,
     /// Valid rules that don't apply to DNS (browser-only modifiers or `$domain`).
@@ -99,9 +101,13 @@ pub struct ListStats {
 pub struct EngineStats {
     /// By list.
     pub lists: BTreeMap<ListId, ListStats>,
+    /// Rules both lists hold, with `a < b`; rules held by more than `MAX_PAIRED_HOLDERS`
+    /// lists aren't paired.
+    pub shared: BTreeMap<(ListId, ListId), usize>,
 }
 
 const MAX_ERRORS_KEPT: usize = 10;
+const MAX_PAIRED_HOLDERS: usize = 32;
 
 /// The rule index.
 #[derive(Debug, Default)]
@@ -303,6 +309,28 @@ impl Engine {
             }
         }
         drop(by_text);
+        let mut pairs: HashMap<(ListId, ListId), usize> = HashMap::new();
+        let mut holders: Vec<ListId> = Vec::new();
+        let host_lists = host_rules.iter().map(|r| (r.list, &r.also));
+        let net_lists = net_rules.iter().map(|r| (r.list, &r.also));
+        for (first, also) in host_lists.chain(net_lists) {
+            holders.clear();
+            holders.push(first);
+            holders.extend(also.iter().copied());
+            for &l in &holders {
+                let s = stats.lists.entry(l).or_default();
+                s.held += 1;
+            }
+            if (2..=MAX_PAIRED_HOLDERS).contains(&holders.len()) {
+                holders.sort_unstable();
+                for i in 0..holders.len() {
+                    for j in i + 1..holders.len() {
+                        *pairs.entry((holders[i], holders[j])).or_default() += 1;
+                    }
+                }
+            }
+        }
+        stats.shared = pairs.into_iter().collect();
         host_rules.shrink_to_fit();
         net_rules.shrink_to_fit();
         host_index.shrink_to_fit(|&e| hasher.hash(host_name(&host_rules, e)));
@@ -333,6 +361,42 @@ impl Engine {
     /// Counts by list.
     pub fn stats(&self) -> &EngineStats {
         &self.stats
+    }
+
+    /// For each text (same order), every list holding a rule with exactly that text, lowest id
+    /// first, or none. Linear in the rules; for reports, not the query path.
+    pub fn holders(&self, texts: &[&str]) -> Vec<Vec<ListId>> {
+        let wanted: HashMap<&str, usize> = texts.iter().enumerate().map(|(i, t)| (*t, i)).collect();
+        let mut out = vec![Vec::new(); texts.len()];
+        let host = self.host_rules.iter().map(|r| (&*r.text, r.list, &r.also));
+        let net = self.net_rules.iter().map(|r| (&*r.text, r.list, &r.also));
+        for (text, first, also) in host.chain(net) {
+            if let Some(&i) = wanted.get(text) {
+                out[i].push(first);
+                out[i].extend(also.iter().copied());
+                out[i].sort_unstable();
+            }
+        }
+        out
+    }
+
+    /// For each list, the rules no other list outside `trial` holds (a custom rule counts as
+    /// another list): a rule counts for its lone holder, or for every holder when `trial`
+    /// holds all of them. Linear in the rules; for reports, not the query path.
+    pub fn unique_rules(&self, trial: &HashSet<ListId>) -> BTreeMap<ListId, usize> {
+        let mut out: BTreeMap<ListId, usize> = BTreeMap::new();
+        let host = self.host_rules.iter().map(|r| (r.list, &r.also));
+        let net = self.net_rules.iter().map(|r| (r.list, &r.also));
+        for (first, also) in host.chain(net) {
+            let holders = std::iter::once(first).chain(also.iter().copied());
+            let mut enforced = holders.clone().filter(|l| !trial.contains(l));
+            match (enforced.next(), enforced.next()) {
+                (None, _) => holders.for_each(|l| *out.entry(l).or_default() += 1),
+                (Some(only), None) => *out.entry(only).or_default() += 1,
+                _ => {}
+            }
+        }
+        out
     }
 
     /// Number of rules in use (a rule in several lists counts once).
@@ -529,6 +593,42 @@ mod tests {
 
     fn texts<'a>(rules: impl IntoIterator<Item = &'a NetworkRule>) -> Vec<&'a str> {
         rules.into_iter().map(|r| &*r.text).collect()
+    }
+
+    #[test]
+    fn overlap_and_holders() {
+        let e = Engine::new([
+            (1, "||a^\n||s^\n||t^\n||a^"),
+            (2, "||s^\n||t^"),
+            (3, "||t^\n||c^"),
+        ]);
+        let held = |l: ListId| e.stats().lists[&l].held;
+        assert_eq!((held(1), held(2), held(3)), (3, 2, 2));
+        let unique = e.unique_rules(&HashSet::new());
+        assert_eq!(unique, BTreeMap::from([(1, 1), (3, 1)]));
+        // List 3 is a trial: ||t^ is still shared by 1 and 2, ||c^ is now only held by the
+        // trial, so it is unique to it; ||s^ is held by both enforced lists.
+        let unique = e.unique_rules(&HashSet::from([3]));
+        assert_eq!(unique, BTreeMap::from([(1, 1), (3, 1)]));
+        // Lists 2 and 3 are trials: ||s^ and ||t^ are held by 1 alone.
+        let unique = e.unique_rules(&HashSet::from([2, 3]));
+        assert_eq!(unique, BTreeMap::from([(1, 3), (3, 1)]));
+        let shared: Vec<_> = e.stats().shared.iter().map(|(k, v)| (*k, *v)).collect();
+        assert_eq!(shared, [((1, 2), 2), ((1, 3), 1), ((2, 3), 1)]);
+        assert_eq!(
+            e.holders(&["||t^", "||nope^", "||c^"]),
+            [vec![1, 2, 3], vec![], vec![3]]
+        );
+    }
+
+    #[test]
+    fn rules_in_many_lists_are_held_but_not_paired() {
+        let e = Engine::new((1..=33).map(|l| (l, "||wide^")));
+        assert!(e.stats().shared.is_empty());
+        assert_eq!(e.stats().lists[&7].held, 1);
+        assert!(e.unique_rules(&HashSet::new()).is_empty());
+        let e = Engine::new((1..=32).map(|l| (l, "||wide^")));
+        assert_eq!(e.stats().shared.len(), 32 * 31 / 2);
     }
 
     #[test]

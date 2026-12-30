@@ -882,6 +882,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/filtering/lists/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Hits, overlap, idleness and staleness of every filter list.
+         * @description `hits`: queries in the window decided (blocked, allowed or rewritten) by a rule the list
+         *     holds, where the list is one of the client's lists; every list holding the rule is credited.
+         *     `sole_hits`: those where no other list of the client holds the rule ("only here"). Counted
+         *     like the statistics (`[statistics]` on, the client's `statistics` policy). `idle`: an
+         *     enforced, loaded list with no hits, loaded and counted for the whole window. Hits and rule
+         *     counts are this node's, or the sum over every node with `node=cluster`.
+         */
+        get: operations["lists_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filtering/lists/merge-duplicates": {
         parameters: {
             query?: never;
@@ -954,6 +979,27 @@ export interface paths {
         post?: never;
         /** Removes a filter list, and its id from every group's and client's `lists`. */
         delete: operations["delete_list"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filtering/lists/{id}/top-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The rules of one filter list that decided the most logged queries in the window.
+         * @description Read from the query log (so it follows the query log's settings and retention). A rule
+         *     counts for every list that holds it, not only the one logged. A disabled list has none.
+         */
+        get: operations["top_rules"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2804,6 +2850,11 @@ export interface components {
             /** @description A trial list never blocks: it counts what it would have blocked. */
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
+            /**
+             * Format: int32
+             * @description Overrides `[filtering] stale_after_days` for this list; 0: never.
+             */
+            stale_after_days?: number | null;
             /** @description `http://`, `https://`, or a local path. */
             url: string;
         };
@@ -2816,6 +2867,12 @@ export interface components {
             max_list_size_mb?: number | null;
             /** @description The global protection switch. */
             protection?: boolean | null;
+            /**
+             * Format: int32
+             * @description Days of unchanged content after which a downloaded list raises a message (at most 3650);
+             *     0: never.
+             */
+            stale_after_days?: number | null;
             /** Format: int32 */
             update_interval_hours?: number | null;
         };
@@ -2841,6 +2898,11 @@ export interface components {
             paused_until?: string | null;
             /** @description The protection switch as configured. */
             protection: boolean;
+            /**
+             * Format: int32
+             * @description A downloaded list unchanged for this many days raises a message; 0: never.
+             */
+            stale_after_days: number;
             /**
              * Format: int32
              * @description How often lists are refreshed; 0: only on request.
@@ -3061,6 +3123,64 @@ export interface components {
          * @enum {string}
          */
         Level: "error" | "warning" | "info";
+        /** @description The list that holds most of another's rules. */
+        ListCover: {
+            /** Format: int32 */
+            list_id: number;
+            /**
+             * Format: int64
+             * @description The percent of the list's rules that this list holds (rounded down).
+             */
+            percent: number;
+        };
+        /** @description One list's health. */
+        ListHealth: {
+            covered_by?: null | components["schemas"]["ListCover"];
+            /**
+             * Format: int64
+             * @description Queries decided by a rule this list holds, in the window (every holder is credited).
+             */
+            hits: number;
+            /** @description Enforced, loaded and counted for the whole window, and no hits. */
+            idle: boolean;
+            /** Format: int32 */
+            list_id: number;
+            /** @description Enabled, and its rules are in the serving engine. The numbers below are 0 otherwise. */
+            loaded: boolean;
+            /**
+             * Format: date-time
+             * @description When the list's rules came into use.
+             */
+            loaded_since?: string | null;
+            /** @description Every other list sharing rules with this one, most shared first. */
+            overlaps: components["schemas"]["ListOverlap"][];
+            /**
+             * Format: int64
+             * @description Distinct rules the list holds.
+             */
+            rules: number;
+            /**
+             * Format: int64
+             * @description The hits where this was the only list of the client holding the rule.
+             */
+            sole_hits: number;
+            /**
+             * Format: int32
+             * @description Days of unchanged content before the list is stale (0: not checked).
+             */
+            stale_after_days: number;
+            /**
+             * Format: date-time
+             * @description Set when the list is stale: when its content last changed.
+             */
+            stale_since?: string | null;
+            /**
+             * Format: int64
+             * @description Rules no other enforced list holds (a custom rule counts as another list; a trial list
+             *     does not).
+             */
+            unique_rules: number;
+        };
         /** @description A filter list with what its last refresh found. */
         ListInfo: components["schemas"]["FilterListConfig"] & {
             /**
@@ -3090,6 +3210,28 @@ export interface components {
          * @enum {string}
          */
         ListMode: "enforce" | "trial";
+        /** @description Rules two lists share. */
+        ListOverlap: {
+            /** Format: int32 */
+            list_id: number;
+            /**
+             * Format: int64
+             * @description Rules both lists hold.
+             */
+            rules: number;
+        };
+        /** @description The rules that decided the most logged queries of a list. */
+        ListTopRules: {
+            /** Format: int32 */
+            days: number;
+            /** Format: int32 */
+            list_id: number;
+            /** @description Whether the query log is on (the rules are read from it). */
+            query_log: boolean;
+            rules: components["schemas"]["RuleCount"][];
+            /** @description For the cluster view: nodes that did not answer. */
+            unreachable_nodes?: string[];
+        };
         ListUpdate: {
             comment?: string | null;
             enabled?: boolean;
@@ -3097,6 +3239,12 @@ export interface components {
             /** @description A trial list never blocks: it counts what it would have blocked (block lists only). */
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
+            /**
+             * Format: int32
+             * @description Overrides the default days of unchanged content before a downloaded list raises a
+             *     message (at most 3650); 0: never.
+             */
+            stale_after_days?: number | null;
             url: string;
         };
         Listeners: {
@@ -3107,6 +3255,33 @@ export interface components {
             dot: string[];
             http: string[];
             https: string[];
+        };
+        /** @description The health of every filter list. */
+        ListsHealth: {
+            /**
+             * Format: date-time
+             * @description Hits are counted from then on; absent when statistics are off.
+             */
+            counted_since?: string | null;
+            /**
+             * Format: int32
+             * @description The window in days.
+             */
+            days: number;
+            /** @description In configuration order. */
+            lists: components["schemas"]["ListHealth"][];
+            /**
+             * Format: date-time
+             * @description The start of the window.
+             */
+            since: string;
+            /**
+             * Format: int32
+             * @description `[filtering] stale_after_days`.
+             */
+            stale_after_days: number;
+            /** @description For the cluster view: nodes that did not answer. */
+            unreachable_nodes?: string[];
         };
         /** @description One log file. */
         LogFile: {
@@ -3248,6 +3423,12 @@ export interface components {
             /** @description A trial list never blocks: it counts what it would have blocked (block lists only). */
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
+            /**
+             * Format: int32
+             * @description Overrides the default days of unchanged content before a downloaded list raises a
+             *     message (at most 3650); 0: never.
+             */
+            stale_after_days?: number | null;
             /** @description `https://...` or a local file. */
             url: string;
         };
@@ -4050,6 +4231,12 @@ export interface components {
              * @description 0: never.
              */
             days: number;
+        };
+        /** @description A rule and the logged queries it decided. */
+        RuleCount: {
+            /** Format: int64 */
+            count: number;
+            rule: string;
         };
         RuleSource: {
             /** Format: int32 */
@@ -8415,6 +8602,54 @@ export interface operations {
             };
         };
     };
+    lists_health: {
+        parameters: {
+            query?: {
+                /** @description The window in days, 1 to 90 (default 7). */
+                days?: number;
+                /** @description A node's name, or `cluster` for the sum over every node. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListsHealth"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     merge_duplicate_lists: {
         parameters: {
             query?: never;
@@ -8642,6 +8877,66 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    top_rules: {
+        parameters: {
+            query?: {
+                /** @description The window in days, 1 to 90 (default 7). */
+                days?: number;
+                /** @description At most this many rules (default 20, at most 100). */
+                limit?: number;
+                /** @description A node's name, or `cluster` for the sum over every node. */
+                node?: string;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListTopRules"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
             401: {
                 headers: {

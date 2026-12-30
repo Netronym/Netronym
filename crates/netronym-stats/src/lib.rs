@@ -29,7 +29,7 @@ mod counts;
 pub mod merge;
 mod store;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{
@@ -40,8 +40,25 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-pub use counts::{Counts, Top, UpstreamTop};
+pub use counts::{Counts, ListCount, Top, UpstreamTop};
 pub use store::{ClientActivity, LogRow, Page, Search};
+
+/// The queries each filter list decided over a window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListHits {
+    pub lists: BTreeMap<u32, ListCount>,
+    /// When counting began (Unix ms); none when statistics are off.
+    pub counted_since_ms: Option<i64>,
+}
+
+/// A rule and the logged queries it decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleHits {
+    pub rule: String,
+    /// The first list recorded for the rule.
+    pub list: u32,
+    pub count: u64,
+}
 
 /// One logged query, as a preview replays it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +140,9 @@ pub struct Entry {
     pub reason: Option<String>,
     pub rule: Option<String>,
     pub list: Option<u32>,
+    /// The deciding rule's other lists that the client uses (the same rule in several lists);
+    /// `list` is the first.
+    pub also_lists: Vec<u32>,
     pub service: Option<String>,
     /// The answer records, shortened.
     pub answer: Option<String>,
@@ -286,6 +306,7 @@ enum Msg {
     Settings(Settings),
     ClearLog(SyncSender<()>),
     ClearStats(SyncSender<()>),
+    ForgetLists(Vec<u32>),
     Flush(SyncSender<()>),
     Stop,
 }
@@ -398,6 +419,7 @@ impl Stats {
         let path = dir.join("querylog.db");
         let writer = store::open(&path)?;
         let reader = store::open(&path)?;
+        store::init_list_hits_since(&writer, floor(now_ms(), HOUR_MS))?;
         let live = Arc::new(Mutex::new(Live::default()));
         if let Some((h, c)) = store::load_hour(&writer, floor(now_ms(), HOUR_MS))? {
             live.lock().unwrap_or_else(|e| e.into_inner()).hour = Some((h, c));
@@ -498,6 +520,14 @@ impl Stats {
         self.roundtrip(Msg::ClearStats);
     }
 
+    /// Drops the hits counted for filter lists that no longer exist, so a list given one of
+    /// their ids later starts from zero. Applied in order with the entries queued.
+    pub fn forget_lists(&self, ids: Vec<u32>) {
+        if !ids.is_empty() {
+            let _ = self.tx.send(Msg::ForgetLists(ids));
+        }
+    }
+
     /// Stores what is queued and stops the writer.
     pub fn shutdown(&self) {
         let _ = self.tx.send(Msg::Stop);
@@ -511,6 +541,44 @@ impl Stats {
     pub fn client_activity(&self, since: i64, limit: u32) -> Result<Vec<ClientActivity>, String> {
         let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
         store::client_activity(&conn, since, limit.clamp(1, 10_000))
+    }
+
+    /// The queries each filter list decided since `since` (Unix ms, from the start of its hour);
+    /// blocking, for `spawn_blocking`.
+    pub fn list_hits(&self, since_ms: i64) -> Result<ListHits, String> {
+        let from = floor(since_ms, HOUR_MS);
+        let live = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hour
+            .clone();
+        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        let mut lists = store::list_hits(&conn, from, live.as_ref().map(|(h, _)| *h))?;
+        if let Some((h, c)) = live
+            && h >= from
+        {
+            for (id, n) in &c.lists {
+                let m = lists.entry(*id).or_default();
+                m.hits += n.hits;
+                m.sole += n.sole;
+            }
+        }
+        let counted_since_ms = if self.settings().statistics.enabled {
+            store::list_hits_since(&conn)?
+        } else {
+            None
+        };
+        Ok(ListHits {
+            lists,
+            counted_since_ms,
+        })
+    }
+
+    /// The rules that decided the most logged queries since `since` (Unix ms); blocking.
+    pub fn rule_hits(&self, since_ms: i64, limit: u32) -> Result<Vec<RuleHits>, String> {
+        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        store::rule_hits(&conn, since_ms, limit)
     }
 
     /// The logged queries the filter decided (kind recursive, cached, blocked or rewritten) from
@@ -728,7 +796,16 @@ fn writer_loop(
                     }
                 }
             }
-            Ok(Msg::Settings(s)) => settings = s,
+            Ok(Msg::Settings(s)) => {
+                // Nothing was counted while statistics were off.
+                if s.statistics.enabled
+                    && !settings.statistics.enabled
+                    && let Err(e) = store::restart_list_hits(&conn)
+                {
+                    tracing::warn!(error = %e, "list hits start not stored");
+                }
+                settings = s;
+            }
             Ok(Msg::ClearLog(done)) => {
                 batch.clear();
                 if let Err(e) = store::clear_log(&conn) {
@@ -742,6 +819,17 @@ fn writer_loop(
                     tracing::warn!(error = %e, "statistics not cleared");
                 }
                 ack = Some(done);
+            }
+            Ok(Msg::ForgetLists(ids)) => {
+                {
+                    let mut l = live.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((_, c)) = &mut l.hour {
+                        c.lists.retain(|id, _| !ids.contains(id));
+                    }
+                }
+                if let Err(e) = store::forget_lists(&conn, &ids) {
+                    tracing::warn!(error = %e, "list hits not removed");
+                }
             }
             Ok(Msg::Flush(done)) => ack = Some(done),
             Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => stop = true,

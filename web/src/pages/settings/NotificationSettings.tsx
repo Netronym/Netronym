@@ -36,6 +36,7 @@ export const EVENTS: [string, string][] = [
   ["restart_needed", "Changed settings wait for a restart"],
   ["filter_list_failed", "A filter list could not be refreshed"],
   ["filter_list_duplicates", "Filter lists are downloaded twice"],
+  ["filter_list_stale", "A filter list has not changed for a long time"],
   ["low_disk", "Low disk space"],
   ["low_memory", "Low memory"],
   ["rate_limited", "Clients are rate limited"],

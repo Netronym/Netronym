@@ -693,6 +693,7 @@ mod tests {
             mode,
             enabled: true,
             comment: None,
+            stale_after_days: None,
         }
     }
 

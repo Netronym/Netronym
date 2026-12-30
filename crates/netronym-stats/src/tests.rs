@@ -18,6 +18,7 @@ fn entry(t: i64, client: &str, qname: &str, kind: Kind) -> Entry {
         reason: (kind == Kind::Blocked).then(|| "block_list".into()),
         rule: (kind == Kind::Blocked).then(|| "||ads.test^".into()),
         list: None,
+        also_lists: Vec::new(),
         upstream: None,
         dnssec: None,
         service: None,
@@ -642,4 +643,176 @@ fn replay_reads_the_decided_kinds_newest_first() {
         3
     );
     assert_eq!(n, 3);
+}
+
+fn decided(t: i64, rule: &str, list: Option<u32>, also: &[u32]) -> Entry {
+    Entry {
+        rule: Some(rule.into()),
+        list,
+        also_lists: also.to_vec(),
+        ..entry(t, "192.0.2.1", "ads.test", Kind::Blocked)
+    }
+}
+
+#[test]
+fn counts_credit_every_holder_and_the_sole_one() {
+    let mut c = Counts::default();
+    c.add(&decided(0, "||a^", Some(1), &[2]));
+    assert_eq!(c.lists[&1], ListCount { hits: 1, sole: 0 });
+    assert_eq!(c.lists[&2], ListCount { hits: 1, sole: 0 });
+    c.add(&decided(0, "||b^", Some(1), &[]));
+    c.add(&decided(0, "||c^", None, &[]));
+    assert_eq!(c.lists[&1], ListCount { hits: 2, sole: 1 });
+    assert_eq!(c.lists.len(), 2);
+    let mut sum = Counts::default();
+    sum.merge(&c);
+    sum.merge(&c);
+    assert_eq!(sum.lists[&1], ListCount { hits: 4, sole: 2 });
+}
+
+#[test]
+fn list_hours_are_saved_loaded_summed_cleaned_and_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = floor(now_ms(), HOUR_MS);
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    let conn = store::open(s.path()).unwrap();
+    let hour = |ago: i64| floor(now - ago * HOUR_MS, HOUR_MS);
+    let counts = |hits, sole| {
+        let mut c = Counts::default();
+        c.lists.insert(1, ListCount { hits, sole });
+        c
+    };
+    store::save_hour(&conn, hour(3), &counts(5, 2)).unwrap();
+    store::save_hour(&conn, hour(30), &counts(100, 100)).unwrap();
+    let (_, loaded) = store::load_hour(&conn, hour(3)).unwrap().unwrap();
+    assert_eq!(loaded.lists, counts(5, 2).lists);
+
+    s.record(decided(now, "||a^", Some(1), &[2]));
+    s.record(decided(now, "||b^", Some(1), &[]));
+    s.flush();
+    let h = s.list_hits(now - 6 * HOUR_MS).unwrap();
+    assert_eq!(h.lists[&1], ListCount { hits: 7, sole: 3 });
+    assert_eq!(h.lists[&2], ListCount { hits: 1, sole: 0 });
+    let since = h.counted_since_ms.unwrap();
+    assert!((before..=floor(now_ms(), HOUR_MS)).contains(&since));
+    let all = s.list_hits(now - 40 * HOUR_MS).unwrap();
+    assert_eq!(all.lists[&1].hits, 107);
+
+    let mut settings = Settings::default();
+    settings.statistics.retention_days = 1;
+    store::clean(&conn, &settings, now).unwrap();
+    assert_eq!(
+        store::list_hits(&conn, 0, Some(floor(now, HOUR_MS)))
+            .unwrap()
+            .get(&1)
+            .map(|c| c.hits),
+        Some(5)
+    );
+
+    s.clear_stats();
+    let h = s.list_hits(0).unwrap();
+    assert!(h.lists.is_empty());
+    assert!(h.counted_since_ms.unwrap() >= before);
+}
+
+#[test]
+fn list_hits_are_unknown_with_statistics_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.statistics.enabled = false;
+    let s = Stats::open(dir.path(), settings).unwrap();
+    assert_eq!(s.list_hits(0).unwrap().counted_since_ms, None);
+}
+
+#[test]
+fn list_hits_restart_when_statistics_are_turned_back_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut off = Settings::default();
+    off.statistics.enabled = false;
+    let s = Stats::open(dir.path(), off.clone()).unwrap();
+    let now_hour = floor(now_ms(), HOUR_MS);
+    let conn = store::open(s.path()).unwrap();
+    let old = now_hour - 10 * HOUR_MS;
+    conn.execute(
+        "INSERT OR REPLACE INTO stats_meta (key, value) VALUES ('list_hits_since', ?1)",
+        [old],
+    )
+    .unwrap();
+    assert_eq!(store::list_hits_since(&conn).unwrap(), Some(old));
+    // Still off: nothing changes.
+    s.reconfigure(Settings {
+        query_log: QueryLogConfig {
+            enabled: false,
+            ..off.query_log.clone()
+        },
+        ..off
+    });
+    s.flush();
+    assert_eq!(store::list_hits_since(&conn).unwrap(), Some(old));
+    // On again: counting starts now, not at the old start.
+    s.reconfigure(Settings::default());
+    s.flush();
+    let h = s.list_hits(0).unwrap();
+    assert!(h.counted_since_ms.unwrap() >= now_hour);
+}
+
+#[test]
+fn forgotten_lists_lose_their_hits() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    let conn = store::open(s.path()).unwrap();
+    let mut c = Counts::default();
+    c.lists.insert(1, ListCount { hits: 5, sole: 5 });
+    c.lists.insert(2, ListCount { hits: 3, sole: 0 });
+    store::save_hour(&conn, floor(now - 3 * HOUR_MS, HOUR_MS), &c).unwrap();
+    s.record(decided(now, "||a^", Some(1), &[2]));
+    s.flush();
+    let h = s.list_hits(now - 6 * HOUR_MS).unwrap();
+    assert_eq!(h.lists[&1].hits, 6);
+
+    s.forget_lists(vec![1]);
+    s.flush();
+    let h = s.list_hits(now - 6 * HOUR_MS).unwrap();
+    assert!(!h.lists.contains_key(&1), "{:?}", h.lists);
+    assert_eq!(h.lists[&2].hits, 4);
+    // Hits for the id counted from now on are its own.
+    s.record(decided(now, "||b^", Some(1), &[]));
+    s.flush();
+    assert_eq!(
+        s.list_hits(now - 6 * HOUR_MS).unwrap().lists[&1],
+        ListCount { hits: 1, sole: 1 }
+    );
+}
+
+#[test]
+fn rule_hits_group_by_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    for _ in 0..3 {
+        s.record(decided(now, "||a^", Some(1), &[2]));
+    }
+    s.record(decided(now, "||b^", Some(2), &[]));
+    s.record(decided(now - 3 * DAY_MS, "||old^", Some(2), &[]));
+    s.record(entry(now, "192.0.2.1", "fine.test", Kind::Recursive));
+    s.flush();
+    let rows = s.rule_hits(now - DAY_MS, 10).unwrap();
+    assert_eq!(
+        rows,
+        [
+            RuleHits {
+                rule: "||a^".into(),
+                list: 1,
+                count: 3
+            },
+            RuleHits {
+                rule: "||b^".into(),
+                list: 2,
+                count: 1
+            }
+        ]
+    );
+    assert_eq!(s.rule_hits(now - DAY_MS, 1).unwrap().len(), 1);
 }

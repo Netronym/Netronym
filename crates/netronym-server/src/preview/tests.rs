@@ -181,6 +181,7 @@ fn removing_a_list_allows_its_names() {
         mode: ListMode::Enforce,
         enabled: true,
         comment: None,
+        stale_after_days: None,
     });
     let cs = section(&base_config);
     let extras = |_: IpAddr| (None, None);

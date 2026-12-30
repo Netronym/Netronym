@@ -604,6 +604,7 @@ fn a_preview_compiles_beside_the_serving_state_and_stores_nothing() {
         mode: ListMode::Enforce,
         enabled: true,
         comment: None,
+        stale_after_days: None,
     });
     let needs = preview_needs(&current, &candidate);
     assert_eq!(needs, BTreeMap::from([(7, ListNeed::Fetch)]));
@@ -625,4 +626,94 @@ fn a_preview_compiles_beside_the_serving_state_and_stores_nothing() {
     let v = base.decide_unpaused(eff, &info, "extra.test", Rtype::A, Timestamp::now());
     assert_eq!(v.reason, Reason::NotFiltered);
     assert!(!dir.path().join("filters").exists());
+}
+
+#[test]
+fn changing_only_stale_after_days_keeps_the_compiled_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let service =
+        FilterService::new(dir.path(), lists_section(""), netronym_proto::Name::root()).unwrap();
+    let before = service.current();
+    let mut changed = service.section();
+    changed.stale_after_days = 10;
+    changed.lists[0].stale_after_days = Some(0);
+    assert!(service.reconfigure(changed).unwrap());
+    assert!(Arc::ptr_eq(&before, &service.current()));
+    let section = service.section();
+    assert_eq!(section.stale_after_days, 10);
+    assert_eq!(section.lists[0].stale_after_days, Some(0));
+    let mut changed = section;
+    changed.lists[1].enabled = true;
+    assert!(service.reconfigure(changed).unwrap());
+    assert!(!Arc::ptr_eq(&before, &service.current()));
+}
+
+#[test]
+fn enabling_a_list_notes_when_its_rules_came_into_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let service =
+        FilterService::new(dir.path(), lists_section(""), netronym_proto::Name::root()).unwrap();
+    let store = service.store();
+    let two = service.section().lists[1].clone();
+    let one = service.section().lists[0].clone();
+    for l in [&one, &two] {
+        std::fs::create_dir_all(dir.path().join("filters")).unwrap();
+        store.save_meta(
+            l.id,
+            &ListMeta {
+                source: l.url.clone(),
+                updated: 1000,
+                checked: 1000,
+                ..Default::default()
+            },
+        );
+    }
+    drop(store);
+    let mut changed = service.section();
+    changed.lists[1].enabled = true;
+    assert!(service.reconfigure(changed).unwrap());
+    let store = service.store();
+    assert!(store.meta(2).unwrap().loaded_since > 1_000_000);
+    assert_eq!(store.meta(1).unwrap().loaded_since, 0);
+}
+
+#[test]
+fn concurrent_writes_of_one_lists_files_do_not_mix() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ListStore::new(dir.path(), &lists_section("")).unwrap();
+    let (text, meta) = ("||a.test^\n".repeat(50), "{\"source\":\"x\"}\n".repeat(50));
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                for _ in 0..300 {
+                    store
+                        .write_atomic(&store.text_path(1), text.as_bytes())
+                        .unwrap();
+                    store
+                        .write_atomic(&store.meta_path(1), meta.as_bytes())
+                        .unwrap();
+                    let seen = std::fs::read_to_string(store.text_path(1)).unwrap();
+                    assert_eq!(seen, text);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_failed_write_leaves_no_temporary_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ListStore::new(dir.path(), &lists_section("")).unwrap();
+    // The target is a directory, so the rename fails after the temporary file is written.
+    let target = store.text_path(1);
+    std::fs::create_dir_all(&target).unwrap();
+    assert!(store.write_atomic(&target, b"x").is_err());
+    let names: Vec<_> = std::fs::read_dir(&store.dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["1.txt"], "{names:?}");
+    std::fs::remove_dir(&target).unwrap();
+    store.write_atomic(&target, b"ok").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"ok");
 }

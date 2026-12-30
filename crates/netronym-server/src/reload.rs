@@ -232,9 +232,11 @@ impl Reloader {
                 None
             }
         };
+        let previous = self.filters.section();
         if self.filters.reconfigure(new.filtering.clone())? {
             report.applied.push("filtering");
         }
+        self.forget_removed_lists(&previous, &new.filtering);
         if let Some((certs, tls)) = tls
             && tls != current.tls.as_ref().unwrap_or(tls)
             && certs.reconfigure(tls, &server_name)?
@@ -282,6 +284,24 @@ impl Reloader {
         restart_fields(current, &new, &mut report.restart_needed);
         *current = new;
         Ok(report)
+    }
+
+    /// Forgets the statistics of the lists `new` no longer has, so an id given to another list
+    /// later doesn't inherit their hits.
+    fn forget_removed_lists(
+        &self,
+        previous: &crate::filterlists::FilteringSection,
+        new: &crate::filterlists::FilteringSection,
+    ) {
+        let gone: Vec<u32> = previous
+            .lists
+            .iter()
+            .map(|l| l.id)
+            .filter(|id| !new.lists.iter().any(|l| l.id == *id))
+            .collect();
+        if let Some(stats) = self.pipeline.stats() {
+            stats.forget_lists(gone);
+        }
     }
 
     /// The configuration file.
@@ -390,6 +410,7 @@ impl Reloader {
             let _ = self.filters.reconfigure(previous);
             return Err(io(e));
         }
+        self.forget_removed_lists(&previous, &new.filtering);
         current.filtering = new.filtering;
         committed(&out);
         Ok((section, out))
@@ -1062,6 +1083,76 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
             .unwrap_err();
         assert_eq!(err, EditError::Invalid("refused".into()));
         assert_eq!(rw(&pipeline).await, "10.0.0.9");
+    }
+
+    #[tokio::test]
+    async fn removed_lists_lose_their_hit_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reloader, pipeline) = setup(dir.path());
+        let stats =
+            netronym_stats::Stats::open(&dir.path().join("stats"), Default::default()).unwrap();
+        pipeline.set_stats(stats.clone());
+        let path = dir.path().join("netronym.toml");
+        let with = |ids: &[u32]| {
+            let lists: String = ids
+                .iter()
+                .map(|i| format!("[[filtering.filter_list]]\nid = {i}\nurl = \"lists/{i}.txt\"\n"))
+                .collect();
+            BASE.to_string() + &lists
+        };
+        let hit = |list| netronym_stats::Entry {
+            time_ms: jiff::Timestamp::now().as_millisecond(),
+            client: "192.0.2.1".parse().unwrap(),
+            client_name: None,
+            group: None,
+            protocol: "udp".into(),
+            qname: "ads.test".into(),
+            qtype: "A".into(),
+            rcode: "NOERROR".into(),
+            kind: netronym_stats::Kind::Blocked,
+            reason: Some("block_list".into()),
+            rule: Some("||a^".into()),
+            list: Some(list),
+            also_lists: Vec::new(),
+            service: None,
+            answer: None,
+            elapsed_us: 1,
+            upstream: None,
+            dnssec: None,
+            log: true,
+            count: true,
+        };
+        let counted = |id| {
+            stats
+                .list_hits(0)
+                .unwrap()
+                .lists
+                .get(&id)
+                .map(|c| c.hits)
+                .unwrap_or(0)
+        };
+        std::fs::write(&path, with(&[1, 2])).unwrap();
+        reloader.reload().unwrap();
+        stats.record(hit(1));
+        stats.record(hit(2));
+        stats.flush();
+        assert_eq!((counted(1), counted(2)), (1, 1));
+
+        // Deleted through the API's edit.
+        reloader
+            .edit_filtering(|s| {
+                s.lists.retain(|l| l.id != 1);
+                Ok(())
+            })
+            .unwrap();
+        stats.flush();
+        assert_eq!((counted(1), counted(2)), (0, 1));
+
+        // Removed by editing the file.
+        std::fs::write(&path, with(&[])).unwrap();
+        reloader.reload().unwrap();
+        stats.flush();
+        assert_eq!(counted(2), 0);
     }
 
     #[tokio::test]

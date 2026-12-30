@@ -13,6 +13,7 @@ pub mod filterlists;
 pub mod keyring;
 pub mod listenaddr;
 pub mod listener;
+pub mod listhealth;
 pub mod localroot;
 pub mod logexport;
 pub mod metrics;

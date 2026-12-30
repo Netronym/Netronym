@@ -19,6 +19,8 @@ pub struct QueryMeta {
     pub reason: Option<Reason>,
     pub rule: Option<String>,
     pub list: Option<u32>,
+    /// The deciding rule's other lists in use.
+    pub also: Vec<u32>,
     pub service: Option<String>,
     pub cached: bool,
     pub client: Option<String>,
@@ -61,6 +63,7 @@ pub fn note_verdict(v: &Verdict) {
         m.reason = Some(v.reason);
         m.rule = v.rules.first().map(|r| r.text.clone());
         m.list = v.rules.first().map(|r| r.list);
+        m.also = v.rules.first().map(|r| r.also.clone()).unwrap_or_default();
         m.service = v.service.clone();
     });
 }
@@ -349,6 +352,7 @@ impl Pipeline {
             },
             rule: meta.rule,
             list: meta.list,
+            also_lists: meta.also,
             service: meta.service,
             answer: response.and_then(answer_text),
             elapsed_us: elapsed,
@@ -378,7 +382,7 @@ mod tests {
     use netronym_proto::edns::{Edns, EdnsOption};
     use netronym_proto::{Message, Name, Question, Rdata, ResourceRecord, Rtype};
 
-    use super::blocked_upstream;
+    use super::{blocked_upstream, note_verdict, scope, taken};
 
     fn reply(answers: Vec<Rdata>, ede: Option<u16>) -> Message {
         let name: Name = "ads.example.".parse().unwrap();
@@ -423,5 +427,26 @@ mod tests {
             !blocked_upstream(&reply(vec![], Some(18))),
             "Prohibited is a refusal, not a block"
         );
+    }
+
+    #[tokio::test]
+    async fn a_decision_notes_the_rules_other_lists() {
+        use netronym_filter::{MatchedRule, Reason, Verdict};
+        let meta = scope(async {
+            note_verdict(&Verdict {
+                reason: Reason::BlockList,
+                rules: vec![MatchedRule {
+                    list: 2,
+                    also: vec![5, 7],
+                    text: "||ads.example^".into(),
+                    ip: None,
+                }],
+                ..Verdict::default()
+            });
+            taken()
+        })
+        .await;
+        assert_eq!((meta.list, meta.also), (Some(2), vec![5, 7]));
+        assert_eq!(meta.rule.as_deref(), Some("||ads.example^"));
     }
 }

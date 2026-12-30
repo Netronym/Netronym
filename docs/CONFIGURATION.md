@@ -751,6 +751,7 @@ protection is on.
 | --- | --- | --- | --- |
 | `update_interval_hours` | integer | `24` | How often filter lists are checked for updates; 0 only on request. |
 | `max_list_size_mb` | integer | `256` | Larger list downloads fail. |
+| `stale_after_days` | integer | `30` | A downloaded list whose content hasn't changed for this many days raises the `filter_list_stale` message; 0 never. A list can override it; see "List health". |
 | `hosts_files` | list of strings (paths) | none | Hosts files answered by the filter. Unset: `/etc/hosts`; `[]` for none. |
 | `protection` | boolean | `true` | The global protection switch. When off, only `$dnsrewrite` rules, the rewrite table and hosts files apply. |
 | `block_firefox_doh` | boolean | `false` | Answer Firefox's DoH canary (`use-application-dns.net`) NXDOMAIN, so Firefox keeps using this server. |
@@ -812,6 +813,7 @@ changed and warns when the same fields changed elsewhere in the meantime.
 | `mode` | string | `"enforce"` | `enforce` or `trial`. A trial ("shadow") block list never blocks: what it would have blocked is counted (Filter lists page, `GET /filtering/lists/trial`). Allowlists can't be trial lists. |
 | `enabled` | boolean | `true` | Disabled lists keep their id valid but are not loaded. |
 | `comment` | string | none | A note for administrators. |
+| `stale_after_days` | integer | none | Overrides `[filtering] stale_after_days` for this list; 0 never. Only `http(s)` lists are checked. |
 
 #### Trial lists and over-blocking
 
@@ -850,6 +852,48 @@ any other, but its rules never block.
   trial list. `GET /filtering/suspects?limit=N` (view; default 50, at most 512) returns the
   suspects. `DELETE /filtering/suspects` (modify) clears this node's suspects; it is not
   forwarded to the cluster primary. Switch a list with `PUT /filtering/lists/{id}` (`mode`).
+
+#### List health
+
+The Filter lists page shows how each list is doing, and `GET /filtering/lists/health` returns it
+for every list in one call (Filtering view).
+
+- **Hits** are the queries a list decided in the window (24 hours, 7 or 30 days; `days` is 1 to
+  90, default 7): blocked, allowed or answered by a `$dnsrewrite` rule that the list holds, where
+  the list is one of the client's lists. Every list that holds the rule is credited, so a list
+  that another list fully overlaps still shows its real hits. **Only here** (`sole_hits`) counts
+  the hits where no other list of the client held the rule: removing the list would have changed
+  exactly those answers. Hits are counted like the statistics: only with `[statistics]` enabled
+  and for clients whose `statistics` policy counts them, per hour in the query log database
+  (`list_hours`), and kept as long as the statistics (`[statistics] retention_days`). Counting
+  starts when this feature first runs (or when the statistics are cleared); `counted_since` says
+  when. Trial lists don't decide queries and show no hits; their counters are described above.
+- **Rules, unique and shared.** `rules` are the distinct rules a list holds (a rule written twice
+  counts once), `unique_rules` those no other list in the same engine holds (custom rules count as
+  another list), and each `overlaps` entry gives the rules shared with one other list. A list is
+  covered by another when at least 90% of its rules are in that list (`covered_by`). Pairs are
+  counted only for rules held by at most 32 lists; a rule in more lists still counts as held.
+  Allowlists are compared with allowlists, block and trial lists with each other.
+- **No matches.** A list is idle (`idle`, the "No matches" badge and filter) when it is enabled,
+  enforced and loaded, had no hits, and has been loaded and counted for the whole window. A
+  freshly added list or a freshly started count is not idle. Trial lists are never idle.
+- **Top rules.** `GET /filtering/lists/{id}/top-rules?days=&limit=` (default 20, at most 100)
+  lists the rules of the list that decided the most queries. It is read from the query log
+  (`[query_log]` on, its retention and its `ignored` names apply; the 5000 rules with the most
+  decisions in the window are looked at), and a rule counts for every list that holds it, not only
+  the one logged. A disabled list has none.
+- **Stale lists.** A downloaded (`http(s)`) list is stale when its content, compared after
+  cleaning (comments and `! Last modified` lines don't count), has not changed for
+  `stale_after_days` at the last check. Local files are not checked, nor are disabled lists or
+  lists whose last refresh failed (`filter_list_failed` covers those). The server message
+  `filter_list_stale` (level info, link `/filtering/lists?stale=1`) names the list and the date
+  its content last changed; it can send notifications like the other messages. Changing only
+  `stale_after_days` (globally or per list) does not recompile the lists.
+- **Cluster.** `node=cluster` (the web UI always asks so) adds up the hits and rule counts of every
+  node and lists the nodes that did not answer in `unreachable_nodes`; `node=NAME` asks one node.
+  Rules, overlap and staleness come from the answering node, as the configuration is the same.
+- The first start with this feature builds an index on the query log (`queries_listed`), which
+  takes a few seconds on a large log.
 
 #### Previewing a change
 
@@ -1449,7 +1493,7 @@ What each sends (title, message and fields such as scope, host name, IP and MAC 
 
 `[notifications.events]` turns server messages into notifications, by message code: each
 `{ enabled = true, channels = [...] }` (`channels` empty: every enabled channel). Codes:
-`restart_needed`, `filter_list_failed`, `filter_list_duplicates`, `low_disk`, `low_memory`,
+`restart_needed`, `filter_list_failed`, `filter_list_duplicates`, `filter_list_stale`, `low_disk`, `low_memory`,
 `rate_limited`, `queries_not_logged`, `certificate_expired`, `certificate_expiring`,
 `certificate_unreadable`, `update_available`, `client_source_failed`, `trust_anchor_refresh_failed`. The messages are
 checked every minute and a notification goes out when one appears (numbers in its text, such as

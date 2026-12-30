@@ -5216,6 +5216,88 @@
         ]
       }
     },
+    "/filtering/lists/health": {
+      "get": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Hits, overlap, idleness and staleness of every filter list.",
+        "description": "`hits`: queries in the window decided (blocked, allowed or rewritten) by a rule the list\nholds, where the list is one of the client's lists; every list holding the rule is credited.\n`sole_hits`: those where no other list of the client holds the rule (\"only here\"). Counted\nlike the statistics (`[statistics]` on, the client's `statistics` policy). `idle`: an\nenforced, loaded list with no hits, loaded and counted for the whole window. Hits and rule\ncounts are this node's, or the sum over every node with `node=cluster`.",
+        "operationId": "lists_health",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "description": "The window in days, 1 to 90 (default 7).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "A node's name, or `cluster` for the sum over every node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListsHealth"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/filtering/lists/merge-duplicates": {
       "post": {
         "tags": [
@@ -5562,6 +5644,118 @@
         "responses": {
           "204": {
             "description": ""
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/lists/{id}/top-rules": {
+      "get": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "The rules of one filter list that decided the most logged queries in the window.",
+        "description": "Read from the query log (so it follows the query log's settings and retention). A rule\ncounts for every list that holds it, not only the one logged. A disabled list has none.",
+        "operationId": "top_rules",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "The window in days, 1 to 90 (default 7).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many rules (default 20, at most 100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "A node's name, or `cluster` for the sum over every node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListTopRules"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "401": {
             "description": "",
@@ -14016,6 +14210,15 @@
               "null"
             ]
           },
+          "stale_after_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Overrides `[filtering] stale_after_days` for this list; 0: never.",
+            "minimum": 0
+          },
           "url": {
             "type": "string",
             "description": "`http://`, `https://`, or a local path."
@@ -14063,6 +14266,15 @@
             ],
             "description": "The global protection switch."
           },
+          "stale_after_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Days of unchanged content after which a downloaded list raises a message (at most 3650);\n0: never.",
+            "minimum": 0
+          },
           "update_interval_hours": {
             "type": [
               "integer",
@@ -14081,6 +14293,7 @@
           "active",
           "update_interval_hours",
           "max_list_size_mb",
+          "stale_after_days",
           "block_rules",
           "allow_rules",
           "block_firefox_doh",
@@ -14135,6 +14348,12 @@
           "protection": {
             "type": "boolean",
             "description": "The protection switch as configured."
+          },
+          "stale_after_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "A downloaded list unchanged for this many days raises a message; 0: never.",
+            "minimum": 0
           },
           "update_interval_hours": {
             "type": "integer",
@@ -14735,6 +14954,121 @@
           "info"
         ]
       },
+      "ListCover": {
+        "type": "object",
+        "description": "The list that holds most of another's rules.",
+        "required": [
+          "list_id",
+          "percent"
+        ],
+        "properties": {
+          "list_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "percent": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The percent of the list's rules that this list holds (rounded down).",
+            "minimum": 0
+          }
+        }
+      },
+      "ListHealth": {
+        "type": "object",
+        "description": "One list's health.",
+        "required": [
+          "list_id",
+          "loaded",
+          "rules",
+          "unique_rules",
+          "overlaps",
+          "hits",
+          "sole_hits",
+          "idle",
+          "stale_after_days"
+        ],
+        "properties": {
+          "covered_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ListCover",
+                "description": "An enabled, enforced list of the same kind that holds at least 90% of this list's rules."
+              }
+            ]
+          },
+          "hits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries decided by a rule this list holds, in the window (every holder is credited).",
+            "minimum": 0
+          },
+          "idle": {
+            "type": "boolean",
+            "description": "Enforced, loaded and counted for the whole window, and no hits."
+          },
+          "list_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "loaded": {
+            "type": "boolean",
+            "description": "Enabled, and its rules are in the serving engine. The numbers below are 0 otherwise."
+          },
+          "loaded_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the list's rules came into use."
+          },
+          "overlaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListOverlap"
+            },
+            "description": "Every other list sharing rules with this one, most shared first."
+          },
+          "rules": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct rules the list holds.",
+            "minimum": 0
+          },
+          "sole_hits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The hits where this was the only list of the client holding the rule.",
+            "minimum": 0
+          },
+          "stale_after_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days of unchanged content before the list is stale (0: not checked).",
+            "minimum": 0
+          },
+          "stale_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set when the list is stale: when its content last changed."
+          },
+          "unique_rules": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rules no other enforced list holds (a custom rule counts as another list; a trial list\ndoes not).",
+            "minimum": 0
+          }
+        }
+      },
       "ListInfo": {
         "allOf": [
           {
@@ -14802,6 +15136,66 @@
           "trial"
         ]
       },
+      "ListOverlap": {
+        "type": "object",
+        "description": "Rules two lists share.",
+        "required": [
+          "list_id",
+          "rules"
+        ],
+        "properties": {
+          "list_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "rules": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rules both lists hold.",
+            "minimum": 0
+          }
+        }
+      },
+      "ListTopRules": {
+        "type": "object",
+        "description": "The rules that decided the most logged queries of a list.",
+        "required": [
+          "list_id",
+          "days",
+          "query_log",
+          "rules"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "list_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "query_log": {
+            "type": "boolean",
+            "description": "Whether the query log is on (the rules are read from it)."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleCount"
+            }
+          },
+          "unreachable_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For the cluster view: nodes that did not answer."
+          }
+        }
+      },
       "ListUpdate": {
         "type": "object",
         "required": [
@@ -14829,6 +15223,15 @@
               "string",
               "null"
             ]
+          },
+          "stale_after_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Overrides the default days of unchanged content before a downloaded list raises a\nmessage (at most 3650); 0: never.",
+            "minimum": 0
           },
           "url": {
             "type": "string"
@@ -14889,6 +15292,57 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "ListsHealth": {
+        "type": "object",
+        "description": "The health of every filter list.",
+        "required": [
+          "days",
+          "since",
+          "stale_after_days",
+          "lists"
+        ],
+        "properties": {
+          "counted_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Hits are counted from then on; absent when statistics are off."
+          },
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The window in days.",
+            "minimum": 0
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListHealth"
+            },
+            "description": "In configuration order."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The start of the window."
+          },
+          "stale_after_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`[filtering] stale_after_days`.",
+            "minimum": 0
+          },
+          "unreachable_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For the cluster view: nodes that did not answer."
           }
         }
       },
@@ -15311,6 +15765,15 @@
               "string",
               "null"
             ]
+          },
+          "stale_after_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Overrides the default days of unchanged content before a downloaded list raises a\nmessage (at most 3650); 0: never.",
+            "minimum": 0
           },
           "url": {
             "type": "string",
@@ -17707,6 +18170,24 @@
             "format": "int32",
             "description": "0: never.",
             "minimum": 0
+          }
+        }
+      },
+      "RuleCount": {
+        "type": "object",
+        "description": "A rule and the logged queries it decided.",
+        "required": [
+          "rule",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "rule": {
+            "type": "string"
           }
         }
       },

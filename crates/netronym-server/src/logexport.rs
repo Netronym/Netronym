@@ -607,6 +607,7 @@ mod tests {
             reason: Some("block_list".into()),
             rule: Some("||n.example^".into()),
             list: Some(0),
+            also_lists: Vec::new(),
             service: None,
             answer: Some("A 0.0.0.0".into()),
             elapsed_us: 1500,

@@ -35,6 +35,7 @@ use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::etag::{self, IfMatch};
 use crate::{ApiState, Body, Server, jsonpatch};
 
+mod health;
 mod preview;
 
 pub fn router() -> OpenApiRouter<Arc<ApiState>> {
@@ -52,6 +53,8 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         ))
         .routes(routes!(list_lists, add_list))
         .routes(routes!(trial_stats))
+        .routes(routes!(health::lists_health))
+        .routes(routes!(health::top_rules))
         .routes(routes!(get_list, put_list, delete_list))
         .routes(routes!(refresh_lists))
         .routes(routes!(merge_duplicate_lists))
@@ -178,6 +181,8 @@ pub struct FilteringStatus {
     /// How often lists are refreshed; 0: only on request.
     update_interval_hours: u32,
     max_list_size_mb: u64,
+    /// A downloaded list unchanged for this many days raises a message; 0: never.
+    stale_after_days: u32,
     /// Hosts files answered by the filter; absent: the system's.
     #[serde(skip_serializing_if = "Option::is_none")]
     hosts_files: Option<Vec<String>>,
@@ -199,6 +204,7 @@ fn status_of(server: &Server, section: &FilteringSection) -> FilteringStatus {
         active: f.protection_at(Timestamp::now()),
         update_interval_hours: section.update_interval_hours,
         max_list_size_mb: section.max_list_size_mb,
+        stale_after_days: section.stale_after_days,
         hosts_files: section
             .hosts_files
             .as_ref()
@@ -231,6 +237,10 @@ pub struct FilteringOptions {
     update_interval_hours: Option<u32>,
     #[serde(default)]
     max_list_size_mb: Option<u64>,
+    /// Days of unchanged content after which a downloaded list raises a message (at most 3650);
+    /// 0: never.
+    #[serde(default)]
+    stale_after_days: Option<u32>,
     /// Replaces the hosts files; `[]`: none.
     #[serde(default)]
     hosts_files: Option<Vec<String>>,
@@ -274,6 +284,9 @@ fn apply_options(f: &mut FilteringSection, req: FilteringOptions) -> Result<(), 
         }
         f.max_list_size_mb = m;
     }
+    if let Some(d) = req.stale_after_days {
+        f.stale_after_days = check_stale_days(d)?;
+    }
     if let Some(h) = req.hosts_files {
         f.hosts_files = Some(h.into_iter().map(Into::into).collect());
     }
@@ -284,6 +297,17 @@ fn apply_options(f: &mut FilteringSection, req: FilteringOptions) -> Result<(), 
         f.block_icloud_private_relay = b;
     }
     Ok(())
+}
+
+const MAX_STALE_DAYS: u32 = 3650;
+
+fn check_stale_days(d: u32) -> Result<u32, EditError> {
+    if d > MAX_STALE_DAYS {
+        return Err(EditError::Invalid(format!(
+            "stale_after_days must be at most {MAX_STALE_DAYS}"
+        )));
+    }
+    Ok(d)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -854,6 +878,10 @@ pub struct NewList {
     enabled: bool,
     #[serde(default)]
     comment: Option<String>,
+    /// Overrides the default days of unchanged content before a downloaded list raises a
+    /// message (at most 3650); 0: never.
+    #[serde(default)]
+    stale_after_days: Option<u32>,
 }
 
 fn block() -> ListKind {
@@ -942,6 +970,7 @@ fn apply_add_list(f: &mut FilteringSection, req: NewList) -> Result<FilterListCo
         mode: req.mode,
         enabled: req.enabled,
         comment: req.comment.filter(|c| !c.trim().is_empty()),
+        stale_after_days: req.stale_after_days.map(check_stale_days).transpose()?,
     };
     f.lists.push(config.clone());
     Ok(config)
@@ -987,6 +1016,10 @@ pub struct ListUpdate {
     enabled: bool,
     #[serde(default)]
     comment: Option<String>,
+    /// Overrides the default days of unchanged content before a downloaded list raises a
+    /// message (at most 3650); 0: never.
+    #[serde(default)]
+    stale_after_days: Option<u32>,
 }
 
 /// Changes a filter list (a new URL downloads it again).
@@ -1029,6 +1062,7 @@ fn apply_put_list(
             req.url
         )));
     }
+    let stale_after_days = req.stale_after_days.map(check_stale_days).transpose()?;
     let l = f
         .lists
         .iter_mut()
@@ -1041,6 +1075,7 @@ fn apply_put_list(
     l.mode = req.mode;
     l.enabled = req.enabled;
     l.comment = req.comment.filter(|c| !c.trim().is_empty());
+    l.stale_after_days = stale_after_days;
     Ok((l.clone(), refetch))
 }
 

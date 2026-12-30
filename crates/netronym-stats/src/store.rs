@@ -1,11 +1,13 @@
 //! SQLite storage: the query log and the hourly counters.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
-use crate::{Counts, Entry, Kind, Settings};
+use crate::counts::ListCount;
+use crate::{Counts, Entry, Kind, RuleHits, Settings};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS queries (
@@ -35,6 +37,15 @@ CREATE TABLE IF NOT EXISTS stats_hours (
     hour INTEGER PRIMARY KEY,
     counts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS list_hours (
+    hour INTEGER NOT NULL,
+    list INTEGER NOT NULL,
+    hits INTEGER NOT NULL,
+    sole INTEGER NOT NULL,
+    PRIMARY KEY (hour, list)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS stats_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS queries_listed ON queries(time) WHERE list IS NOT NULL;
 ";
 
 /// Top-list entries kept per stored hour.
@@ -110,13 +121,27 @@ pub fn save_hour(conn: &Connection, hour: i64, counts: &Counts) -> Result<(), St
     let mut c = counts.clone();
     c.compact(HOUR_KEEP);
     let json = serde_json::to_string(&c).map_err(|e| e.to_string())?;
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    tx.execute(
         "INSERT INTO stats_hours (hour, counts) VALUES (?1, ?2)
          ON CONFLICT(hour) DO UPDATE SET counts = excluded.counts",
         params![hour, json],
     )
     .map_err(err)?;
-    Ok(())
+    tx.execute("DELETE FROM list_hours WHERE hour = ?1", [hour])
+        .map_err(err)?;
+    {
+        let mut st = tx
+            .prepare_cached(
+                "INSERT INTO list_hours (hour, list, hits, sole) VALUES (?1, ?2, ?3, ?4)",
+            )
+            .map_err(err)?;
+        for (list, c) in &counts.lists {
+            st.execute(params![hour, list, c.hits as i64, c.sole as i64])
+                .map_err(err)?;
+        }
+    }
+    tx.commit().map_err(err)
 }
 
 pub fn load_hour(conn: &Connection, hour: i64) -> Result<Option<(i64, Counts)>, String> {
@@ -128,7 +153,28 @@ pub fn load_hour(conn: &Connection, hour: i64) -> Result<Option<(i64, Counts)>, 
         )
         .optional()
         .map_err(err)?;
-    Ok(json.and_then(|j| serde_json::from_str(&j).ok().map(|c| (hour, c))))
+    let Some(mut counts) = json.and_then(|j| serde_json::from_str::<Counts>(&j).ok()) else {
+        return Ok(None);
+    };
+    let mut st = conn
+        .prepare_cached("SELECT list, hits, sole FROM list_hours WHERE hour = ?1")
+        .map_err(err)?;
+    let rows = st
+        .query_map([hour], |r| {
+            Ok((
+                r.get::<_, u32>(0)?,
+                ListCount {
+                    hits: r.get::<_, i64>(1)? as u64,
+                    sole: r.get::<_, i64>(2)? as u64,
+                },
+            ))
+        })
+        .map_err(err)?;
+    for r in rows {
+        let (list, c) = r.map_err(err)?;
+        counts.lists.insert(list, c);
+    }
+    Ok(Some((hour, counts)))
 }
 
 /// The stored hours in `[from, to)`.
@@ -162,7 +208,107 @@ pub fn clear_log(conn: &Connection) -> Result<(), String> {
 
 pub fn clear_stats(conn: &Connection) -> Result<(), String> {
     conn.execute("DELETE FROM stats_hours", []).map_err(err)?;
+    conn.execute("DELETE FROM list_hours", []).map_err(err)?;
+    restart_list_hits(conn)
+}
+
+/// Counts list hits from the current hour on (counting restarted, or was off meanwhile).
+pub fn restart_list_hits(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO stats_meta (key, value) VALUES ('list_hits_since', ?1)",
+        [crate::floor(crate::now_ms(), crate::HOUR_MS)],
+    )
+    .map_err(err)?;
     Ok(())
+}
+
+/// Removes the stored hits of `ids`.
+pub fn forget_lists(conn: &Connection, ids: &[u32]) -> Result<(), String> {
+    let mut st = conn
+        .prepare_cached("DELETE FROM list_hours WHERE list = ?1")
+        .map_err(err)?;
+    for id in ids {
+        st.execute([id]).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Remembers the hour list hits are counted from, unless it is known already.
+pub fn init_list_hits_since(conn: &Connection, hour: i64) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO stats_meta (key, value) VALUES ('list_hits_since', ?1)",
+        [hour],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// The hits per list from `from_hour` on (the stored hours, except `skip_hour`).
+pub fn list_hits(
+    conn: &Connection,
+    from_hour: i64,
+    skip_hour: Option<i64>,
+) -> Result<BTreeMap<u32, ListCount>, String> {
+    let mut st = conn
+        .prepare_cached(
+            "SELECT list, SUM(hits), SUM(sole) FROM list_hours
+             WHERE hour >= ?1 AND hour != ?2 GROUP BY list",
+        )
+        .map_err(err)?;
+    let rows = st
+        .query_map(params![from_hour, skip_hour.unwrap_or(-1)], |r| {
+            Ok((
+                r.get::<_, u32>(0)?,
+                ListCount {
+                    hits: r.get::<_, i64>(1)? as u64,
+                    sole: r.get::<_, i64>(2)? as u64,
+                },
+            ))
+        })
+        .map_err(err)?;
+    rows.collect::<Result<BTreeMap<_, _>, _>>().map_err(err)
+}
+
+/// The first hour whose list hits are complete: when counting began, or later when older hours
+/// have been removed.
+pub fn list_hits_since(conn: &Connection) -> Result<Option<i64>, String> {
+    let meta: Option<i64> = conn
+        .query_row(
+            "SELECT value FROM stats_meta WHERE key = 'list_hits_since'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let oldest: Option<i64> = conn
+        .query_row("SELECT MIN(hour) FROM stats_hours", [], |r| r.get(0))
+        .map_err(err)?;
+    Ok(match (meta, oldest) {
+        (Some(m), Some(o)) => Some(m.max(o)),
+        (m, _) => m,
+    })
+}
+
+/// The rules that decided the most logged queries since `since` (Unix ms), with the first list
+/// recorded for each.
+pub fn rule_hits(conn: &Connection, since_ms: i64, limit: u32) -> Result<Vec<RuleHits>, String> {
+    let mut st = conn
+        .prepare_cached(
+            "SELECT rule, MIN(list), COUNT(*) FROM queries
+             WHERE list IS NOT NULL AND time >= ?1 AND rule IS NOT NULL
+             GROUP BY rule ORDER BY COUNT(*) DESC, rule LIMIT ?2",
+        )
+        .map_err(err)?;
+    let rows = st
+        .query_map(params![since_ms, limit], |r| {
+            Ok(RuleHits {
+                rule: r.get(0)?,
+                list: r.get(1)?,
+                count: r.get::<_, i64>(2)? as u64,
+            })
+        })
+        .map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
 }
 
 /// Removes queries and hours past their retention.
@@ -183,6 +329,8 @@ pub fn clean(conn: &Connection, s: &Settings, now: i64) -> Result<(), String> {
     }
     let cutoff = now - i64::from(s.statistics.retention_days.max(1)) * DAY;
     conn.execute("DELETE FROM stats_hours WHERE hour < ?1", [cutoff])
+        .map_err(err)?;
+    conn.execute("DELETE FROM list_hours WHERE hour < ?1", [cutoff])
         .map_err(err)?;
     Ok(())
 }

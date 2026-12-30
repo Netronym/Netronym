@@ -1,5 +1,7 @@
 //! Counter sets (one per minute or hour).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Entry, Kind, Point, Tally};
@@ -8,6 +10,16 @@ use crate::{Entry, Kind, Point, Tally};
 /// names cannot exhaust memory. The lists are then approximate, like AdGuard Home's.
 const LIMIT: usize = 20_000;
 const KEEP: usize = 5_000;
+
+/// Queries a filter list decided.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ListCount {
+    /// By a rule the list holds (every holder gets the hit).
+    pub hits: u64,
+    /// By a rule no other list of the client holds.
+    pub sole: u64,
+}
 
 /// The counters of one interval.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -38,6 +50,10 @@ pub struct Counts {
     pub upstreams: Tally,
     /// Their total time to answer, microseconds, by upstream server.
     pub upstream_us: Tally,
+    /// Queries decided by each list's rules (every holder), and by that list alone; saved in
+    /// `list_hours`, not in the JSON.
+    #[serde(skip)]
+    pub lists: BTreeMap<u32, ListCount>,
 }
 
 /// An upstream server's share of the answers.
@@ -151,6 +167,14 @@ impl Counts {
         }
         bump(&mut self.qtypes, &e.qtype, 1);
         bump(&mut self.protocols, &e.protocol, 1);
+        if let Some(l) = e.list {
+            for id in std::iter::once(l).chain(e.also_lists.iter().copied()) {
+                self.lists.entry(id).or_default().hits += 1;
+            }
+            if e.also_lists.is_empty() {
+                self.lists.entry(l).or_default().sole += 1;
+            }
+        }
     }
 
     /// Queries that got an answer.
@@ -172,6 +196,11 @@ impl Counts {
         self.dropped += o.dropped;
         self.refused_kind += o.refused_kind;
         self.elapsed_us += o.elapsed_us;
+        for (id, c) in &o.lists {
+            let m = self.lists.entry(*id).or_default();
+            m.hits += c.hits;
+            m.sole += c.sole;
+        }
         for (mine, theirs) in [
             (&mut self.clients, &o.clients),
             (&mut self.domains, &o.domains),

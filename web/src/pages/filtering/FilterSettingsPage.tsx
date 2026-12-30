@@ -19,7 +19,7 @@ export function FilterSettingsPage() {
   const status = useQuery({ queryKey: ["filtering"], queryFn: () => unwrap(api.GET("/filtering")) });
   const global = useQuery({ queryKey: ["global"], queryFn: () => unwrap(api.GET("/filtering/global")) });
   const [policy, setPolicy] = useState<Policy>({});
-  const [opts, setOpts] = useState({ protection: true, update_interval_hours: 24, max_list_size_mb: 256, hosts: [] as string[], systemHosts: true, firefox: false, icloud: false });
+  const [opts, setOpts] = useState({ protection: true, update_interval_hours: 24, max_list_size_mb: 256, stale_after_days: 30, hosts: [] as string[], systemHosts: true, firefox: false, icloud: false });
   useEffect(() => {
     if (global.data) setPolicy(global.data);
   }, [global.data]);
@@ -30,6 +30,7 @@ export function FilterSettingsPage() {
         protection: s.protection,
         update_interval_hours: s.update_interval_hours,
         max_list_size_mb: s.max_list_size_mb,
+        stale_after_days: s.stale_after_days,
         hosts: s.hosts_files ?? [],
         systemHosts: s.hosts_files == null,
         firefox: s.block_firefox_doh,
@@ -50,6 +51,7 @@ export function FilterSettingsPage() {
     protection: opts.protection,
     update_interval_hours: opts.update_interval_hours,
     max_list_size_mb: opts.max_list_size_mb,
+    stale_after_days: opts.stale_after_days,
     hosts_files: opts.systemHosts ? null : opts.hosts,
     block_firefox_doh: opts.firefox,
     block_icloud_private_relay: opts.icloud,
@@ -91,6 +93,14 @@ export function FilterSettingsPage() {
               <NumberInput label={t("Update lists every (hours)")} description={t("0: only when asked")} min={0} value={opts.update_interval_hours} onChange={(v) => setOpts({ ...opts, update_interval_hours: Number(v) || 0 })} />
               <NumberInput label={t("Largest list (MiB)")} min={1} value={opts.max_list_size_mb} onChange={(v) => setOpts({ ...opts, max_list_size_mb: Number(v) || 1 })} />
             </Group>
+            <NumberInput
+              label={t("Warn about unchanged lists after (days)")}
+              description={t("A downloaded list whose content hasn't changed for this long raises a message; 0: never")}
+              min={0}
+              max={3650}
+              value={opts.stale_after_days}
+              onChange={(v) => setOpts({ ...opts, stale_after_days: Number(v) || 0 })}
+            />
             <Switch label={t("Answer from the system's hosts file")} checked={opts.systemHosts} onChange={(e) => setOpts({ ...opts, systemHosts: e.currentTarget.checked })} />
             {!opts.systemHosts && (
               <ListInput sort label={t("Hosts files")} description={t("Empty: none")} value={opts.hosts} onChange={(hosts) => setOpts({ ...opts, hosts })} />

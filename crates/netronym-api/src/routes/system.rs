@@ -594,9 +594,18 @@ pub struct ServerMessage {
 
 const LOW_DISK_BYTES: u64 = 512 << 20;
 
+/// The UTC date of Unix seconds.
+fn day(secs: u64) -> String {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        .map_or_else(String::new, |t| t.strftime("%Y-%m-%d").to_string())
+}
+
 /// Things that need attention, worst first: failed list refreshes, settings waiting for a
 /// restart, low disk space or memory, rate-limited clients, queries not logged, device name
-/// sources that fail, failed trust anchor refreshes.
+/// sources that fail, failed trust anchor refreshes, filter lists whose content has not changed
+/// for a long time.
 pub fn collect(server: &Server) -> Vec<ServerMessage> {
     let mut out = Vec::new();
     let mut add = |level, code: &str, text: String, link: Option<&str>| {
@@ -660,6 +669,31 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             ),
             Some("/filtering/lists"),
         );
+    }
+    let stale = netronym_server::listhealth::stale_lists(&filtering, &server.filters.store());
+    match stale.as_slice() {
+        [] => {}
+        [(name, since)] => add(
+            Level::Info,
+            "filter_list_stale",
+            format!(
+                "Filter list {name} has not changed since {}: its source may no longer be \
+                 maintained",
+                day(*since)
+            ),
+            Some("/filtering/lists?stale=1"),
+        ),
+        [(name, since), ..] => add(
+            Level::Info,
+            "filter_list_stale",
+            format!(
+                "{} filter lists have not changed in a long time, e.g. {name} (since {}): their \
+                 sources may no longer be maintained",
+                stale.len(),
+                day(*since)
+            ),
+            Some("/filtering/lists?stale=1"),
+        ),
     }
     let host = HostInfo::read(&server.data_dir);
     if let (Some(free), Some(total)) = (host.disk_free_bytes, host.disk_total_bytes)
