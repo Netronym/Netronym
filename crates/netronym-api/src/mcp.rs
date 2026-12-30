@@ -195,6 +195,7 @@ static TOOLS: &[Tool] = &[
                 json!({
                     "name": {"type": "string", "description": "Part of the queried name"},
                     "client": {"type": "string", "description": "The client's address or name, exactly"},
+                    "group": {"type": "string", "description": "The group's name, or a pattern with * and ?"},
                     "kind": {"type": "string", "enum": ["blocked", "allowed", "filtered", "cached", "authoritative", "recursive", "rewritten", "refused", "dropped"]},
                     "qtype": {"type": "string", "description": "A, AAAA, HTTPS ..."},
                     "rcode": {"type": "string", "description": "NOERROR, NXDOMAIN, SERVFAIL ..."},
@@ -216,6 +217,7 @@ static TOOLS: &[Tool] = &[
                     query(&[
                         ("name", text(a, "name")),
                         ("client", text(a, "client")),
+                        ("group", text(a, "group")),
                         ("kind", text(a, "kind")),
                         ("qtype", text(a, "qtype")),
                         ("rcode", text(a, "rcode")),
@@ -1011,6 +1013,17 @@ mod tests {
         ))
         .unwrap_or_default();
         assert_eq!(p[0].1.path, "/zones/a%20b.test/records?type=A");
+        let log = TOOLS
+            .iter()
+            .find(|t| t.name == "search_query_log")
+            .map(|t| t.plan)
+            .unwrap_or(|_| Err(String::new()));
+        assert!(
+            log(&args(json!({"group": "kids"}))).unwrap_or_default()[0]
+                .1
+                .path
+                .contains("group=kids")
+        );
         let check = TOOLS
             .iter()
             .find(|t| t.name == "check_domain")

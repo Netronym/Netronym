@@ -625,6 +625,14 @@ async fn dashboard_and_log_of_a_node_or_the_cluster() {
             .0,
         StatusCode::NOT_FOUND
     );
+    let (status, v) = e
+        .call(
+            "POST",
+            "/filtering/groups",
+            Some(json!({"name": "Lab", "networks": ["192.0.2.48/29"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
     // The merged log names each entry's node and pages with a cursor.
     e.query("two.example.", netronym_proto::Rtype::A, "192.0.2.50")
         .await;
@@ -643,6 +651,16 @@ async fn dashboard_and_log_of_a_node_or_the_cluster() {
         .await;
     assert_eq!(p["entries"][0]["qname"], "www.example", "{p}");
     assert!(p.get("cursor").is_none(), "the last page: {p}");
+    let (status, p) = e.call("GET", "/querylog?node=cluster&group=L*", None).await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert_eq!(p["entries"].as_array().unwrap().len(), 1, "{p}");
+    assert_eq!(p["entries"][0]["qname"], "two.example");
+    assert_eq!(p["entries"][0]["group"], "Lab");
+    assert_eq!(p["entries"][0]["node"], "dns1.cluster.example");
+    let (_, p) = e
+        .call("GET", "/querylog?node=cluster&group=other", None)
+        .await;
+    assert!(p["entries"].as_array().unwrap().is_empty(), "{p}");
     assert_eq!(
         e.call("GET", "/querylog?node=cluster&cursor=junk", None)
             .await

@@ -206,6 +206,8 @@ pub struct Search {
     /// The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
     /// (one character): `10.35.80.*`, `*laptop*`.
     pub client: Option<String>,
+    /// The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`.
+    pub group: Option<String>,
     /// Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`.
     pub name: Option<String>,
     pub qtype: Option<String>,
@@ -370,6 +372,12 @@ pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {
                 arg(&mut sql, " AND (client = ?", Text(c.to_string()));
                 arg(&mut sql, " OR client_name = ?)", Text(c.to_string()));
             }
+        }
+    }
+    if let Some(g) = q.group.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+        match wildcard_like(g) {
+            Some(p) => arg(&mut sql, " AND grp LIKE ? ESCAPE '\\'", Text(p)),
+            None => arg(&mut sql, " AND grp = ? COLLATE NOCASE", Text(g.to_string())),
         }
     }
     if let Some(n) = q.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {

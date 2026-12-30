@@ -1,9 +1,9 @@
-import { Badge, Button, Drawer, Group, Select, Stack, Switch, Table, Text, Textarea, TextInput, Title, UnstyledButton } from "@mantine/core";
+import { Badge, Button, Center, Loader, Drawer, Group, Select, Stack, Switch, Table, Text, Textarea, TextInput, Title, UnstyledButton } from "@mantine/core";
 import { IconArrowDown, IconArrowUp, IconSearch, IconSelector } from "@tabler/icons-react";
 import { useDisclosure } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { EditConflict, applyPatch, etagOf, patchWithRetry } from "../../components/patch";
@@ -11,6 +11,7 @@ import { PauseControl, useNow } from "../../components/pause";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy } from "../../components/PolicyEditor";
+import { checkLink, queryLogLink } from "../../components/querylinks";
 import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
 import { policyOf, policySummary } from "./GroupsPage";
 import { ListInput } from "../../components/ListInput";
@@ -138,6 +139,14 @@ export function ClientsPage() {
   // What the drawer was opened with (as Save would send it) and its tag, for saving a diff.
   const [base, setBase] = useState<Record<string, unknown> | null>(null);
   const [etag, setEtag] = useState<string | null>(null);
+  // True from opening an editor until its GET returns: the form is not shown, so nothing is typed into a stale draft.
+  const [loading, setLoading] = useState(false);
+  const editSeq = useRef(0);
+  const closeEditor = () => {
+    editSeq.current += 1;
+    setLoading(false);
+    close();
+  };
   const readClient = async (name: string) => {
     const r = await api.GET("/filtering/clients/{name}", { params: { path: { name } } });
     const raw = await unwrap(Promise.resolve(r));
@@ -158,11 +167,12 @@ export function ClientsPage() {
         reread: () => readClient(original),
       });
     },
-    onSuccess: () => {
-      close();
+    onSuccess: (saved) => {
+      closeEditor();
       void qc.invalidateQueries({ queryKey: ["clients"] });
       void qc.invalidateQueries({ queryKey: ["runtime-clients"] });
-      showSaved();
+      // null: nothing was changed, so nothing was sent.
+      if (saved !== null) showSaved();
     },
     onError: (e) => {
       if (e instanceof EditConflict) {
@@ -199,6 +209,8 @@ export function ClientsPage() {
   });
   const edit = async (c: Client | null, isNew = false) => {
     if (isNew || !c) {
+      editSeq.current += 1;
+      setLoading(false);
       setOriginal(null);
       setBase(null);
       setEtag(null);
@@ -206,18 +218,26 @@ export function ClientsPage() {
       open();
       return;
     }
-    // The list may be stale: edit what the server has now.
+    // The list may be stale: edit what the server has now, showing a loader until it arrives.
+    const seq = ++editSeq.current;
+    setOriginal(c.name);
+    setBase(null);
+    setEtag(null);
+    setDraft({ name: c.name, ids: [] });
+    setLoading(true);
+    open();
     try {
       const fresh = await readClient(c.name);
+      if (seq !== editSeq.current) return;
       setBase(fresh.value);
       setEtag(fresh.etag);
       setDraft(fresh.raw);
+      setLoading(false);
     } catch (e) {
+      if (seq !== editSeq.current) return;
+      closeEditor();
       showError(e);
-      return;
     }
-    setOriginal(c.name);
-    open();
   };
   const modify = can("filtering", "modify");
   // "Add as a client" from the query log: /filtering/clients?add=<address>&name=<name>.
@@ -289,6 +309,21 @@ export function ClientsPage() {
                 </Table.Td>
                 <Table.Td>
                   <Group gap={4} justify="flex-end" wrap="nowrap">
+                    {can("logs") && (
+                      <Button component={Link} to={queryLogLink({ client: c.name })} size="compact-xs" variant="subtle" aria-label={t("Show the queries of {{name}}", { name: c.name })}>
+                        {t("Queries")}
+                      </Button>
+                    )}
+                    {(() => {
+                      const to = checkLink(c, runtime.data);
+                      return (
+                        to && (
+                          <Button component={Link} to={to} size="compact-xs" variant="subtle" aria-label={t("Check what filtering does for {{name}}", { name: c.name })}>
+                            {t("Check")}
+                          </Button>
+                        )
+                      );
+                    })()}
                     <PauseControl
                       name={c.name}
                       pausedUntil={c.paused_until}
@@ -416,6 +451,11 @@ export function ClientsPage() {
                 </Table.Td>
                 <Table.Td>
                   <Group justify="flex-end">
+                    {can("logs") && (
+                      <Button component={Link} to={queryLogLink({ client: r.ip })} size="compact-xs" variant="subtle" aria-label={t("Show the queries of {{name}}", { name: r.ip })}>
+                        {t("Queries")}
+                      </Button>
+                    )}
                     {modify && !r.client && (
                       <Button size="compact-xs" variant="light" onClick={() => void edit(fromRuntime(r), true)}>
                         {t("Add as client")}
@@ -433,49 +473,75 @@ export function ClientsPage() {
           {t("No addresses seen yet.")}
         </Text>
       )}
-      <Drawer opened={opened} onClose={close} position="right" size="lg" title={original ? t("Edit client {{name}}", { name: original }) : t("Add a client")}>
-        <Stack>
-          <TextInput label={t("Name")} required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })} />
-          <Switch
-            label={t("Enabled")}
-            description={t("A disabled client is ignored: its devices are treated as unknown clients")}
-            checked={draft.enabled !== false}
-            onChange={(e) => setDraft({ ...draft, enabled: e.currentTarget.checked })}
-          />
-          <Textarea label={t("Comment")} autosize minRows={1} value={draft.comment ?? ""} onChange={(e) => setDraft({ ...draft, comment: e.currentTarget.value })} />
-          <ListInput sort
-            label={t("Identifiers")}
-            description={t("IP addresses, networks, MAC addresses, ClientIDs or host:name")}
-            placeholder="192.168.1.20, aa:bb:cc:dd:ee:ff, laptop, host:laptop.home.arpa"
-            value={draft.ids}
-            onChange={(ids) => setDraft({ ...draft, ids })}
-          />
-          <Select
-            label={t("Group")}
-            placeholder={t("The group matching its address")}
-            data={(groups.data ?? []).map((g) => g.name)}
-            value={draft.group ?? null}
-            onChange={(group) => setDraft({ ...draft, group })}
-            clearable
-          />
-          <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
-          <PolicyEditor
-            {...clientParents(draft, groups.data ?? [], global.data, t)}
-            value={policyOf(draft)}
-            onChange={(p) => setDraft({ name: draft.name, ids: draft.ids, group: draft.group, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
-          <Group justify="flex-end" mt="md">
-            <Button variant="default" onClick={close}>
-              {t("Cancel")}
-            </Button>
-            <Button
-              loading={save.isPending}
-              disabled={!draft.name.trim() || draft.ids.length === 0}
-              onClick={() => save.mutate(draft)}
-            >
-              {t("Save")}
-            </Button>
-          </Group>
-        </Stack>
+      <Drawer opened={opened} onClose={closeEditor} position="right" size="lg" title={original ? t("Edit client {{name}}", { name: original }) : t("Add a client")}>
+        {loading ? (
+          <Center py="xl">
+            <Loader aria-label={t("Loading")} />
+          </Center>
+        ) : (
+          <Stack>
+            {original && (
+              <Group gap="xs">
+                {can("logs") && (
+                  <Button component={Link} to={queryLogLink({ client: original })} size="compact-xs" variant="light" aria-label={t("Show the queries of {{name}}", { name: original })}>
+                    {t("Queries")}
+                  </Button>
+                )}
+                {(() => {
+                  const saved = clients.data?.find((x) => x.name === original);
+                  const to = saved && checkLink(saved, runtime.data);
+                  return (
+                    to && (
+                      <Button component={Link} to={to} size="compact-xs" variant="light" aria-label={t("Check what filtering does for {{name}}", { name: original })}>
+                        {t("Check")}
+                      </Button>
+                    )
+                  );
+                })()}
+              </Group>
+            )}
+            <TextInput label={t("Name")} required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })} />
+            <Switch
+              label={t("Enabled")}
+              description={t("A disabled client is ignored: its devices are treated as unknown clients")}
+              checked={draft.enabled !== false}
+              onChange={(e) => setDraft({ ...draft, enabled: e.currentTarget.checked })}
+            />
+            <Textarea label={t("Comment")} autosize minRows={1} value={draft.comment ?? ""} onChange={(e) => setDraft({ ...draft, comment: e.currentTarget.value })} />
+            <ListInput sort
+              label={t("Identifiers")}
+              description={t("IP addresses, networks, MAC addresses, ClientIDs or host:name")}
+              placeholder="192.168.1.20, aa:bb:cc:dd:ee:ff, laptop, host:laptop.home.arpa"
+              value={draft.ids}
+              onChange={(ids) => setDraft({ ...draft, ids })}
+            />
+            <Select
+              label={t("Group")}
+              placeholder={t("The group matching its address")}
+              data={(groups.data ?? []).map((g) => g.name)}
+              value={draft.group ?? null}
+              onChange={(group) => setDraft({ ...draft, group })}
+              clearable
+            />
+            <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
+            <PolicyEditor
+              {...clientParents(draft, groups.data ?? [], global.data, t)}
+              value={policyOf(draft)}
+              onChange={(p) => setDraft({ name: draft.name, ids: draft.ids, group: draft.group, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
+            <Group justify="flex-end" mt="md">
+              <Button variant="default" onClick={closeEditor}>
+                {t("Cancel")}
+              </Button>
+              <Button
+                loading={save.isPending}
+                disabled={!draft.name.trim() || draft.ids.length === 0}
+                onClick={() => save.mutate(draft)}
+              >
+                {t("Save")}
+              </Button>
+            </Group>
+          </Stack>
+        )}
       </Drawer>
     </>
   );

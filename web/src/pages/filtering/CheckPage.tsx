@@ -24,7 +24,7 @@ export function CheckPage() {
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const form = useForm({
-    initialValues: { name: params.get("name") ?? "", type: params.get("type") ?? "A", client: params.get("client") ?? "", client_id: "" },
+    initialValues: { name: params.get("name") ?? "", type: params.get("type") ?? "A", client: params.get("client") ?? "", client_id: params.get("client_id") ?? "" },
     validate: { name: (v) => (v.trim() ? null : t("Enter a domain name")) },
   });
   const check = useMutation({

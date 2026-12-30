@@ -7,6 +7,7 @@ import { duplicateCount } from "../pages/filtering/ListsPage";
 import { cleanList } from "../components/ListInput";
 import { matchUrls, nameFromUrl, sortLists } from "../components/FilterListPicker";
 import { groupServices, sanitizeSvg, toggle } from "../components/ServicePicker";
+import { checkLink, queryLogLink } from "../components/querylinks";
 import { fwdData, presetLabel, PRESETS } from "../components/forwarders";
 
 describe("cleanPolicy", () => {
@@ -175,5 +176,20 @@ describe("forwarder presets", () => {
   it("quotes FWD addresses with spaces", () => {
     expect(fwdData("udp", "1.1.1.1")).toBe("udp 1.1.1.1");
     expect(fwdData("tls", "tls://dns.google (8.8.8.8)")).toBe('tls "tls://dns.google (8.8.8.8)"');
+  });
+});
+
+describe("query links", () => {
+  it("filters the query log by client or group", () => {
+    expect(queryLogLink({ client: "e2e Loopback" })).toBe("/querylog?client=e2e+Loopback");
+    expect(queryLogLink({ group: "lab-*" })).toBe("/querylog?group=lab-*");
+  });
+  it("presets the checker to an address or a ClientID", () => {
+    expect(checkLink({ name: "A", ids: ["aa:bb:cc:dd:ee:ff", "192.168.1.20"] })).toBe("/filtering/check?client=192.168.1.20");
+    expect(checkLink({ name: "A", ids: ["fd00::5"] })).toBe("/filtering/check?client=fd00%3A%3A5");
+    expect(checkLink({ name: "X", ids: ["aa:bb:cc:dd:ee:ff"] }, [{ ip: "10.0.0.9", client: "X" }])).toBe("/filtering/check?client=10.0.0.9");
+    expect(checkLink({ name: "A", ids: ["192.168.50.0/24"] })).toBe("/filtering/check?client=192.168.50.0");
+    expect(checkLink({ name: "A", ids: ["kids-tablet"] })).toBe("/filtering/check?client_id=kids-tablet");
+    expect(checkLink({ name: "A", ids: ["aa:bb:cc:dd:ee:ff", "host:pc.lan"] })).toBeNull();
   });
 });

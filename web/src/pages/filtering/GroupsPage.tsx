@@ -1,7 +1,8 @@
-import { Badge, Button, Card, Drawer, Group, SimpleGrid, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
+import { Badge, Button, Center, Loader, Card, Drawer, Group, SimpleGrid, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
@@ -10,6 +11,7 @@ import { PauseControl } from "../../components/pause";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy, type Policy } from "../../components/PolicyEditor";
+import { queryLogLink } from "../../components/querylinks";
 import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
 import { ListInput } from "../../components/ListInput";
 
@@ -57,6 +59,14 @@ export function GroupsPage() {
   // What the drawer was opened with (as Save would send it) and its tag, for saving a diff.
   const [base, setBase] = useState<Record<string, unknown> | null>(null);
   const [etag, setEtag] = useState<string | null>(null);
+  // True from opening an editor until its GET returns: the form is not shown, so nothing is typed into a stale draft.
+  const [loading, setLoading] = useState(false);
+  const editSeq = useRef(0);
+  const closeEditor = () => {
+    editSeq.current += 1;
+    setLoading(false);
+    close();
+  };
   const readGroup = async (name: string) => {
     const r = await api.GET("/filtering/groups/{name}", { params: { path: { name } } });
     const raw = await unwrap(Promise.resolve(r));
@@ -77,11 +87,12 @@ export function GroupsPage() {
         reread: () => readGroup(original),
       });
     },
-    onSuccess: () => {
-      close();
+    onSuccess: (saved) => {
+      closeEditor();
       void qc.invalidateQueries({ queryKey: ["groups"] });
       void qc.invalidateQueries({ queryKey: ["clients"] });
-      showSaved();
+      // null: nothing was changed, so nothing was sent.
+      if (saved !== null) showSaved();
     },
     onError: (e) => {
       if (e instanceof EditConflict) {
@@ -112,6 +123,8 @@ export function GroupsPage() {
   });
   const edit = async (g: GroupConfig | null) => {
     if (!g) {
+      editSeq.current += 1;
+      setLoading(false);
       setOriginal(null);
       setBase(null);
       setEtag(null);
@@ -119,18 +132,26 @@ export function GroupsPage() {
       open();
       return;
     }
-    // The list may be stale: edit what the server has now.
+    // The list may be stale: edit what the server has now, showing a loader until it arrives.
+    const seq = ++editSeq.current;
+    setOriginal(g.name);
+    setBase(null);
+    setEtag(null);
+    setDraft({ name: g.name });
+    setLoading(true);
+    open();
     try {
       const fresh = await readGroup(g.name);
+      if (seq !== editSeq.current) return;
       setBase(fresh.value);
       setEtag(fresh.etag);
       setDraft(fresh.raw);
+      setLoading(false);
     } catch (e) {
+      if (seq !== editSeq.current) return;
+      closeEditor();
       showError(e);
-      return;
     }
-    setOriginal(g.name);
-    open();
   };
   const modify = can("filtering", "modify");
   return (
@@ -153,6 +174,11 @@ export function GroupsPage() {
                 )}
               </Group>
               <Group gap={4}>
+                {can("logs") && (
+                  <Button component={Link} to={queryLogLink({ group: g.name })} size="compact-xs" variant="subtle" aria-label={t("Show the queries of {{name}}", { name: g.name })}>
+                    {t("Queries")}
+                  </Button>
+                )}
                 <PauseControl
                   name={g.name}
                   pausedUntil={g.paused_until}
@@ -200,37 +226,48 @@ export function GroupsPage() {
           {t("No groups yet. Without groups, every client uses the global settings.")}
         </Text>
       )}
-      <Drawer opened={opened} onClose={close} position="right" size="lg" title={original ? t("Edit group {{name}}", { name: original }) : t("Add a group")}>
-        <Stack>
-          <TextInput label={t("Name")} required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })} />
-          <Switch
-            label={t("Enabled")}
-            description={t("A disabled group is ignored: its networks and clients use the global settings")}
-            checked={draft.enabled !== false}
-            onChange={(e) => setDraft({ ...draft, enabled: e.currentTarget.checked })}
-          />
-          <Textarea label={t("Comment")} autosize minRows={1} value={draft.comment ?? ""} onChange={(e) => setDraft({ ...draft, comment: e.currentTarget.value })} />
-          <ListInput sort
-            label={t("Networks")}
-            description={t("Clients in these networks belong to the group unless configured otherwise")}
-            placeholder="192.168.50.0/24"
-            value={draft.networks ?? []}
-            onChange={(networks) => setDraft({ ...draft, networks })}
-          />
-          <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
-          <PolicyEditor
-            parents={global.data ? [{ policy: global.data, source: t("global") }] : []}
-            value={policyOf(draft)}
-            onChange={(p) => setDraft({ name: draft.name, networks: draft.networks, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
-          <Group justify="flex-end" mt="md">
-            <Button variant="default" onClick={close}>
-              {t("Cancel")}
-            </Button>
-            <Button loading={save.isPending} disabled={!draft.name.trim()} onClick={() => save.mutate(draft)}>
-              {t("Save")}
-            </Button>
-          </Group>
-        </Stack>
+      <Drawer opened={opened} onClose={closeEditor} position="right" size="lg" title={original ? t("Edit group {{name}}", { name: original }) : t("Add a group")}>
+        {loading ? (
+          <Center py="xl">
+            <Loader aria-label={t("Loading")} />
+          </Center>
+        ) : (
+          <Stack>
+            {original && can("logs") && (
+              <Button component={Link} to={queryLogLink({ group: original })} size="compact-xs" variant="light" aria-label={t("Show the queries of {{name}}", { name: original })}>
+                {t("Queries")}
+              </Button>
+            )}
+            <TextInput label={t("Name")} required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })} />
+            <Switch
+              label={t("Enabled")}
+              description={t("A disabled group is ignored: its networks and clients use the global settings")}
+              checked={draft.enabled !== false}
+              onChange={(e) => setDraft({ ...draft, enabled: e.currentTarget.checked })}
+            />
+            <Textarea label={t("Comment")} autosize minRows={1} value={draft.comment ?? ""} onChange={(e) => setDraft({ ...draft, comment: e.currentTarget.value })} />
+            <ListInput sort
+              label={t("Networks")}
+              description={t("Clients in these networks belong to the group unless configured otherwise")}
+              placeholder="192.168.50.0/24"
+              value={draft.networks ?? []}
+              onChange={(networks) => setDraft({ ...draft, networks })}
+            />
+            <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
+            <PolicyEditor
+              parents={global.data ? [{ policy: global.data, source: t("global") }] : []}
+              value={policyOf(draft)}
+              onChange={(p) => setDraft({ name: draft.name, networks: draft.networks, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
+            <Group justify="flex-end" mt="md">
+              <Button variant="default" onClick={closeEditor}>
+                {t("Cancel")}
+              </Button>
+              <Button loading={save.isPending} disabled={!draft.name.trim()} onClick={() => save.mutate(draft)}>
+                {t("Save")}
+              </Button>
+            </Group>
+          </Stack>
+        )}
       </Drawer>
     </>
   );

@@ -6577,6 +6577,15 @@
             }
           },
           {
+            "name": "group",
+            "in": "query",
+            "description": "The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "name",
             "in": "query",
             "description": "Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`.",
@@ -6895,6 +6904,15 @@
             "name": "client",
             "in": "query",
             "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `10.35.80.*`, `*laptop*`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`.",
             "required": false,
             "schema": {
               "type": "string"

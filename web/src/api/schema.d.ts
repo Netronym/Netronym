@@ -8961,6 +8961,8 @@ export interface operations {
                  *     (one character): `10.35.80.*`, `*laptop*`.
                  */
                 client?: string;
+                /** @description The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`. */
+                group?: string;
                 /** @description Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`. */
                 name?: string;
                 qtype?: string;
@@ -9120,6 +9122,8 @@ export interface operations {
                  *     (one character): `10.35.80.*`, `*laptop*`.
                  */
                 client?: string;
+                /** @description The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`. */
+                group?: string;
                 /** @description Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`. */
                 name?: string;
                 qtype?: string;

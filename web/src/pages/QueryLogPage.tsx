@@ -1,5 +1,5 @@
 // The query log: newest first, filtered on the server, paged with "Load more".
-import { ActionIcon, Badge, Button, Card, Code, Group, Menu, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Autocomplete, Badge, Button, Card, Code, Group, Menu, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { IconDownload, IconRefresh, IconShieldCheck, IconTrash } from "@tabler/icons-react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -46,6 +46,7 @@ export function QueryLogPage() {
   const [params, setParams] = useSearchParams();
   const [name, setName] = useState(params.get("name") ?? "");
   const [client, setClient] = useState(params.get("client") ?? "");
+  const [group, setGroup] = useState(params.get("group") ?? "");
   const [upstream, setUpstream] = useState(params.get("upstream") ?? "");
   const kind = params.get("kind");
   const protocol = params.get("protocol");
@@ -54,10 +55,12 @@ export function QueryLogPage() {
   const [live, setLive] = useState(false);
   const [debouncedName] = useDebouncedValue(name, 300);
   const [debouncedClient] = useDebouncedValue(client, 300);
+  const [debouncedGroup] = useDebouncedValue(group, 300);
   const [debouncedUpstream] = useDebouncedValue(upstream, 300);
   const filters = {
     name: debouncedName || undefined,
     client: debouncedClient || undefined,
+    group: debouncedGroup || undefined,
     kind: kind || undefined,
     protocol: protocol || undefined,
     upstream: debouncedUpstream || undefined,
@@ -85,6 +88,11 @@ export function QueryLogPage() {
   const clients = useQuery({
     queryKey: ["clients"],
     queryFn: () => unwrap(api.GET("/filtering/clients")),
+    enabled: can("filtering"),
+  });
+  const groups = useQuery({
+    queryKey: ["groups"],
+    queryFn: () => unwrap(api.GET("/filtering/groups")),
     enabled: can("filtering"),
   });
   const persistent = new Set((clients.data ?? []).map((c) => c.name));
@@ -145,7 +153,7 @@ export function QueryLogPage() {
         }
       />
       <Card withBorder mb="md">
-        <SimpleGrid cols={{ base: 1, sm: 3 }} verticalSpacing="xs">
+        <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }} verticalSpacing="xs">
           <TextInput
             label={t("Name")}
             placeholder="example.com, *.google.com"
@@ -164,6 +172,17 @@ export function QueryLogPage() {
             onChange={(e) => {
               setClient(e.currentTarget.value);
               setParam("client", e.currentTarget.value || null);
+            }}
+          />
+          <Autocomplete
+            label={t("Group")}
+            placeholder={t("Name, lab-*")}
+            title={t("Exactly, or a pattern: * any characters, ? one character")}
+            data={(groups.data ?? []).map((g) => g.name)}
+            value={group}
+            onChange={(v) => {
+              setGroup(v);
+              setParam("group", v || null);
             }}
           />
           <Select

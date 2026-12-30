@@ -520,3 +520,47 @@ fn snapshots_for_backups() {
         .unwrap();
     assert_eq!(tables, 1, "the statistics stay");
 }
+
+#[test]
+fn searches_by_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    for (n, (qname, group)) in [
+        ("one.test", Some("Kids")),
+        ("two.test", Some("kids-2")),
+        ("three.test", Some("100%")),
+        ("four.test", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut e = entry(1_000 + n as i64, "192.0.2.1", qname, Kind::Recursive);
+        e.group = group.map(Into::into);
+        s.record(e);
+    }
+    s.flush();
+    let groups = |pattern: &str| -> Vec<String> {
+        let mut v: Vec<String> = s
+            .search(&Search {
+                group: Some(pattern.into()),
+                ..Search::default()
+            })
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| e.qname)
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(groups("Kids"), ["one.test"]);
+    assert_eq!(groups("kids"), ["one.test"], "any case");
+    assert_eq!(groups("kid*"), ["one.test", "two.test"]);
+    assert_eq!(groups("kids-?"), ["two.test"]);
+    assert!(groups("1%").is_empty(), "% is literal without wildcards");
+    assert_eq!(groups("100%"), ["three.test"]);
+    assert_eq!(groups("1*"), ["three.test"]);
+    assert!(groups("nope*").is_empty());
+    assert_eq!(groups("").len(), 4, "empty is ignored");
+    assert_eq!(groups("  ").len(), 4);
+}

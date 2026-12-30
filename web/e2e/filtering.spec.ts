@@ -176,6 +176,7 @@ test("pause a group and a client; edits made elsewhere meanwhile are kept", asyn
   const card = main.locator(".mantine-Card-root").filter({ hasText: "e2e-pause" });
   const dialog = page.getByRole("dialog");
   await card.getByRole("button", { name: "Edit" }).click();
+  await expect(dialog.getByRole("textbox", { name: "Comment" })).toHaveValue("");
   await dialog.getByRole("textbox", { name: "Comment" }).fill("from the UI");
   expect((await page.request.patch(`${api}/groups/e2e-pause`, { data: { safe_search: { enabled: true } } })).status()).toBe(200);
   await dialog.getByRole("button", { name: "Save" }).click();
@@ -185,7 +186,9 @@ test("pause a group and a client; edits made elsewhere meanwhile are kept", asyn
   expect(group.safe_search.enabled).toBe(true);
 
   // The same field changed elsewhere: a warning, the user's text kept for another try.
+  await expect(dialog).toBeHidden();
   await card.getByRole("button", { name: "Edit" }).click();
+  await expect(dialog.getByRole("textbox", { name: "Comment" })).toHaveValue("from the UI");
   await dialog.getByRole("textbox", { name: "Comment" }).fill("mine");
   expect((await page.request.patch(`${api}/groups/e2e-pause`, { data: { comment: "theirs" } })).status()).toBe(200);
   await dialog.getByRole("button", { name: "Save" }).click();
@@ -400,4 +403,47 @@ test("seen addresses can be searched, filtered and sorted", async ({ page }) => 
   const up = await addresses();
   await page.getByRole("button", { name: "Sort by Address" }).click();
   expect(await addresses()).toEqual([...up].reverse());
+});
+
+test("show queries links open the filtered query log", async ({ page }) => {
+  await login(page);
+  const api = "/api/v1/filtering";
+  expect((await page.request.post(`${api}/groups`, { data: { name: "e2e-links", networks: ["127.0.0.0/8"] } })).status()).toBe(201);
+  expect((await page.request.post(`${api}/clients`, { data: { name: "e2e Loopback", ids: ["127.0.0.1"], group: "e2e-links" } })).status()).toBe(201);
+  const main = page.getByRole("main");
+  // A query from 127.0.0.1, answered by the rewrite an earlier test added.
+  await page.getByRole("link", { name: "DNS client" }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("nas.home.arpa");
+  await page.getByRole("button", { name: "Query" }).click();
+  await expect(main.getByText("192.168.1.10")).toBeVisible();
+  const firstRow = main.getByTestId("querylog-row").first();
+  const shows = async (text: string) =>
+    expect(async () => {
+      await page.reload();
+      await expect(firstRow).toContainText(text, { timeout: 1000 });
+    }).toPass();
+
+  // A group card's link.
+  await page.getByRole("link", { name: "Groups" }).click();
+  await main.getByRole("link", { name: "Show the queries of e2e-links", exact: true }).click();
+  await expect(page).toHaveURL(/\/querylog\?group=e2e-links$/);
+  await expect(page.getByRole("combobox", { name: "Group" })).toHaveValue("e2e-links");
+  await shows("nas.home.arpa");
+  await expect(firstRow).toContainText("e2e-links");
+
+  // A configured client's link (by name), its checker shortcut, and a seen address's link.
+  await page.getByRole("link", { name: "Clients" }).click();
+  await main.getByRole("link", { name: "Show the queries of e2e Loopback", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Client", exact: true })).toHaveValue("e2e Loopback");
+  await shows("nas.home.arpa");
+  await page.getByRole("link", { name: "Clients" }).click();
+  await main.getByRole("link", { name: "Check what filtering does for e2e Loopback" }).click();
+  await expect(page.getByLabel("Client address")).toHaveValue("127.0.0.1");
+  await page.getByRole("link", { name: "Clients" }).click();
+  await page.getByRole("table", { name: "Seen on the network" }).getByRole("link", { name: "Show the queries of 127.0.0.1", exact: true }).click();
+  await expect(page).toHaveURL(/\/querylog\?client=127\.0\.0\.1$/);
+  await shows("nas.home.arpa");
+
+  expect((await page.request.delete(`${api}/clients/${encodeURIComponent("e2e Loopback")}`)).status()).toBe(204);
+  expect((await page.request.delete(`${api}/groups/e2e-links`)).status()).toBe(204);
 });

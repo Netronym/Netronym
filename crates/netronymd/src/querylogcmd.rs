@@ -7,9 +7,10 @@ use std::time::Duration;
 use netronym_stats::{LogReader, LogRow, Search};
 
 pub const USAGE: &str = "\
-netronymd querylog tail [-n N] [-f] [--client C] [--name PART] [--kind KIND]
+netronymd querylog tail [-n N] [-f] [--client C] [--group G] [--name PART] [--kind KIND]
   prints the newest N queries (default 20), oldest first; -f keeps printing new ones
-  (Ctrl-C stops). KIND: blocked, allowed, filtered, cached, recursive, authoritative, ...";
+  (Ctrl-C stops). KIND: blocked, allowed, filtered, cached, recursive, authoritative, ...
+  C and G: exactly, or a pattern with * and ?.";
 
 /// Runs `querylog ARGS` against the query log in `data_dir`.
 pub fn run(args: &[String], data_dir: &Path, out: &mut dyn Write) -> Result<(), String> {
@@ -36,6 +37,7 @@ pub fn run(args: &[String], data_dir: &Path, out: &mut dyn Write) -> Result<(), 
             }
             "-f" | "--follow" => follow = true,
             "--client" => search.client = Some(value("an address or name")?),
+            "--group" => search.group = Some(value("a group")?),
             "--name" => search.name = Some(value("a name")?),
             "--kind" => search.kind = Some(value("a kind")?),
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
@@ -163,6 +165,8 @@ mod tests {
         let mut out = Vec::new();
         assert!(run(&[], dir.path(), &mut out).is_err());
         assert!(run(&["tail".into(), "-n".into()], dir.path(), &mut out).is_err());
+        let e = run(&["tail".into(), "--group".into()], dir.path(), &mut out).unwrap_err();
+        assert!(e.contains("--group needs"), "{e}");
         // No query log yet.
         assert!(run(&["tail".into()], dir.path(), &mut out).is_err());
     }

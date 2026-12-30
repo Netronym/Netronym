@@ -1196,9 +1196,9 @@ Each entry records the client, the question, the outcome (with the deciding rule
 the time taken, the server that answered a recursive query (`upstream`) and whether the answer
 was DNSSEC-validated. An upstream answer that is itself a block (only `0.0.0.0`/`::`
 addresses, or an Extended DNS Error 15 Blocked or 17 Filtered) is logged and counted as
-blocked, with the reason `blocked_upstream`. The web UI and `GET /api/v1/querylog` filter on all of these;
+blocked, with the reason `blocked_upstream`. The web UI and `GET /api/v1/querylog` filter on all of these (`client`: an address or a client's name, exactly or a pattern with `*` and `?`; `group`: a group's name, any case, or a pattern; `name`, `upstream`, `kind`, `qtype`, `rcode`, `protocol`, `dnssec`, `since`, `until`), also with `node=cluster` across a cluster;
 `GET /api/v1/querylog/export` downloads the matches as CSV or JSON Lines (at most 100,000), and
-`netronymd querylog tail [-f]` prints them on the server.
+`netronymd querylog tail [-f]` prints them on the server (`--client`, `--group`, `--name`, `--kind`).
 
 ## [statistics]
 

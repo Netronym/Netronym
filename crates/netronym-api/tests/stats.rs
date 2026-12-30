@@ -88,6 +88,71 @@ async fn query_log_and_stats() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn query_log_by_group_and_client_name() {
+    let config = format!(
+        r#"{CONFIG}
+[[filtering.group]]
+name = "Lab"
+networks = ["192.0.2.48/29"]
+
+[[filtering.client]]
+name = "Laptop"
+ids = ["192.0.2.60", "192.0.2.61"]
+"#
+    );
+    let e = Env::new(&config).await;
+    for (name, from) in [
+        ("lab1.ads.test.", "192.0.2.50"),
+        ("lab2.ads.test.", "192.0.2.51"),
+        ("lap1.ads.test.", "192.0.2.60"),
+        ("lap2.ads.test.", "192.0.2.61"),
+        ("none.ads.test.", "192.0.2.70"),
+    ] {
+        e.query(name, Rtype::A, from).await;
+    }
+    e.pipeline.stats().unwrap().flush();
+
+    for (filter, count) in [
+        ("group=Lab", 2),
+        ("group=lab", 2),
+        ("group=L*", 2),
+        ("group=x*", 0),
+    ] {
+        let (status, v) = e.call("GET", &format!("/querylog?{filter}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let entries = v["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), count, "{filter}: {v}");
+        assert!(entries.iter().all(|x| x["group"] == "Lab"), "{v}");
+    }
+    let (_, v) = e.call("GET", "/querylog?client=Laptop", None).await;
+    let entries = v["entries"].as_array().unwrap();
+    let mut clients: Vec<&str> = entries
+        .iter()
+        .map(|x| x["client"].as_str().unwrap())
+        .collect();
+    clients.sort();
+    assert_eq!(clients, ["192.0.2.60", "192.0.2.61"], "{v}");
+    assert!(entries.iter().all(|x| x["client_name"] == "Laptop"), "{v}");
+
+    let (status, _, body) = e
+        .client
+        .raw(
+            "GET",
+            "/querylog/export?format=jsonl&group=Lab",
+            &e.token,
+            "text/plain",
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let lines = body
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty())
+        .count();
+    assert_eq!(lines, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn server_log_files() {
     let e = Env::new(&format!("{CONFIG}\n[log]\ndir = \"logs\"\n")).await;
     let dir = e.client.dir.path().join("logs");
