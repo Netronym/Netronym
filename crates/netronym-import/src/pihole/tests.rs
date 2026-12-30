@@ -1,7 +1,7 @@
 use super::*;
 use crate::report::Level;
 use netronym_filter::check::Reason;
-use netronym_filter::{ClientInfo, Filtering, ListContent};
+use netronym_filter::{ClientInfo, Filtering, ListContent, ListMode};
 use netronym_proto::Rtype;
 
 fn fixture(path: &str) -> std::path::PathBuf {
@@ -51,6 +51,7 @@ fn filtering(cfg: &netronym_server::Config) -> Filtering {
         .map(|(l, text)| ListContent {
             id: l.id,
             kind: l.kind,
+            mode: ListMode::Enforce,
             enabled: l.enabled,
             text,
         })

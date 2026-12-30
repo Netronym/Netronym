@@ -78,7 +78,7 @@ static A: counting::Counting = counting::Counting;
 #[test]
 #[ignore = "needs NRM_LISTS"]
 fn rebuilds_do_not_leak() {
-    use netronym_filter::{Filtering, FilteringConfig, ListContent, ListKind};
+    use netronym_filter::{Filtering, FilteringConfig, ListContent, ListKind, ListMode};
     let dir = std::env::var("NRM_LISTS").expect("NRM_LISTS");
     let mut texts = Vec::new();
     for entry in std::fs::read_dir(&dir).unwrap() {
@@ -101,6 +101,7 @@ fn rebuilds_do_not_leak() {
             .map(|(id, t)| ListContent {
                 id: *id,
                 kind: ListKind::Block,
+                mode: ListMode::Enforce,
                 enabled: true,
                 text: t,
             })

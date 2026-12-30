@@ -39,6 +39,7 @@ Pi-hole installations.
 - **Filtering** per client and group:
   - AdGuard-syntax block and allow lists, kept up to date;
   - custom rules, DNS rewrites and hosts files;
+  - trial lists that count what they would block before you enforce them, and over-blocking suspects (names retried or allowed right after a block);
   - blocked services with pause schedules, and safe search;
   - timed pauses for everyone, a group or a client (they survive restarts and apply cluster-wide);
   - DNS64, rebinding protection, AAAA filtering and a block page.

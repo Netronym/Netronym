@@ -65,15 +65,18 @@ describe("filter list picker", () => {
 });
 
 describe("duplicate filter lists", () => {
-  it("counts the same URL and kind, ignoring the host's case and spaces", () => {
+  it("counts the same URL, kind and mode, ignoring the host's case and spaces", () => {
     expect(
       duplicateCount([
         { url: "https://Lists.Example/a.txt" },
         { url: " https://lists.example/a.txt" },
         { url: "https://lists.example/a.txt", kind: "allow" },
         { url: "https://lists.example/A.txt" },
+        { url: "https://lists.example/a.txt", mode: "trial" },
+        { url: "https://lists.example/a.txt", mode: "enforce" },
+        { url: "https://lists.example/a.txt", mode: "trial" },
       ]),
-    ).toBe(1);
+    ).toBe(3);
   });
 });
 

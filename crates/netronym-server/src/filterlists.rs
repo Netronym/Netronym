@@ -13,6 +13,7 @@
 //! name = "AdGuard DNS filter"
 //! url = "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt"
 //! kind = "block"                   # block | allow
+//! mode = "enforce"                 # enforce | trial (counts what it would block, never blocks)
 //! enabled = true
 //!
 //! [[filtering.group]]              # and [[filtering.client]]: see netronym-filter
@@ -35,7 +36,8 @@ use jiff::Timestamp;
 use netronym_client::http::{Download, HttpSettings, Validators, download};
 use netronym_filter::listfile::parse_list;
 use netronym_filter::{
-    Filtering, FilteringConfig, HostsTable, ListContent, ListKind, PauseTable, PauseTarget, Pauses,
+    Filtering, FilteringConfig, HostsTable, ListContent, ListKind, ListMode, PauseTable,
+    PauseTarget, Pauses,
 };
 use serde::{Deserialize, Serialize};
 
@@ -132,11 +134,18 @@ pub struct FilterListConfig {
     pub url: String,
     #[serde(default = "block", skip_serializing_if = "is_block")]
     pub kind: ListKind,
+    /// A trial list never blocks: it counts what it would have blocked.
+    #[serde(default, skip_serializing_if = "is_enforce")]
+    pub mode: ListMode,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
     /// A note for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+}
+
+fn is_enforce(m: &ListMode) -> bool {
+    *m == ListMode::Enforce
 }
 
 fn block() -> ListKind {
@@ -192,14 +201,14 @@ pub fn same_list_url(a: &str, b: &str) -> bool {
     key(a) == key(b)
 }
 
-/// Groups of lists with the same URL and kind (more than one each), by id, lowest first.
+/// Groups of lists with the same URL, kind and mode (more than one each), by id, lowest first.
+/// The same URL as a trial list and as an enforced list is deliberate, not a duplicate.
 pub fn duplicate_lists(lists: &[FilterListConfig]) -> Vec<Vec<u32>> {
     let mut groups: Vec<Vec<&FilterListConfig>> = Vec::new();
     for l in lists {
-        match groups
-            .iter_mut()
-            .find(|g| g[0].kind == l.kind && same_list_url(&g[0].url, &l.url))
-        {
+        match groups.iter_mut().find(|g| {
+            g[0].kind == l.kind && g[0].mode == l.mode && same_list_url(&g[0].url, &l.url)
+        }) {
             Some(g) => g.push(l),
             None => groups.push(vec![l]),
         }
@@ -595,6 +604,7 @@ pub fn build(section: &FilteringSection, store: &ListStore) -> Result<Filtering,
         .map(|l| ListContent {
             id: l.id,
             kind: l.kind,
+            mode: l.mode,
             enabled: l.enabled,
             text: cached.get(&l.id).map_or("", String::as_str),
         })
@@ -649,6 +659,8 @@ pub struct FilterService {
     rebuilding: Mutex<()>,
     /// Wakes the updater (after a reconfiguration, to fetch new lists at once).
     wake: tokio::sync::Notify,
+    /// Trial list counters and over-blocking suspects.
+    trial: Arc<crate::trial::TrialTracker>,
 }
 
 impl FilterService {
@@ -673,7 +685,13 @@ impl FilterService {
             pause_write: Mutex::new(()),
             rebuilding: Mutex::new(()),
             wake: tokio::sync::Notify::new(),
+            trial: Arc::new(crate::trial::TrialTracker::new(netronym_stats::now_ms())),
         })
+    }
+
+    /// Trial list counters and over-blocking suspects.
+    pub fn trial(&self) -> &crate::trial::TrialTracker {
+        &self.trial
     }
 
     /// The name used in the SOA of blocked answers.
@@ -772,11 +790,19 @@ impl FilterService {
         let config = Arc::new((section, store));
         let f = build_off_thread(&config)?.with_pauses(self.pauses.clone());
         let (section, store) = Arc::try_unwrap(config).map_err(|_| "filtering busy".to_string())?;
-        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new((section, store));
+        let new_lists = section.lists.clone();
+        let old_lists = std::mem::replace(
+            &mut *self.config.write().unwrap_or_else(|e| e.into_inner()),
+            Arc::new((section, store)),
+        )
+        .0
+        .lists
+        .clone();
         let old = std::mem::replace(
             &mut *self.current.write().unwrap_or_else(|e| e.into_inner()),
             Arc::new(f),
         );
+        self.trial.config_changed(&old_lists, &new_lists);
         drop(old);
         if let Some(f) = RETURN_FREED_MEMORY.get() {
             f();

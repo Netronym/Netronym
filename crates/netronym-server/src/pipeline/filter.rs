@@ -99,7 +99,12 @@ impl Pipeline {
         };
         let eff = filtering.identify(&info);
         let now = jiff::Timestamp::now();
-        let verdict = filtering.decide(eff, &info, &question.name.to_string(), question.qtype, now);
+        let qname = question.name.to_string();
+        let verdict = filtering.decide(eff, &info, &qname, question.qtype, now);
+        let trial = filtering.trial_hits(eff, &info, &qname, question.qtype, now, &verdict);
+        if !trial.is_empty() {
+            super::meta::note(|m| m.trial = trial);
+        }
         super::meta::note_verdict(&verdict);
         super::meta::note(|m| {
             m.client = eff.client.clone();

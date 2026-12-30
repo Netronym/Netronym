@@ -1,15 +1,17 @@
-import { ActionIcon, Badge, Button, Group, Modal, SegmentedControl, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, Group, Modal, Popover, SegmentedControl, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useDisclosure } from "@mantine/hooks";
 import { IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { listLabel } from "../../components/FilterListPicker";
+import { listUpdateBody } from "../../components/lists";
+import { SuspectsCard } from "../../components/SuspectsCard";
 import { confirmDelete, showError, showSaved, when } from "../../components/util";
 
 type List = Schemas["ListInfo"];
@@ -22,8 +24,8 @@ const SUGGESTED = [
   { name: "Steven Black's List", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_33.txt" },
 ];
 
-/** Lists whose URL (scheme and host in any case) and kind another list has already. */
-export function duplicateCount(lists: { url: string; kind?: string | null }[]): number {
+/** Lists whose URL (scheme and host in any case), kind and mode another list has already. */
+export function duplicateCount(lists: { url: string; kind?: string | null; mode?: string | null }[]): number {
   const key = (u: string) => {
     const t = u.trim();
     try {
@@ -36,11 +38,63 @@ export function duplicateCount(lists: { url: string; kind?: string | null }[]): 
   const seen = new Set<string>();
   let n = 0;
   for (const l of lists) {
-    const k = `${l.kind ?? "block"} ${key(l.url)}`;
+    const k = `${l.kind ?? "block"} ${l.mode ?? "enforce"} ${key(l.url)}`;
     if (seen.has(k)) n++;
     else seen.add(k);
   }
   return n;
+}
+
+type Trial = Schemas["TrialListStats"];
+
+/** What a trial list would have blocked on this node, with its most frequent names. */
+function TrialStats({ stats, onEnforce, enforcing }: { stats?: Trial; onEnforce?: () => void; enforcing: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <Group gap="xs" mt={2} data-testid="trial-stats">
+      {stats && (
+        <Text size="xs">
+          {t("Trial since {{since}}: would have blocked {{n}} queries from {{d}} devices", {
+            since: when(stats.since),
+            n: stats.queries.toLocaleString(),
+            d: `${stats.devices.toLocaleString()}${stats.devices_capped ? "+" : ""}`,
+          })}
+        </Text>
+      )}
+      {stats && stats.top_names.length > 0 && (
+        <Popover position="bottom-start" withArrow shadow="md">
+          <Popover.Target>
+            <Button size="compact-xs" variant="subtle">
+              {t("Top names")}
+            </Button>
+          </Popover.Target>
+          <Popover.Dropdown>
+            <Table withRowBorders={false}>
+              <Table.Tbody>
+                {stats.top_names.map((n) => (
+                  <Table.Tr key={n.name}>
+                    <Table.Td>
+                      <Text size="xs" component={Link} to={`/filtering/check?name=${encodeURIComponent(n.name)}`}>
+                        {n.name}
+                      </Text>
+                    </Table.Td>
+                    <Table.Td ta="right">
+                      <Text size="xs">{n.count.toLocaleString()}</Text>
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Popover.Dropdown>
+        </Popover>
+      )}
+      {onEnforce && (
+        <Button size="compact-xs" variant="light" loading={enforcing} onClick={onEnforce}>
+          {t("Enforce now")}
+        </Button>
+      )}
+    </Group>
+  );
 }
 
 export function ListsPage() {
@@ -54,17 +108,24 @@ export function ListsPage() {
   const failedOnly = params.get("failed") === "1";
   const failedCount = (lists.data ?? []).filter((l) => l.error).length;
   const shown = (lists.data ?? []).filter((l) => !failedOnly || l.error);
+  const trial = useQuery({
+    queryKey: ["lists-trial"],
+    queryFn: () => unwrap(api.GET("/filtering/lists/trial")),
+    enabled: (lists.data ?? []).some((l) => l.mode === "trial"),
+    refetchInterval: 30_000,
+  });
   const form = useForm({
-    initialValues: { name: "", url: "", kind: "block" as "block" | "allow", enabled: true, comment: "" },
+    initialValues: { name: "", url: "", kind: "block" as "block" | "allow", mode: "enforce" as "enforce" | "trial", enabled: true, comment: "" },
     validate: { url: (v) => (v.trim() ? null : t("Enter a URL or a file path")) },
   });
   const changed = () => {
     void qc.invalidateQueries({ queryKey: ["lists"] });
+    void qc.invalidateQueries({ queryKey: ["lists-trial"] });
     void qc.invalidateQueries({ queryKey: ["filtering"] });
   };
   const save = useMutation({
     mutationFn: async (v: typeof form.values) => {
-      const body = { name: v.name.trim() || null, url: v.url.trim(), kind: v.kind, enabled: v.enabled, comment: v.comment.trim() || null };
+      const body = { name: v.name.trim() || null, url: v.url.trim(), kind: v.kind, mode: v.kind === "allow" ? ("enforce" as const) : v.mode, enabled: v.enabled, comment: v.comment.trim() || null };
       return editing
         ? unwrap(api.PUT("/filtering/lists/{id}", { params: { path: { id: editing.id } }, body }))
         : unwrap(api.POST("/filtering/lists", { body }));
@@ -77,9 +138,16 @@ export function ListsPage() {
     onError: showError,
   });
   const toggle = useMutation({
-    mutationFn: (l: List) =>
-      unwrap(api.PUT("/filtering/lists/{id}", { params: { path: { id: l.id } }, body: { name: l.name ?? null, url: l.url, kind: l.kind ?? "block", enabled: !(l.enabled ?? true), comment: l.comment ?? null } })),
+    mutationFn: (l: List) => unwrap(api.PUT("/filtering/lists/{id}", { params: { path: { id: l.id } }, body: listUpdateBody(l, { enabled: !(l.enabled ?? true) }) })),
     onSuccess: changed,
+    onError: showError,
+  });
+  const enforce = useMutation({
+    mutationFn: (l: List) => unwrap(api.PUT("/filtering/lists/{id}", { params: { path: { id: l.id } }, body: listUpdateBody(l, { mode: "enforce" }) })),
+    onSuccess: (_, l) => {
+      changed();
+      showSaved(t("{{name}} now blocks", { name: listLabel(l) }));
+    },
     onError: showError,
   });
   const remove = useMutation({
@@ -115,10 +183,15 @@ export function ListsPage() {
   const duplicates = duplicateCount(lists.data ?? []);
   const edit = (l: List | null) => {
     setEditing(l);
-    form.setValues(l ? { name: l.name ?? "", url: l.url, kind: l.kind ?? "block", enabled: l.enabled ?? true, comment: l.comment ?? "" } : { name: "", url: "", kind: "block", enabled: true, comment: "" });
+    form.setValues(
+      l
+        ? { name: l.name ?? "", url: l.url, kind: l.kind ?? "block", mode: l.mode ?? "enforce", enabled: l.enabled ?? true, comment: l.comment ?? "" }
+        : { name: "", url: "", kind: "block", mode: "enforce", enabled: true, comment: "" },
+    );
     open();
   };
   const modify = can("filtering", "modify");
+  const stats = new Map((trial.data ?? []).map((x) => [x.list_id, x]));
   return (
     <>
       <PageHeader
@@ -179,6 +252,7 @@ export function ListsPage() {
                     {l.url}
                   </Text>
                   {l.comment && <Text size="xs">{l.comment}</Text>}
+                  {l.mode === "trial" && <TrialStats stats={stats.get(l.id)} onEnforce={modify ? () => enforce.mutate(l) : undefined} enforcing={enforce.isPending && enforce.variables?.id === l.id} />}
                   {l.error && (
                     <Text size="xs" c="red">
                       {l.error}
@@ -186,9 +260,16 @@ export function ListsPage() {
                   )}
                 </Table.Td>
                 <Table.Td>
-                  <Badge color={l.kind === "allow" ? "green" : "red"} variant="light">
-                    {l.kind === "allow" ? t("allow") : t("block")}
-                  </Badge>
+                  <Group gap={4} wrap="nowrap">
+                    <Badge color={l.kind === "allow" ? "green" : "red"} variant="light">
+                      {l.kind === "allow" ? t("allow") : t("block")}
+                    </Badge>
+                    {l.mode === "trial" && (
+                      <Badge color="yellow" variant="light">
+                        {t("trial")}
+                      </Badge>
+                    )}
+                  </Group>
                 </Table.Td>
                 <Table.Td>{l.rule_lines.toLocaleString()}</Table.Td>
                 <Table.Td>{when(l.updated)}</Table.Td>
@@ -221,6 +302,7 @@ export function ListsPage() {
           {t("No filter lists yet.")}
         </Text>
       )}
+      <SuspectsCard />
       <Modal opened={opened} onClose={close} title={editing ? t("Edit filter list") : t("Add a filter list")} size="lg">
         <form onSubmit={form.onSubmit((v) => save.mutate(v))}>
           <Stack>
@@ -240,8 +322,23 @@ export function ListsPage() {
                 { value: "block", label: t("Block list") },
                 { value: "allow", label: t("Allowlist") },
               ]}
-              {...form.getInputProps("kind")}
+              value={form.values.kind}
+              onChange={(v) => form.setValues({ kind: v as "block" | "allow", ...(v === "allow" ? { mode: "enforce" as const } : {}) })}
             />
+            {form.values.kind === "block" && (
+              <Stack gap={4}>
+                <SegmentedControl
+                  data={[
+                    { value: "enforce", label: t("Enforce") },
+                    { value: "trial", label: t("Trial") },
+                  ]}
+                  {...form.getInputProps("mode")}
+                />
+                <Text size="xs" c="dimmed">
+                  {t("A trial list never blocks: it counts what it would have blocked, so you can judge it first.")}
+                </Text>
+              </Stack>
+            )}
             <TextInput label={t("Comment")} {...form.getInputProps("comment")} />
             <Switch label={t("Enabled")} {...form.getInputProps("enabled", { type: "checkbox" })} />
             <Group justify="flex-end">

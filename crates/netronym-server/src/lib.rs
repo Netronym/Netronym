@@ -31,6 +31,7 @@ pub mod special;
 pub mod system;
 pub mod tls;
 pub mod tomledit;
+pub mod trial;
 pub mod trustanchors;
 pub mod tsigcmd;
 pub mod updatecheck;

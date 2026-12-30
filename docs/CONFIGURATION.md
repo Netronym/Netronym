@@ -809,8 +809,47 @@ changed and warns when the same fields changed elsewhere in the meantime.
 | `name` | string | none | Display name. |
 | `url` | string | required | `http://` or `https://` URL, or a local file (plain path or `file://`, relative to the configuration file's directory), read on every refresh. |
 | `kind` | string | `"block"` | `block` or `allow`. |
+| `mode` | string | `"enforce"` | `enforce` or `trial`. A trial ("shadow") block list never blocks: what it would have blocked is counted (Filter lists page, `GET /filtering/lists/trial`). Allowlists can't be trial lists. |
 | `enabled` | boolean | `true` | Disabled lists keep their id valid but are not loaded. |
 | `comment` | string | none | A note for administrators. |
+
+#### Trial lists and over-blocking
+
+A list with `mode = "trial"` is a way to judge a list before you enforce it. It is loaded like
+any other, but its rules never block.
+
+- **What counts.** A query counts for a trial list when the real answer would have been
+  unfiltered (no allowlist or exception rule, rewrite, hosts file, `$dnsrewrite` rule, safe
+  search, blocked service or block applies), filtering is on for the client and protection
+  isn't paused or switched off for it, and one of the list's blocking rules (adblock-style or
+  hosts-style) matches the question name. The list's own exception and `$dnsrewrite` rules are
+  ignored. CNAME cloaking checks never use trial lists.
+- **Selection.** Trial lists are selected like enforced ones: a client counts for the trial
+  lists in its effective `lists` (by default every enabled list). A group or client that leaves
+  a list out of `lists` never counts it. Counts are per list, not per client or group.
+- **Overlap.** A rule that an enforced list the client uses also holds blocks the query and is
+  not counted. A rule held only by trial lists counts once for each of them.
+- **Counters** live in memory on each node (other cluster nodes count their own clients) and
+  start at the server's start. Per list: queries, distinct devices (up to 4096, then
+  `devices_capped`), the 20 most frequent names, the last hit and when counting began. They
+  start again when the list's `url`, `kind`, `mode` or `enabled` changes or the list is deleted;
+  name and comment edits and content refreshes keep them. Query log entries are unchanged: the
+  Check page shows which trial lists would block a name.
+- **Over-blocking suspects** (always on, with or without trial lists) come from real blocks by
+  filter lists (not custom rules, blocked services or upstream blocks). A name is a suspect when
+  one device is blocked for it 10 or more times within 60 seconds (a retry burst), or when the
+  same device gets a normal answer for it within 10 minutes of a block (someone paused or
+  allowed it). The thresholds are fixed. Memory is bounded: 8192 recent (device, name) blocks and
+  512 suspects, each with at most 64 devices, 8 group names and 8 client names.
+- **Privacy.** Devices are told apart by their real client address, which is only held in memory
+  for the last 10 minutes (to match blocks with later answers) and never shown, only counted.
+  The devices a list or a suspect reports are counted by client address, or by network when
+  `[query_log] anonymize_client_ip` is on. Clients with `query_log = false` and names on
+  `[query_log] ignored` are not observed at all.
+- **API.** `GET /filtering/lists/trial` (Filtering view) returns the counters of each enabled
+  trial list. `GET /filtering/suspects?limit=N` (view; default 50, at most 512) returns the
+  suspects. `DELETE /filtering/suspects` (modify) clears this node's suspects; it is not
+  forwarded to the cluster primary. Switch a list with `PUT /filtering/lists/{id}` (`mode`).
 
 ### Policy settings (global, group and client)
 
@@ -821,7 +860,7 @@ the default shown is the built-in value used when no level sets it.
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `filtering` | boolean | `true` | Rule filtering (lists, custom rules, rewrites, hosts files) on or off. |
-| `lists` | list of integers | every enabled list | The filter list ids (allow and block) that apply. Each id must exist. |
+| `lists` | list of integers | every enabled list | The filter list ids (allow and block) that apply. Each id must exist. Trial lists listed here count instead of blocking. |
 | `rules` | list of strings | `[]` | Custom rules in AdGuard syntax; added to the inherited ones. |
 | `rewrites` | list of tables | `[]` | DNS rewrites `{ domain, answer, enabled }`, added to the inherited ones; see below. Exact (not wildcard) rewrites to an address also answer that address's PTR query. |
 | `blocked_services` | table | none | `{ ids = [...], pause = schedule }`: service ids to block (see `netronymd filter services`) and an optional weekly schedule during which they are not blocked. |

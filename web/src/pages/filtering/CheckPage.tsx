@@ -86,6 +86,11 @@ export function CheckPage() {
                 $dnsrewrite: <Code>{r.rewrite_rcode}</Code> {(r.rewrite_records ?? []).map((x) => <Code key={x}>{x}</Code>)}
               </Text>
             )}
+            {(r.trial_lists ?? []).length > 0 && (
+              <Alert color="yellow" title={t("Trial lists would block this: {{lists}}", { lists: r.trial_lists.map((x) => x.source).join(", ") })}>
+                {t("They never block; they only count.")}
+              </Alert>
+            )}
             {r.rules.length > 0 ? (
               <Table>
                 <Table.Thead>
@@ -182,8 +187,8 @@ export function CheckPage() {
                     <Table.Td>
                       <Group gap={4}>
                         {x.lists.map((l) => (
-                          <Tooltip key={l.list_id} label={l.applies ? t("Used by this client") : t("Not used by this client")}>
-                            <Badge variant={l.applies ? "light" : "outline"} color={l.applies ? (x.allow ? "green" : "red") : "gray"}>
+                          <Tooltip key={l.list_id} label={l.trial ? t("Trial list: counted, never blocks") : l.applies ? t("Used by this client") : t("Not used by this client")}>
+                            <Badge variant={l.applies ? "light" : "outline"} color={l.trial ? "yellow" : l.applies ? (x.allow ? "green" : "red") : "gray"}>
                               {l.source}
                             </Badge>
                           </Tooltip>

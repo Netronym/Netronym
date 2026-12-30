@@ -892,9 +892,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Merges filter lists with the same URL and kind into the one with the lowest id: groups and
-         *     clients that used the others use it, it stays on if any was on, and keeps the first name and
-         *     comment found. Returns what was merged (empty when there were no duplicates).
+         * Merges filter lists with the same URL, kind and mode into the one with the lowest id: groups
+         *     and clients that used the others use it, it stays on if any was on, and keeps the first name
+         *     and comment found. A trial list and an enforced list with the same URL are not duplicates. Returns what was merged (empty when there were no duplicates).
          */
         post: operations["merge_duplicate_lists"];
         delete?: never;
@@ -914,6 +914,26 @@ export interface paths {
         put?: never;
         /** Downloads lists now. */
         post: operations["refresh_lists"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filtering/lists/trial": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the enabled trial lists would have blocked on this node (in memory, since the start;
+         *     the counters of a list start again when its URL, kind, mode or enabled flag changes).
+         */
+        get: operations["trial_stats"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1052,6 +1072,28 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filtering/suspects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Names of filter-list blocks that look like over-blocking: a device retried one 10 or more
+         *     times within a minute, or got it answered within 10 minutes of a block (someone paused or
+         *     allowed it). This node only, in memory since the start.
+         */
+        get: operations["suspects"];
+        put?: never;
+        post?: never;
+        /** Forgets this node's over-blocking suspects. Not forwarded to the cluster primary. */
+        delete: operations["clear_suspects"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2406,6 +2448,8 @@ export interface components {
              *     for other clients.
              */
             traced: components["schemas"]["TracedRuleInfo"][];
+            /** @description Trial lists that would block this name for this client; they never block. */
+            trial_lists: components["schemas"]["RuleSource"][];
         };
         /** @description What the query log knows about one client address. */
         ClientActivity: {
@@ -2683,6 +2727,8 @@ export interface components {
             rebinding_protection: boolean;
             safe_search: components["schemas"]["SafeSearch"];
             statistics: boolean;
+            /** @description The trial lists that count for this level (they never block). */
+            trial_lists: number[];
             /** @description `null`: the server's forwarders. */
             upstreams?: string[] | null;
         };
@@ -2734,6 +2780,8 @@ export interface components {
             /** Format: int32 */
             id: number;
             kind?: components["schemas"]["ListKind"];
+            /** @description A trial list never blocks: it counts what it would have blocked. */
+            mode?: components["schemas"]["ListMode"];
             name?: string | null;
             /** @description `http://`, `https://`, or a local path. */
             url: string;
@@ -3016,10 +3064,17 @@ export interface components {
          * @enum {string}
          */
         ListKind: "allow" | "block";
+        /**
+         * @description Whether a filter list blocks or only counts what it would block.
+         * @enum {string}
+         */
+        ListMode: "enforce" | "trial";
         ListUpdate: {
             comment?: string | null;
             enabled?: boolean;
             kind?: components["schemas"]["ListKind"];
+            /** @description A trial list never blocks: it counts what it would have blocked (block lists only). */
+            mode?: components["schemas"]["ListMode"];
             name?: string | null;
             url: string;
         };
@@ -3122,6 +3177,11 @@ export interface components {
             /** @description The lists merged into it and deleted; groups and clients that used them use `kept`. */
             removed: number[];
         };
+        NameCount: {
+            /** Format: int64 */
+            count: number;
+            name: string;
+        };
         NewCluster: {
             /** @description Addresses the other nodes reach this node on (zone transfers, NOTIFY). */
             addresses: string[];
@@ -3164,6 +3224,8 @@ export interface components {
              */
             id?: number | null;
             kind?: components["schemas"]["ListKind"];
+            /** @description A trial list never blocks: it counts what it would have blocked (block lists only). */
+            mode?: components["schemas"]["ListMode"];
             name?: string | null;
             /** @description `https://...` or a local file. */
             url: string;
@@ -3348,6 +3410,32 @@ export interface components {
             zone_transfer_acl: string[];
             /** @default [] */
             zone_transfer_tsig_key_names: string[];
+        };
+        /** @description A name that looks over-blocked on this node. */
+        OverblockSuspect: {
+            /**
+             * Format: int64
+             * @description Times a device got it answered within 10 minutes of a block.
+             */
+            allowed_after_block: number;
+            clients: string[];
+            /**
+             * Format: int64
+             * @description Distinct devices (at most 64 are counted).
+             */
+            devices: number;
+            /** @description Groups and configured clients it was blocked for (at most 8 each). */
+            groups: string[];
+            /** Format: date-time */
+            last_seen: string;
+            /** @description The filter lists that blocked it. */
+            lists: number[];
+            name: string;
+            /**
+             * Format: int64
+             * @description Times a device asked 10 or more times within a minute.
+             */
+            retry_bursts: number;
         };
         /** @description A page of results. */
         Page: {
@@ -4259,6 +4347,8 @@ export interface components {
             list_id: number;
             /** @description `custom rules`, a list's name or URL ... */
             source: string;
+            /** @description A trial list: counts what it would block, never blocks. */
+            trial: boolean;
         };
         /** @description A rule for the name in some list, whether or not it applies to this client. */
         TracedRuleInfo: {
@@ -4268,6 +4358,33 @@ export interface components {
             lists: components["schemas"]["TracedList"][];
             /** @description The rule as written. */
             text: string;
+        };
+        /** @description What a trial list would have blocked on this node since it was counting. */
+        TrialListStats: {
+            /**
+             * Format: int64
+             * @description Distinct devices (networks when client addresses are anonymized) behind them.
+             */
+            devices: number;
+            /** @description More devices than are counted (4096). */
+            devices_capped: boolean;
+            /** Format: date-time */
+            last_at?: string | null;
+            /** Format: int32 */
+            list_id: number;
+            /**
+             * Format: int64
+             * @description Queries it would have blocked.
+             */
+            queries: number;
+            /**
+             * Format: date-time
+             * @description Counting since (the server's start, or when the list became a trial list or last
+             *     changed).
+             */
+            since: string;
+            /** @description The most frequent names, most first (at most 20). */
+            top_names: components["schemas"]["NameCount"][];
         };
         TsigKeyRequest: {
             /** @description Default `hmac-sha256`. */
@@ -8152,6 +8269,41 @@ export interface operations {
             };
         };
     };
+    trial_stats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrialListStats"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_list: {
         parameters: {
             query?: never;
@@ -8677,6 +8829,77 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    suspects: {
+        parameters: {
+            query?: {
+                /** @description At most this many (default 50, up to 512). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverblockSuspect"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clear_suspects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

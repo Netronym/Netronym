@@ -10,6 +10,16 @@
 //!    (a pause for everyone, for the client's group or for the client; see [`crate::pause`]).
 //!
 //! Effective settings are resolved once per client and group when the configuration loads.
+//!
+//! A block list in [`ListMode::Trial`] never blocks: it is loaded in the block engine, but kept
+//! out of every client's enforced lists. A trial list is selected like any other (a client's
+//! `lists`, by default every enabled list). [`Filtering::trial_hits`] tells which trial lists
+//! would have blocked a query the real decision let through (filtering and protection on, no
+//! allowlist, rewrite or block applies): with no trial list it returns before any matching,
+//! otherwise it is one more block-engine lookup over the enforced and trial lists. A rule held
+//! by an enforced list blocks and isn't counted; a rule held by several trial lists counts for
+//! each. A trial list's own `$dnsrewrite` and exception rules are ignored, and CNAME cloaking
+//! checks never use trial lists.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -52,11 +62,23 @@ pub enum ListKind {
     Block,
 }
 
+/// Whether a filter list blocks or only counts what it would block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ListMode {
+    #[default]
+    Enforce,
+    Trial,
+}
+
 /// A filter list's content, as the list manager (7c) provides it.
 #[derive(Debug, Clone)]
 pub struct ListContent<'a> {
     pub id: ListId,
     pub kind: ListKind,
+    /// A trial list is loaded but never blocks (block lists only).
+    pub mode: ListMode,
     /// Disabled lists keep their id valid in settings but are not loaded.
     pub enabled: bool,
     pub text: &'a str,
@@ -120,7 +142,12 @@ pub struct Effective {
     pub rebinding: Option<Rebinding>,
     pub filter_aaaa: Option<FilterAaaa>,
     pub nxdomain_override: Option<NxdomainOverride>,
+    /// The enforced lists and the levels' custom rules.
     lists: ListSet,
+    /// The selected trial lists.
+    trial: ListSet,
+    /// `lists` plus `trial`, when there are trial lists.
+    with_trial: Option<ListSet>,
     /// Most specific level first.
     rewrites: Vec<Rewrites>,
     services: Vec<&'static Service>,
@@ -133,13 +160,24 @@ impl Effective {
         self.lists.contains(id)
     }
 
-    /// The filter lists that apply (not the levels' custom rules), lowest id first.
+    /// The enforced filter lists that apply (not the levels' custom rules, not trial lists),
+    /// lowest id first.
     pub fn filter_lists(&self) -> Vec<ListId> {
         self.lists
             .ids()
             .into_iter()
             .filter(|&id| id != GLOBAL_RULES && id < MAX_LIST_ID)
             .collect()
+    }
+
+    /// Whether trial list `id` is selected (it counts, it never blocks).
+    pub fn uses_trial(&self, id: ListId) -> bool {
+        self.trial.contains(id)
+    }
+
+    /// The selected trial lists, lowest id first.
+    pub fn trial_lists(&self) -> Vec<ListId> {
+        self.trial.ids()
     }
 
     /// The blocked services' ids.
@@ -161,6 +199,8 @@ pub struct Filtering {
     /// index), used when the request comes from that group's networks. Empty otherwise.
     client_in_group: Vec<Vec<Effective>>,
     protection: bool,
+    /// The enabled block lists in trial mode.
+    trial_ids: HashSet<ListId>,
     /// Timed pauses; the server shares one table across rebuilds.
     pauses: Arc<PauseTable>,
 }
@@ -179,6 +219,12 @@ impl Filtering {
             }
             if !known.insert(l.id) {
                 return Err(format!("list id {} is used twice", l.id));
+            }
+            if l.kind == ListKind::Allow && l.mode == ListMode::Trial {
+                return Err(format!(
+                    "list {}: an allowlist cannot be a trial list",
+                    l.id
+                ));
             }
         }
         unique("group", config.groups.iter().map(|g| &g.name))?;
@@ -214,11 +260,23 @@ impl Filtering {
         };
 
         let all_enabled: Vec<ListId> = lists.iter().filter(|l| l.enabled).map(|l| l.id).collect();
+        let trial_ids: HashSet<ListId> = enabled(ListKind::Block)
+            .filter(|l| l.mode == ListMode::Trial)
+            .map(|l| l.id)
+            .collect();
         let resolve = |levels: &[(&Policy, ListId)],
                        client: Option<&str>,
                        group: Option<&str>,
                        tags: Vec<String>| {
-            resolve(levels, client, group, tags, &known, &all_enabled)
+            resolve(
+                levels,
+                client,
+                group,
+                tags,
+                &known,
+                &all_enabled,
+                &trial_ids,
+            )
         };
         let global = resolve(&[(&config.global, GLOBAL_RULES)], None, None, Vec::new())?;
         let mut groups = Vec::new();
@@ -285,6 +343,7 @@ impl Filtering {
             clients,
             client_in_group,
             protection: config.protection,
+            trial_ids,
             pauses: Arc::new(PauseTable::default()),
         })
     }
@@ -409,6 +468,59 @@ impl Filtering {
     /// Whether protection applies to the client with settings `eff` at `now`.
     pub fn protection_for(&self, eff: &Effective, now: Timestamp) -> bool {
         self.protection && self.pause_of(eff, now).is_none()
+    }
+
+    /// Whether `id` is an enabled block list in trial mode.
+    pub fn is_trial(&self, id: ListId) -> bool {
+        self.trial_ids.contains(&id)
+    }
+
+    /// Whether any enabled list is a trial list.
+    pub fn has_trial(&self) -> bool {
+        !self.trial_ids.is_empty()
+    }
+
+    /// The trial lists that would have blocked this query, given its real `verdict` (empty
+    /// unless the verdict is `NotFiltered`, filtering and protection apply, and a trial list's
+    /// blocking rule matches). Lowest id first, no duplicates.
+    pub fn trial_hits(
+        &self,
+        eff: &Effective,
+        client: &ClientInfo<'_>,
+        host: &str,
+        qtype: Rtype,
+        now: Timestamp,
+        verdict: &Verdict,
+    ) -> Vec<ListId> {
+        let Some(with_trial) = &eff.with_trial else {
+            return Vec::new();
+        };
+        if verdict.reason != Reason::NotFiltered || !eff.filtering || !self.protection_for(eff, now)
+        {
+            return Vec::new();
+        }
+        let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+        if host.is_empty() {
+            return Vec::new();
+        }
+        let req = Request {
+            hostname: &host,
+            qtype,
+            client_ip: client.ip,
+            client_name: eff.client.as_deref(),
+            client_tags: &eff.tags,
+            lists: Some(with_trial),
+        };
+        let mut hits: Vec<ListId> = self
+            .filter
+            .would_block(&req)
+            .iter()
+            .flat_map(|r| std::iter::once(r.list).chain(r.also.iter().copied()))
+            .filter(|&l| eff.trial.contains(l))
+            .collect();
+        hits.sort_unstable();
+        hits.dedup();
+        hits
     }
 
     /// The rule engines (for statistics and checks).
@@ -653,6 +765,7 @@ fn resolve(
     tags: Vec<String>,
     known: &HashSet<ListId>,
     all_enabled: &[ListId],
+    trial_ids: &HashSet<ListId>,
 ) -> Result<Effective, String> {
     fn first<T: Clone>(
         levels: &[(&Policy, ListId)],
@@ -665,10 +778,20 @@ fn resolve(
     if let Some(bad) = lists.iter().find(|id| !known.contains(id)) {
         return Err(format!("no filter list with id {bad}"));
     }
-    let lists: ListSet = lists
+    let (trial, enforced): (Vec<ListId>, Vec<ListId>) =
+        lists.into_iter().partition(|id| trial_ids.contains(id));
+    let lists: ListSet = enforced
         .into_iter()
         .chain(levels.iter().map(|(_, id)| *id))
         .collect();
+    let with_trial = (!trial.is_empty()).then(|| {
+        lists
+            .ids()
+            .into_iter()
+            .chain(trial.iter().copied())
+            .collect()
+    });
+    let trial: ListSet = trial.into_iter().collect();
     let rewrites = levels
         .iter()
         .filter(|(p, _)| !p.rewrites.is_empty())
@@ -713,6 +836,8 @@ fn resolve(
             .map(|c| NxdomainOverride::new(&c))
             .transpose()?,
         lists,
+        trial,
+        with_trial,
         rewrites,
         services,
         services_pause: blocked.pause,

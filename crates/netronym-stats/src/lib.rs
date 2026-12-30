@@ -446,6 +446,14 @@ impl Stats {
             .clone()
     }
 
+    /// For observers outside the log (trial lists, over-blocking): `None` when `qname` is on the
+    /// ignored list, else whether client addresses are anonymized. Reads the settings without
+    /// cloning them.
+    pub fn trial_privacy(&self, qname: &str) -> Option<bool> {
+        let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        (!s.ignored(qname)).then_some(s.query_log.anonymize_client_ip)
+    }
+
     /// Applies new settings; returns whether they changed.
     pub fn reconfigure(&self, s: Settings) -> bool {
         let mut cur = self.settings.lock().unwrap_or_else(|e| e.into_inner());

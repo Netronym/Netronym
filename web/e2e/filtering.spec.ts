@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import fs from "node:fs";
+import path from "node:path";
 
 const PASSWORD = "long enough password";
 
@@ -446,4 +448,40 @@ test("show queries links open the filtered query log", async ({ page }) => {
 
   expect((await page.request.delete(`${api}/clients/${encodeURIComponent("e2e Loopback")}`)).status()).toBe(204);
   expect((await page.request.delete(`${api}/groups/e2e-links`)).status()).toBe(204);
+});
+
+test("a trial list counts what it would block and can be enforced", async ({ page }) => {
+  test.skip(!process.env.NETRONYM_CONFIG, "needs the server's configuration directory");
+  fs.writeFileSync(path.join(path.dirname(process.env.NETRONYM_CONFIG ?? ""), "trial-e2e.txt"), "||trial.e2e.test^\n");
+  await login(page);
+  await page.getByRole("link", { name: "Filter lists" }).click();
+  await page.getByRole("button", { name: "Add a list" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "URL or file" }).fill("trial-e2e.txt");
+  await dialog.getByText("Trial", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Add and download" }).click();
+  await expect(page.getByRole("dialog", { name: "Add a filter list" })).toHaveCount(0);
+  const row = page.getByRole("row").filter({ hasText: "trial-e2e.txt" });
+  await expect(row.getByText("trial", { exact: true })).toBeVisible();
+
+  // The server doesn't block the name (it can't resolve it either: no upstream), and counts it.
+  const answer = await page.request.post("/api/v1/tools/dns-query", { data: { server: "this", name: "trial.e2e.test" } });
+  expect(answer.status()).toBe(200);
+  expect(JSON.stringify(await answer.json())).not.toContain("0.0.0.0");
+  await page.reload();
+  await expect(row.getByText(/would have blocked 1 queries/)).toBeVisible();
+  await row.getByRole("button", { name: "Top names" }).click();
+  await expect(page.getByRole("link", { name: "trial.e2e.test" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Enforcing it blocks the name.
+  await row.getByRole("button", { name: "Enforce now" }).click();
+  await expect(row.getByText("trial", { exact: true })).toHaveCount(0);
+  await page.goto("/filtering/check?name=trial.e2e.test");
+  await expect(page.getByText("Blocked by a rule")).toBeVisible();
+
+  await page.getByRole("link", { name: "Filter lists" }).click();
+  await row.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await expect(row).toHaveCount(0);
 });

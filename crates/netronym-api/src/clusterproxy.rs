@@ -3,7 +3,8 @@
 //! request to the primary with the cluster token, naming the user; the primary checks that
 //! user's permissions. The secondary syncs before answering, so the change shows at once.
 //!
-//! Forwarded: changes under `/filtering`, `/admin/users`, `/admin/roles`, `PUT /zone-aliases`,
+//! Forwarded: changes under `/filtering` (but not clearing this node's over-blocking
+//! suspects), `/admin/users`, `/admin/roles`, `PUT /zone-aliases`,
 //! `PUT /dnsbl` (the files stay each node's own), the
 //! account's password, two-factor and API tokens, deleting API tokens, the shared keys of
 //! `PATCH /settings` (the rest applies here), new primary and forwarder zones and changes to
@@ -67,7 +68,7 @@ fn percent_decode(s: &str) -> String {
 /// zones). DNSBL files and GeoIP databases stay each node's own.
 fn is_shared_path(method: &Method, path: &str) -> bool {
     let under = |p: &str| path == p || path.starts_with(&format!("{p}/"));
-    under("/filtering")
+    (under("/filtering") && path != "/filtering/suspects")
         || under("/admin/users")
         || under("/admin/roles")
         || (*method == Method::PUT && matches!(path, "/zone-aliases" | "/dnsbl"))
@@ -383,6 +384,7 @@ mod tests {
                 false,
             ),
             (Method::PUT, "/filtering/rules", true),
+            (Method::DELETE, "/filtering/suspects", false),
         ] {
             assert_eq!(is_shared_path(&m, p), shared, "{m} {p}");
         }

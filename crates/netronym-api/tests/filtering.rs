@@ -729,10 +729,15 @@ id = 4
 url = \"https://lists.example/block.txt\"
 kind = \"allow\"
 enabled = false
+[[filtering.filter_list]]
+id = 5
+url = \"https://lists.example/block.txt\"
+mode = \"trial\"
+enabled = false
 [[filtering.group]]
 name = \"kids\"
 networks = [\"198.51.100.0/24\"]
-lists = [2, 3, 4]
+lists = [2, 3, 4, 5]
 ",
         CONFIG.replace(
             "rules = [\"||ads.test^\"]",
@@ -760,6 +765,45 @@ lists = [2, 3, 4]
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // The same URL once per mode: a trial copy and an enforced copy are not duplicates.
+    let new = |url: &str, mode: &str| json!({"url": url, "mode": mode, "enabled": false});
+    let other = "https://other.example/x.txt";
+    let (status, body) = e
+        .call("POST", "/filtering/lists", Some(new(other, "enforce")))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = e
+        .call("POST", "/filtering/lists", Some(new(other, "trial")))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let trial_id = body["id"].as_u64().unwrap();
+    let (status, body) = e
+        .call("POST", "/filtering/lists", Some(new(other, "trial")))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let put = |mode: &str| json!({"url": other, "kind": "block", "mode": mode, "enabled": false});
+    let (status, body) = e
+        .call(
+            "PUT",
+            &format!("/filtering/lists/{trial_id}"),
+            Some(put("enforce")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = e
+        .call(
+            "PUT",
+            &format!("/filtering/lists/{trial_id}"),
+            Some(put("trial")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for id in [trial_id, trial_id - 1] {
+        let (status, _) = e
+            .call("DELETE", &format!("/filtering/lists/{id}"), None)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
 
     let (status, merged) = e
         .call("POST", "/filtering/lists/merge-duplicates", None)
@@ -775,14 +819,18 @@ lists = [2, 3, 4]
         .collect();
     assert_eq!(
         ids,
-        [1, 2, 4],
-        "the allowlist with the same URL is another list"
+        [1, 2, 4, 5],
+        "the allowlist and the trial copy with the same URL are other lists"
     );
     assert_eq!(lists[1]["name"], "Same again");
+    // The disabled trial copy did not merge into the enforced list or turn it on.
+    assert_ne!(lists[1]["mode"], "trial");
+    assert_eq!(lists[1]["enabled"], false);
+    assert_eq!(lists[3]["mode"], "trial");
     let (_, global) = e.call("GET", "/filtering/global", None).await;
     assert_eq!(global["lists"], json!([1, 2]));
     let (_, groups) = e.call("GET", "/filtering/groups", None).await;
-    assert_eq!(groups[0]["lists"], json!([2, 4]));
+    assert_eq!(groups[0]["lists"], json!([2, 4, 5]));
     let (_, v) = e.call("GET", "/messages", None).await;
     assert!(
         v.as_array()
@@ -1235,4 +1283,136 @@ async fn etags_if_match_and_merge_patch() {
     assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
     assert_eq!(get("/filtering/global").await.body["rules"], rules);
     assert!(e.resolve("www.tiktok.com.", "203.0.113.50").await == ["0.0.0.0"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trial_lists_and_overblocking() {
+    let config = format!(
+        "{CONFIG}
+[[filtering.filter_list]]
+id = 2
+name = \"Trial\"
+url = \"lists/trial.txt\"
+mode = \"trial\"
+"
+    );
+    let e = Env::with_files(
+        &config,
+        &[
+            ("lists/local.txt", "||blocked.test^\n"),
+            ("lists/trial.txt", "||trial.test^\n"),
+        ],
+    )
+    .await;
+    let addr = common::ADDR;
+
+    let (status, lists) = e.call("GET", "/filtering/lists", None).await;
+    assert_eq!(status, StatusCode::OK, "{lists}");
+    assert!(lists[0].get("mode").is_none(), "{lists}");
+    assert_eq!(lists[1]["mode"], "trial", "{lists}");
+
+    // A trial list never blocks; it counts.
+    assert_ne!(e.resolve("trial.test.", addr).await, ["0.0.0.0"]);
+    let (status, t) = e.call("GET", "/filtering/lists/trial", None).await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    assert_eq!(t.as_array().unwrap().len(), 1, "{t}");
+    assert_eq!(
+        (t[0]["list_id"].clone(), t[0]["queries"].clone()),
+        (json!(2), json!(1))
+    );
+    assert_eq!(t[0]["devices"], 1);
+    assert_eq!(t[0]["devices_capped"], false);
+    assert_eq!(
+        t[0]["top_names"][0],
+        json!({"name": "trial.test", "count": 1})
+    );
+    assert!(
+        t[0]["last_at"].is_string() && t[0]["since"].is_string(),
+        "{t}"
+    );
+
+    // The check page says which trial lists would block.
+    let (status, c) = e
+        .call("GET", "/filtering/check?name=trial.test", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert_eq!(c["reason"], "not_filtered", "{c}");
+    assert_eq!(c["trial_lists"][0]["list_id"], 2, "{c}");
+    let traced = c["traced"].as_array().unwrap();
+    assert_eq!(traced[0]["lists"][0]["trial"], true, "{c}");
+    assert_eq!(traced[0]["lists"][0]["applies"], true, "{c}");
+    let (_, eff) = e.call("GET", "/filtering/effective", None).await;
+    assert_eq!(
+        (eff["lists"].clone(), eff["trial_lists"].clone()),
+        (json!([1]), json!([2]))
+    );
+
+    // Over-blocking: a device retries a blocked name, then it is allowed.
+    for _ in 0..10 {
+        assert_eq!(e.resolve("x.blocked.test.", addr).await, ["0.0.0.0"]);
+    }
+    let (status, s) = e.call("GET", "/filtering/suspects", None).await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    assert_eq!(s.as_array().unwrap().len(), 1, "{s}");
+    assert_eq!(s[0]["name"], "x.blocked.test");
+    assert_eq!(
+        (s[0]["retry_bursts"].clone(), s[0]["lists"].clone()),
+        (json!(1), json!([1]))
+    );
+    assert_eq!(s[0]["devices"], 1);
+    let (status, _) = e
+        .call(
+            "POST",
+            "/filtering/rules/quick",
+            Some(json!({"domain": "x.blocked.test", "action": "unblock"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(e.resolve("x.blocked.test.", addr).await, ["0.0.0.0"]);
+    let (_, s) = e.call("GET", "/filtering/suspects?limit=1", None).await;
+    assert_eq!(s[0]["allowed_after_block"], 1, "{s}");
+    let (status, _) = e.call("DELETE", "/filtering/suspects", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, s) = e.call("GET", "/filtering/suspects", None).await;
+    assert_eq!(s, json!([]));
+
+    // Enforcing the list blocks and stops the counting; a trial list starts at zero again.
+    let url = lists[1]["url"].as_str().unwrap().to_string();
+    let put = |mode: &str| json!({"name": "Trial", "url": url, "kind": "block", "enabled": true, "mode": mode});
+    let (status, l) = e
+        .call("PUT", "/filtering/lists/2", Some(put("enforce")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{l}");
+    assert!(l.get("mode").is_none(), "{l}");
+    assert_eq!(e.resolve("trial.test.", addr).await, ["0.0.0.0"]);
+    let (_, t) = e.call("GET", "/filtering/lists/trial", None).await;
+    assert_eq!(t, json!([]));
+    let (_, l) = e
+        .call("PUT", "/filtering/lists/2", Some(put("trial")))
+        .await;
+    assert_eq!(l["mode"], "trial", "{l}");
+    let (_, t) = e.call("GET", "/filtering/lists/trial", None).await;
+    assert_eq!(
+        (t.as_array().unwrap().len(), t[0]["queries"].clone()),
+        (1, json!(0))
+    );
+    assert!(e.file().contains("mode = \"trial\""), "{}", e.file());
+
+    // Allowlists can't be trial lists.
+    let (status, body) = e
+        .call(
+            "PUT",
+            "/filtering/lists/1",
+            Some(json!({"url": lists[0]["url"], "kind": "allow", "mode": "trial"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = e
+        .call(
+            "POST",
+            "/filtering/lists",
+            Some(json!({"url": "lists/new.txt", "kind": "allow", "mode": "trial"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

@@ -193,6 +193,23 @@ impl Filter {
     }
 }
 
+impl Filter {
+    /// The blocking rules of the block engine alone for `req` (no allowlists, `$dnsrewrite` and
+    /// exceptions don't count): what would block it. Empty when nothing blocks.
+    pub fn would_block(&self, req: &Request<'_>) -> Vec<MatchedRule> {
+        let m = self.block.matches(req);
+        if !m.matched() {
+            return Vec::new();
+        }
+        let v = block_verdict(req.qtype, req.lists, &m);
+        if v.reason == Reason::BlockList {
+            v.rules
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// AdGuard Home `processDNSRewrites`: the first CNAME rewrite or non-NOERROR code decides;
 /// otherwise the NOERROR records are collected.
 fn rewrite_verdict(rewrites: &[&NetworkRule], lists: Option<&ListSet>) -> Verdict {
@@ -326,6 +343,23 @@ mod tests {
             Rcode::NXDOMAIN
         );
         assert_eq!(v("other.example", Rtype::A, true), Verdict::default());
+    }
+
+    #[test]
+    fn would_block_counts_only_blocking_rules() {
+        let f = filter(
+            "||allowed.example^",
+            "||blocked.example^\n@@||ok.blocked.example^\n||rw.example^$dnsrewrite=1.2.3.4\n\
+             0.0.0.0 hosts.example",
+        );
+        let wb = |host: &str| f.would_block(&Request::new(host, Rtype::A));
+        let rules = wb("x.blocked.example");
+        assert_eq!((rules.len(), rules[0].list), (1, 1));
+        assert_eq!(wb("hosts.example").len(), 1);
+        assert!(wb("ok.blocked.example").is_empty());
+        assert!(wb("rw.example").is_empty());
+        assert!(wb("allowed.example").is_empty());
+        assert!(wb("other.example").is_empty());
     }
 
     #[test]

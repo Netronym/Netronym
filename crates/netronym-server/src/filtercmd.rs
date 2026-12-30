@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use netronym_client::http::HttpSettings;
 use netronym_client::{Ipv6Mode, SystemResolver, TlsSettings};
-use netronym_filter::{ClientInfo, Reason};
+use netronym_filter::{ClientInfo, ListMode, Reason};
 use netronym_proto::Rtype;
 
 use crate::Config;
@@ -60,10 +60,15 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
                     .unwrap_or_else(|| l.url.clone());
                 writeln!(
                     out,
-                    "{:>4} {:<5} {:<8} {:>8} rules  updated {:<12} checked {:<12} {name}",
+                    "{:>4} {:<5} {:<8}{:<6} {:>8} rules  updated {:<12} checked {:<12} {name}",
                     l.id,
                     format!("{:?}", l.kind).to_lowercase(),
                     if l.enabled { "enabled" } else { "disabled" },
+                    if l.mode == ListMode::Trial {
+                        " trial"
+                    } else {
+                        ""
+                    },
                     meta.rule_lines,
                     ago(meta.updated),
                     ago(meta.checked),

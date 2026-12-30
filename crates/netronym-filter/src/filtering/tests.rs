@@ -44,24 +44,28 @@ fn lists() -> Vec<ListContent<'static>> {
         ListContent {
             id: 1,
             kind: ListKind::Block,
+            mode: ListMode::Enforce,
             enabled: true,
             text: "||ads.example^\n0.0.0.0 hosts-blocked.example",
         },
         ListContent {
             id: 2,
             kind: ListKind::Block,
+            mode: ListMode::Enforce,
             enabled: true,
             text: "||adult.example^\n||only-tagged.example^$ctag=device_tablet",
         },
         ListContent {
             id: 3,
             kind: ListKind::Allow,
+            mode: ListMode::Enforce,
             enabled: true,
             text: "||ads.example^",
         },
         ListContent {
             id: 4,
             kind: ListKind::Block,
+            mode: ListMode::Enforce,
             enabled: false,
             text: "||disabled.example^",
         },
@@ -530,4 +534,188 @@ fn pause_of_and_unpaused_decision() {
     assert_eq!(v.reason, Reason::BlockedService);
     assert!(f.protection_at(now));
     assert!(!f.protection_for(eff, now));
+}
+
+mod trial {
+    use super::*;
+
+    const TRIAL_CONFIG: &str = r#"
+rewrites = [{ domain = "rw.test", answer = "10.0.0.1" }]
+
+[[group]]
+name = "only-trial"
+networks = ["192.168.70.0/24"]
+lists = [2]
+
+[[group]]
+name = "only-enforced"
+networks = ["192.168.71.0/24"]
+lists = [1]
+
+[[group]]
+name = "unfiltered"
+networks = ["192.168.72.0/24"]
+filtering = false
+"#;
+
+    fn content(
+        id: u32,
+        kind: ListKind,
+        mode: ListMode,
+        text: &'static str,
+    ) -> ListContent<'static> {
+        ListContent {
+            id,
+            kind,
+            mode,
+            enabled: true,
+            text,
+        }
+    }
+
+    fn lists() -> Vec<ListContent<'static>> {
+        use ListKind::{Allow, Block};
+        use ListMode::{Enforce, Trial};
+        vec![
+            content(1, Block, Enforce, "||both.test^\n||enf.test^"),
+            content(
+                2,
+                Block,
+                Trial,
+                "||both.test^\n||t.test^\n0.0.0.0 h.test\n@@||t-exc.test^\n||allowed.test^\n||rw.test^",
+            ),
+            content(3, Block, Trial, "||t.test^"),
+            content(4, Allow, Enforce, "||allowed.test^"),
+        ]
+    }
+
+    fn filtering() -> Filtering {
+        let config: FilteringConfig = toml::from_str(TRIAL_CONFIG).unwrap();
+        Filtering::new(&config, &lists(), HostsTable::default()).unwrap()
+    }
+
+    /// The real verdict and the trial hits.
+    fn run(f: &Filtering, ip: &str, host: &str) -> (Reason, Vec<ListId>) {
+        let info = ClientInfo {
+            ip: Some(ip.parse().unwrap()),
+            ..Default::default()
+        };
+        let eff = f.identify(&info);
+        let now = at(WEEKDAY);
+        let v = f.decide(eff, &info, host, Rtype::A, now);
+        let hits = f.trial_hits(eff, &info, host, Rtype::A, now, &v);
+        (v.reason, hits)
+    }
+
+    #[test]
+    fn trial_lists_never_block_but_count() {
+        let f = filtering();
+        assert!(f.has_trial() && f.is_trial(2) && f.is_trial(3) && !f.is_trial(1));
+        assert_eq!(
+            run(&f, "10.0.0.1", "t.test"),
+            (Reason::NotFiltered, vec![2, 3])
+        );
+        assert_eq!(
+            run(&f, "10.0.0.1", "h.test"),
+            (Reason::NotFiltered, vec![2])
+        );
+        assert_eq!(
+            run(&f, "10.0.0.1", "x.t.test."),
+            (Reason::NotFiltered, vec![2, 3])
+        );
+        assert_eq!(
+            run(&f, "10.0.0.1", "other.test"),
+            (Reason::NotFiltered, vec![])
+        );
+        assert_eq!(
+            run(&f, "10.0.0.1", "t-exc.test"),
+            (Reason::NotFiltered, vec![])
+        );
+    }
+
+    #[test]
+    fn an_enforced_rule_blocks_and_is_not_counted() {
+        let f = filtering();
+        assert_eq!(
+            run(&f, "10.0.0.1", "both.test"),
+            (Reason::BlockList, vec![])
+        );
+        assert_eq!(run(&f, "10.0.0.1", "enf.test"), (Reason::BlockList, vec![]));
+    }
+
+    #[test]
+    fn selection_follows_the_clients_lists() {
+        let f = filtering();
+        assert_eq!(
+            run(&f, "192.168.70.5", "both.test"),
+            (Reason::NotFiltered, vec![2])
+        );
+        assert_eq!(
+            run(&f, "192.168.71.5", "t.test"),
+            (Reason::NotFiltered, vec![])
+        );
+        let info = ClientInfo {
+            ip: Some("192.168.70.5".parse().unwrap()),
+            ..Default::default()
+        };
+        let eff = f.identify(&info);
+        assert_eq!((eff.trial_lists(), eff.filter_lists()), (vec![2], vec![]));
+        assert!(eff.uses_trial(2) && !eff.uses_trial(3) && !eff.uses_list(2));
+    }
+
+    #[test]
+    fn allowed_rewritten_paused_and_unfiltered_queries_are_not_counted() {
+        let f = filtering();
+        assert_eq!(
+            run(&f, "10.0.0.1", "allowed.test"),
+            (Reason::AllowList, vec![])
+        );
+        assert_eq!(run(&f, "10.0.0.1", "rw.test"), (Reason::Rewritten, vec![]));
+        assert_eq!(
+            run(&f, "192.168.72.5", "t.test"),
+            (Reason::NotFiltered, vec![])
+        );
+        f.pause_protection(Some(at("2026-12-21T13:00:00Z")));
+        assert_eq!(run(&f, "10.0.0.1", "t.test"), (Reason::NotFiltered, vec![]));
+        f.pause_protection(None);
+        assert_eq!(
+            run(&f, "10.0.0.1", "t.test"),
+            (Reason::NotFiltered, vec![2, 3])
+        );
+    }
+
+    #[test]
+    fn without_trial_lists_nothing_is_matched() {
+        let config: FilteringConfig = toml::from_str(TRIAL_CONFIG).unwrap();
+        let all_enforced: Vec<_> = lists()
+            .into_iter()
+            .map(|l| ListContent {
+                mode: ListMode::Enforce,
+                ..l
+            })
+            .filter(|l| l.kind == ListKind::Block)
+            .collect();
+        let f = Filtering::new(&config, &all_enforced, HostsTable::default()).unwrap();
+        assert!(!f.has_trial());
+        let info = ClientInfo::default();
+        assert!(f.identify(&info).with_trial.is_none());
+        assert_eq!(run(&f, "10.0.0.1", "t.test"), (Reason::BlockList, vec![]));
+    }
+
+    #[test]
+    fn cname_checks_ignore_trial_lists() {
+        let f = filtering();
+        let info = ClientInfo::default();
+        let eff = f.identify(&info);
+        let v = f.check_rules(eff, &info, "t.test", Rtype::A, at(WEEKDAY));
+        assert_eq!(v.reason, Reason::NotFiltered);
+    }
+
+    #[test]
+    fn an_allowlist_cannot_be_a_trial_list() {
+        let config = FilteringConfig::default();
+        let bad = [content(1, ListKind::Allow, ListMode::Trial, "||a.test^")];
+        let err = Filtering::new(&config, &bad, HostsTable::default()).unwrap_err();
+        assert!(err.contains("allowlist"), "{err}");
+    }
 }

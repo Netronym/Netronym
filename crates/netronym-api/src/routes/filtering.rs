@@ -19,8 +19,8 @@ use netronym_filter::check::{HOSTS_LIST, REWRITES_LIST, SERVICES_LIST};
 use netronym_filter::filtering::{CLIENT_RULES, GROUP_RULES, MAX_LIST_ID};
 use netronym_filter::rewrites::Rewrite;
 use netronym_filter::{
-    ClientConfig, ClientInfo, GroupConfig, ListKind, PauseTarget, PausedBy, Pauses, Policy, Reason,
-    Rule,
+    ClientConfig, ClientInfo, GroupConfig, ListKind, ListMode, PauseTarget, PausedBy, Pauses,
+    Policy, Reason, Rule,
 };
 use netronym_proto::Rtype;
 use netronym_server::filterlists::{FilterListConfig, FilteringSection, RefreshOutcome};
@@ -49,9 +49,11 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
             delete_rewrite
         ))
         .routes(routes!(list_lists, add_list))
+        .routes(routes!(trial_stats))
         .routes(routes!(get_list, put_list, delete_list))
         .routes(routes!(refresh_lists))
         .routes(routes!(merge_duplicate_lists))
+        .routes(routes!(suspects, clear_suspects))
         .routes(routes!(list_groups, add_group))
         .routes(routes!(get_group, put_group, patch_group, delete_group))
         .routes(routes!(pause_group))
@@ -794,6 +796,9 @@ pub struct NewList {
     url: String,
     #[serde(default = "block")]
     kind: ListKind,
+    /// A trial list never blocks: it counts what it would have blocked (block lists only).
+    #[serde(default)]
+    mode: ListMode,
     #[serde(default = "yes")]
     enabled: bool,
     #[serde(default)]
@@ -806,6 +811,15 @@ fn block() -> ListKind {
 
 fn yes() -> bool {
     true
+}
+
+fn check_mode(kind: ListKind, mode: ListMode) -> Result<(), EditError> {
+    if kind == ListKind::Allow && mode == ListMode::Trial {
+        return Err(EditError::Invalid(
+            "an allowlist cannot be a trial list".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn refresh_one(server: &Server, id: u32) {
@@ -840,14 +854,13 @@ async fn add_list(
     auth.require(Section::Filtering, Access::Modify)?;
     let server = s.server()?;
     check_local_file(server, &req.url, false)?;
+    check_mode(req.kind, req.mode)?;
     let (_, config) = edit(server, move |f| {
-        if let Some(l) = f
-            .lists
-            .iter()
-            .find(|l| netronym_server::filterlists::same_list_url(&l.url, &req.url))
-        {
+        if let Some(l) = f.lists.iter().find(|l| {
+            l.mode == req.mode && netronym_server::filterlists::same_list_url(&l.url, &req.url)
+        }) {
             return Err(EditError::Conflict(format!(
-                "{} is already list {} ({})",
+                "{} is already list {} ({}) in this mode",
                 req.url,
                 l.id,
                 l.name.as_deref().unwrap_or(&l.url)
@@ -868,6 +881,7 @@ async fn add_list(
             name: req.name.filter(|n| !n.trim().is_empty()),
             url: req.url,
             kind: req.kind,
+            mode: req.mode,
             enabled: req.enabled,
             comment: req.comment.filter(|c| !c.trim().is_empty()),
         };
@@ -914,6 +928,9 @@ pub struct ListUpdate {
     url: String,
     #[serde(default = "block")]
     kind: ListKind,
+    /// A trial list never blocks: it counts what it would have blocked (block lists only).
+    #[serde(default)]
+    mode: ListMode,
     #[serde(default = "yes")]
     enabled: bool,
     #[serde(default)]
@@ -936,13 +953,15 @@ async fn put_list(
     auth.require(Section::Filtering, Access::Modify)?;
     let server = s.server()?;
     check_local_file(server, &req.url, false)?;
+    check_mode(req.kind, req.mode)?;
     let (_, (config, refetch)) = edit(server, move |f| {
-        if f.lists
-            .iter()
-            .any(|l| l.id != id && netronym_server::filterlists::same_list_url(&l.url, &req.url))
-        {
+        if f.lists.iter().any(|l| {
+            l.id != id
+                && l.mode == req.mode
+                && netronym_server::filterlists::same_list_url(&l.url, &req.url)
+        }) {
             return Err(EditError::Conflict(format!(
-                "{} is already a list",
+                "{} is already a list in this mode",
                 req.url
             )));
         }
@@ -955,6 +974,7 @@ async fn put_list(
         l.name = req.name.filter(|n| !n.trim().is_empty());
         l.url = req.url;
         l.kind = req.kind;
+        l.mode = req.mode;
         l.enabled = req.enabled;
         l.comment = req.comment.filter(|c| !c.trim().is_empty());
         Ok((l.clone(), refetch))
@@ -1006,9 +1026,9 @@ pub struct MergedLists {
     removed: Vec<u32>,
 }
 
-/// Merges filter lists with the same URL and kind into the one with the lowest id: groups and
-/// clients that used the others use it, it stays on if any was on, and keeps the first name and
-/// comment found. Returns what was merged (empty when there were no duplicates).
+/// Merges filter lists with the same URL, kind and mode into the one with the lowest id: groups
+/// and clients that used the others use it, it stays on if any was on, and keeps the first name
+/// and comment found. A trial list and an enforced list with the same URL are not duplicates. Returns what was merged (empty when there were no duplicates).
 #[utoipa::path(post, path = "/filtering/lists/merge-duplicates", tag = "filtering",
     responses((status = 200, body = Vec<MergedLists>), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody)),
@@ -1063,6 +1083,150 @@ async fn merge_duplicate_lists(
     })
     .await?;
     Ok(Json(merged))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct NameCount {
+    name: String,
+    count: u64,
+}
+
+/// What a trial list would have blocked on this node since it was counting.
+#[derive(Serialize, ToSchema)]
+pub struct TrialListStats {
+    list_id: u32,
+    /// Counting since (the server's start, or when the list became a trial list or last
+    /// changed).
+    #[schema(value_type = String, format = DateTime)]
+    since: Timestamp,
+    /// Queries it would have blocked.
+    queries: u64,
+    /// Distinct devices (networks when client addresses are anonymized) behind them.
+    devices: u64,
+    /// More devices than are counted (4096).
+    devices_capped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    last_at: Option<Timestamp>,
+    /// The most frequent names, most first (at most 20).
+    top_names: Vec<NameCount>,
+}
+
+fn millis(ms: i64) -> Timestamp {
+    Timestamp::from_millisecond(ms).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+/// What the enabled trial lists would have blocked on this node (in memory, since the start;
+/// the counters of a list start again when its URL, kind, mode or enabled flag changes).
+#[utoipa::path(get, path = "/filtering/lists/trial", tag = "filtering",
+    responses((status = 200, body = Vec<TrialListStats>), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn trial_stats(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+) -> ApiResult<Json<Vec<TrialListStats>>> {
+    auth.require(Section::Filtering, Access::View)?;
+    let server = s.server()?;
+    let ids: Vec<u32> = written(server)
+        .await?
+        .lists
+        .iter()
+        .filter(|l| l.enabled && l.kind == ListKind::Block && l.mode == ListMode::Trial)
+        .map(|l| l.id)
+        .collect();
+    Ok(Json(
+        server
+            .filters
+            .trial()
+            .lists_view(&ids)
+            .into_iter()
+            .map(|v| TrialListStats {
+                list_id: v.list_id,
+                since: millis(v.since_ms),
+                queries: v.queries,
+                devices: v.devices,
+                devices_capped: v.devices_capped,
+                last_at: v.last_ms.map(millis),
+                top_names: v
+                    .top
+                    .into_iter()
+                    .map(|(name, count)| NameCount { name, count })
+                    .collect(),
+            })
+            .collect(),
+    ))
+}
+
+/// A name that looks over-blocked on this node.
+#[derive(Serialize, ToSchema)]
+pub struct OverblockSuspect {
+    name: String,
+    /// The filter lists that blocked it.
+    lists: Vec<u32>,
+    /// Distinct devices (at most 64 are counted).
+    devices: u64,
+    /// Groups and configured clients it was blocked for (at most 8 each).
+    groups: Vec<String>,
+    clients: Vec<String>,
+    /// Times a device asked 10 or more times within a minute.
+    retry_bursts: u64,
+    /// Times a device got it answered within 10 minutes of a block.
+    allowed_after_block: u64,
+    #[schema(value_type = String, format = DateTime)]
+    last_seen: Timestamp,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SuspectsQuery {
+    /// At most this many (default 50, up to 512).
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Names of filter-list blocks that look like over-blocking: a device retried one 10 or more
+/// times within a minute, or got it answered within 10 minutes of a block (someone paused or
+/// allowed it). This node only, in memory since the start.
+#[utoipa::path(get, path = "/filtering/suspects", tag = "filtering", params(SuspectsQuery),
+    responses((status = 200, body = Vec<OverblockSuspect>), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn suspects(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<SuspectsQuery>,
+) -> ApiResult<Json<Vec<OverblockSuspect>>> {
+    auth.require(Section::Filtering, Access::View)?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 512);
+    Ok(Json(
+        s.server()?
+            .filters
+            .trial()
+            .suspects_view(limit)
+            .into_iter()
+            .map(|v| OverblockSuspect {
+                name: v.name,
+                lists: v.lists,
+                devices: v.devices,
+                groups: v.groups,
+                clients: v.clients,
+                retry_bursts: v.retry_bursts,
+                allowed_after_block: v.allowed_after_block,
+                last_seen: millis(v.last_ms),
+            })
+            .collect(),
+    ))
+}
+
+/// Forgets this node's over-blocking suspects. Not forwarded to the cluster primary.
+#[utoipa::path(delete, path = "/filtering/suspects", tag = "filtering",
+    responses((status = 204), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn clear_suspects(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<StatusCode> {
+    auth.require(Section::Filtering, Access::Modify)?;
+    s.server()?.filters.trial().clear_suspects();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -1992,6 +2156,8 @@ pub struct TracedList {
     source: String,
     /// Whether the client's settings use this list.
     applies: bool,
+    /// A trial list: counts what it would block, never blocks.
+    trial: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -2016,6 +2182,8 @@ pub struct CheckResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     group: Option<String>,
     rules: Vec<MatchedRuleInfo>,
+    /// Trial lists that would block this name for this client; they never block.
+    trial_lists: Vec<RuleSource>,
     /// The blocked service, for `blocked_service`.
     #[serde(skip_serializing_if = "Option::is_none")]
     service: Option<String>,
@@ -2088,6 +2256,8 @@ pub struct EffectiveSettings {
     filtering: bool,
     /// The filter lists that apply.
     lists: Vec<u32>,
+    /// The trial lists that count for this level (they never block).
+    trial_lists: Vec<u32>,
     blocking_mode: netronym_filter::policy::BlockingMode,
     blocked_response_ttl: u32,
     extended_error: bool,
@@ -2144,6 +2314,7 @@ async fn effective_settings(
         group: e.group.clone(),
         filtering: e.filtering,
         lists: e.filter_lists(),
+        trial_lists: e.trial_lists(),
         blocking_mode: e.blocking_mode,
         blocked_response_ttl: e.blocked_response_ttl,
         extended_error: e.extended_error,
@@ -2224,6 +2395,14 @@ async fn check(
                 Reason::BlockList | Reason::BlockedService | Reason::SafeSearch
             )
     });
+    let trial_lists = f
+        .trial_hits(eff, &info, name, qtype, now, &v)
+        .into_iter()
+        .map(|l| RuleSource {
+            list_id: l,
+            source: source_name(server, l),
+        })
+        .collect();
     let traced = f
         .trace(name, qtype)
         .into_iter()
@@ -2236,7 +2415,8 @@ async fn check(
                 .map(|l| TracedList {
                     list_id: l,
                     source: source_name(server, l),
-                    applies: eff.uses_list(l),
+                    applies: eff.uses_list(l) || eff.uses_trial(l),
+                    trial: f.is_trial(l),
                 })
                 .collect(),
         })
@@ -2269,6 +2449,7 @@ async fn check(
                     .collect(),
             })
             .collect(),
+        trial_lists,
         service: v.service.clone(),
         cname: v.cname.clone(),
         addresses: v.addresses.iter().map(ToString::to_string).collect(),

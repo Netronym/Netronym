@@ -185,6 +185,7 @@ export function FilterListPicker({ value, onChange, disabled }: { value: number[
                   </Badge>
                   <Text size="xs" lineClamp={1}>
                     {listLabel(l)}
+                    {l.mode === "trial" && ` (${t("trial")})`}
                   </Text>
                   {listLabel(l) !== l.url && (
                     <Text size="xs" c="dimmed" lineClamp={1}>

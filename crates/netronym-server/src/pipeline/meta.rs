@@ -29,6 +29,8 @@ pub struct QueryMeta {
     pub upstream: Option<String>,
     /// Whether the recursive answer was validated (AD).
     pub dnssec: Option<bool>,
+    /// The trial lists that would have blocked the query.
+    pub trial: Vec<u32>,
 }
 
 tokio::task_local! {
@@ -190,7 +192,82 @@ fn kind_of(meta: &QueryMeta, response: Option<&Message>) -> Kind {
     }
 }
 
+/// The name as the log and the statistics keep it: lower case, without the trailing dot.
+fn log_name(name: &netronym_proto::Name) -> String {
+    let mut qname = name.to_string();
+    qname.make_ascii_lowercase();
+    if qname.len() > 1 && qname.ends_with('.') {
+        qname.pop();
+    }
+    qname
+}
+
 impl Pipeline {
+    /// Feeds the trial list counters and the over-blocking suspects (see `crate::trial`).
+    fn observe_trial(&self, ctx: &RequestContext, q: &Question, kind: Kind) {
+        use crate::trial::{Observation, Outcome};
+        let Some(f) = self.filters.get() else {
+            return;
+        };
+        let Some((trial, outcome, log)) = META
+            .try_with(|m| {
+                let m = m.borrow();
+                let outcome = match kind {
+                    Kind::Blocked
+                        if m.reason == Some(Reason::BlockList)
+                            && m.list.is_some_and(|l| {
+                                (1..netronym_filter::filtering::MAX_LIST_ID).contains(&l)
+                            }) =>
+                    {
+                        Outcome::Blocked {
+                            list: m.list.unwrap_or_default(),
+                        }
+                    }
+                    Kind::Cached | Kind::Recursive => Outcome::Answered,
+                    _ => Outcome::Other,
+                };
+                // A block after the decision (CNAME cloaking) is a block, not a trial hit.
+                let trial = if kind == Kind::Blocked {
+                    Vec::new()
+                } else {
+                    m.trial.clone()
+                };
+                (trial, outcome, m.log)
+            })
+            .ok()
+        else {
+            return;
+        };
+        if !f.trial().wants(!trial.is_empty(), &outcome) || log == Some(false) {
+            return;
+        }
+        let qname = log_name(&q.name);
+        let anonymize = match self.stats.get() {
+            Some(s) => match s.trial_privacy(&qname) {
+                Some(anonymize) => anonymize,
+                None => return,
+            },
+            None => false,
+        };
+        let device = netronym_proto::net::canonical_ip(ctx.remote.ip());
+        let (group, client) = META
+            .try_with(|m| {
+                let m = m.borrow();
+                (m.group.clone(), m.client.clone())
+            })
+            .unwrap_or_default();
+        f.trial().observe(&Observation {
+            now_ms: netronym_stats::now_ms(),
+            device,
+            anonymize,
+            name: &qname,
+            group: group.as_deref(),
+            client: client.as_deref(),
+            trial: &trial,
+            outcome,
+        });
+    }
+
     /// Records the request for the query log and statistics. `response` is `None` when the
     /// request was dropped.
     pub(super) fn record_query(
@@ -217,6 +294,7 @@ impl Pipeline {
             elapsed,
         );
         self.clients.saw(ctx.remote.ip());
+        self.observe_trial(ctx, q, kind);
         let stats = self.stats.get().filter(|s| s.wanted());
         let export = self.log_export();
         if stats.is_none() && export.is_none() {
@@ -253,11 +331,7 @@ impl Pipeline {
             let filtering = self.filters.get().map(|f| f.current());
             self.clients.name(client, filtering.as_deref()).map(|n| n.0)
         });
-        let mut qname = q.name.to_string();
-        qname.make_ascii_lowercase();
-        if qname.len() > 1 && qname.ends_with('.') {
-            qname.pop();
-        }
+        let qname = log_name(&q.name);
         let entry = Entry {
             time_ms: netronym_stats::now_ms(),
             client,

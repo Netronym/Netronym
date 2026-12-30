@@ -5221,7 +5221,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "Merges filter lists with the same URL and kind into the one with the lowest id: groups and\nclients that used the others use it, it stays on if any was on, and keeps the first name and\ncomment found. Returns what was merged (empty when there were no duplicates).",
+        "summary": "Merges filter lists with the same URL, kind and mode into the one with the lowest id: groups\nand clients that used the others use it, it stays on if any was on, and keeps the first name\nand comment found. A trial list and an enforced list with the same URL are not duplicates. Returns what was merged (empty when there were no duplicates).",
         "operationId": "merge_duplicate_lists",
         "responses": {
           "200": {
@@ -5320,6 +5320,58 @@
             }
           },
           "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/lists/trial": {
+      "get": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "What the enabled trial lists would have blocked on this node (in memory, since the start;\nthe counters of a list start again when its URL, kind, mode or enabled flag changes).",
+        "operationId": "trial_stats",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TrialListStats"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
             "description": "",
             "content": {
               "application/json": {
@@ -6112,6 +6164,110 @@
             }
           },
           "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/suspects": {
+      "get": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Names of filter-list blocks that look like over-blocking: a device retried one 10 or more\ntimes within a minute, or got it answered within 10 minutes of a block (someone paused or\nallowed it). This node only, in memory since the start.",
+        "operationId": "suspects",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many (default 50, up to 512).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OverblockSuspect"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Forgets this node's over-blocking suspects. Not forwarded to the cluster primary.",
+        "operationId": "clear_suspects",
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
             "description": "",
             "content": {
               "application/json": {
@@ -12691,6 +12847,7 @@
           "reason",
           "blocked",
           "rules",
+          "trial_lists",
           "traced"
         ],
         "properties": {
@@ -12781,6 +12938,13 @@
               "$ref": "#/components/schemas/TracedRuleInfo"
             },
             "description": "Every rule for the name in every enabled list and custom rules, with all the lists\nholding each one: to find where a block comes from, or which lists would block the name\nfor other clients."
+          },
+          "trial_lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleSource"
+            },
+            "description": "Trial lists that would block this name for this client; they never block."
           }
         }
       },
@@ -13500,6 +13664,7 @@
         "required": [
           "filtering",
           "lists",
+          "trial_lists",
           "blocking_mode",
           "blocked_response_ttl",
           "extended_error",
@@ -13602,6 +13767,15 @@
           },
           "statistics": {
             "type": "boolean"
+          },
+          "trial_lists": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The trial lists that count for this level (they never block)."
           },
           "upstreams": {
             "type": [
@@ -13732,6 +13906,10 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ListKind"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ListMode",
+            "description": "A trial list never blocks: it counts what it would have blocked."
           },
           "name": {
             "type": [
@@ -14517,6 +14695,14 @@
           "block"
         ]
       },
+      "ListMode": {
+        "type": "string",
+        "description": "Whether a filter list blocks or only counts what it would block.",
+        "enum": [
+          "enforce",
+          "trial"
+        ]
+      },
       "ListUpdate": {
         "type": "object",
         "required": [
@@ -14534,6 +14720,10 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ListKind"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ListMode",
+            "description": "A trial list never blocks: it counts what it would have blocked (block lists only)."
           },
           "name": {
             "type": [
@@ -14888,6 +15078,23 @@
           }
         }
       },
+      "NameCount": {
+        "type": "object",
+        "required": [
+          "name",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "NewCluster": {
         "type": "object",
         "required": [
@@ -14995,6 +15202,10 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ListKind"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ListMode",
+            "description": "A trial list never blocks: it counts what it would have blocked (block lists only)."
           },
           "name": {
             "type": [
@@ -15539,6 +15750,69 @@
           }
         },
         "additionalProperties": false
+      },
+      "OverblockSuspect": {
+        "type": "object",
+        "description": "A name that looks over-blocked on this node.",
+        "required": [
+          "name",
+          "lists",
+          "devices",
+          "groups",
+          "clients",
+          "retry_bursts",
+          "allowed_after_block",
+          "last_seen"
+        ],
+        "properties": {
+          "allowed_after_block": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Times a device got it answered within 10 minutes of a block.",
+            "minimum": 0
+          },
+          "clients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "devices": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct devices (at most 64 are counted).",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups and configured clients it was blocked for (at most 8 each)."
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The filter lists that blocked it."
+          },
+          "name": {
+            "type": "string"
+          },
+          "retry_bursts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Times a device asked 10 or more times within a minute.",
+            "minimum": 0
+          }
+        }
       },
       "Page": {
         "type": "object",
@@ -18200,7 +18474,8 @@
         "required": [
           "list_id",
           "source",
-          "applies"
+          "applies",
+          "trial"
         ],
         "properties": {
           "applies": {
@@ -18215,6 +18490,10 @@
           "source": {
             "type": "string",
             "description": "`custom rules`, a list's name or URL ..."
+          },
+          "trial": {
+            "type": "boolean",
+            "description": "A trial list: counts what it would block, never blocks."
           }
         }
       },
@@ -18241,6 +18520,60 @@
           "text": {
             "type": "string",
             "description": "The rule as written."
+          }
+        }
+      },
+      "TrialListStats": {
+        "type": "object",
+        "description": "What a trial list would have blocked on this node since it was counting.",
+        "required": [
+          "list_id",
+          "since",
+          "queries",
+          "devices",
+          "devices_capped",
+          "top_names"
+        ],
+        "properties": {
+          "devices": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct devices (networks when client addresses are anonymized) behind them.",
+            "minimum": 0
+          },
+          "devices_capped": {
+            "type": "boolean",
+            "description": "More devices than are counted (4096)."
+          },
+          "last_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "list_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries it would have blocked.",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Counting since (the server's start, or when the list became a trial list or last\nchanged)."
+          },
+          "top_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameCount"
+            },
+            "description": "The most frequent names, most first (at most 20)."
           }
         }
       },

@@ -20,7 +20,8 @@ license (it is dual-licensed Apache-2.0 OR MIT):
   TelltaleDNS            - https://github.com/paimonsoror/telltaledns
   Copyright (c) 2026 The TelltaleDNS Authors
     Reading device names from routers (the FRITZ!Box TR-064 Digest sign-in, the UniFi
-    and OPNsense fields used), passive mDNS naming, and the dnsmasq lease file test data.
+    and OPNsense fields used), passive mDNS naming, trial (shadow) lists and over-blocking
+    suspects (the detection rules and bounded bookkeeping), and the dnsmasq lease file test data.
 
   Its license:
 

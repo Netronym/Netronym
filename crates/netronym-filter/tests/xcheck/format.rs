@@ -96,7 +96,7 @@ pub fn run_full(dir: &Path) -> Vec<String> {
     use netronym_filter::rewrites::Rewrite;
     use netronym_filter::safesearch::SafeSearch;
     use netronym_filter::{
-        ClientInfo, Filtering, FilteringConfig, HostsTable, ListContent, ListKind,
+        ClientInfo, Filtering, FilteringConfig, HostsTable, ListContent, ListKind, ListMode,
     };
 
     let read = |name: &str| {
@@ -135,6 +135,7 @@ pub fn run_full(dir: &Path) -> Vec<String> {
     let lists = [ListContent {
         id: 1,
         kind: ListKind::Block,
+        mode: ListMode::Enforce,
         enabled: true,
         text: &block,
     }];

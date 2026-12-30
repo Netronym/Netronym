@@ -8,6 +8,7 @@ import { Link } from "react-router";
 import { api, unwrap, type Schemas } from "../api/client";
 import { MessageList, useMessages } from "../components/Messages";
 import { QuickRuleMenu } from "../components/QuickRuleMenu";
+import { SuspectsCard } from "../components/SuspectsCard";
 import { useAuth } from "../auth";
 import { showError, when } from "../components/util";
 import { NodeSelect } from "../components/NodeSelect";
@@ -325,6 +326,7 @@ function StatsSection() {
   const logLink = can("logs") ? (q: string) => `/querylog?${q}` : undefined;
   return (
     <Stack mt="md">
+      {!node && can("filtering", "view") && <SuspectsCard hideWhenEmpty />}
       <Group justify="space-between">
         <Group gap="xs">
           <Title order={4}>{t("Statistics")}</Title>
