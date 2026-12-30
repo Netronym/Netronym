@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, unwrap, type Schemas } from "./api/client";
 
-type Section = "dashboard" | "zones" | "cache" | "filtering" | "apps" | "dns_client" | "settings" | "dhcp" | "administration" | "logs";
+type Section = "dashboard" | "zones" | "cache" | "filtering" | "dns_client" | "settings" | "dhcp" | "administration" | "logs";
 type Access = "view" | "modify" | "delete";
 
 interface AuthState {

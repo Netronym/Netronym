@@ -5,7 +5,7 @@
 //! 1. The filter decides the question ([`netronym_filter::Filtering::decide`]): a block gets the
 //!    client's blocking response; rewrites, hosts files and safe search are answered here (a
 //!    CNAME rewrite resolves the target and prepends the CNAME).
-//! 2. Otherwise app blocking handlers may answer ([`super::apps::RequestBlockingHandler`]); one
+//! 2. Otherwise app blocking handlers may answer ([`super::recordtypes::RequestBlockingHandler`]); one
 //!    that allows the name skips blocking altogether.
 //! 3. The query is resolved, through the client's own upstream servers if it has any.
 //! 4. Unless the question was allowlisted or rewritten, the CNAME targets and addresses in the
@@ -15,7 +15,7 @@
 //! 5. Rebinding protection removes private addresses from the answer (`builtin.rs`).
 //!
 //! Every query response then passes the built-in features ([`super::builtin`]) and the app
-//! post-processors ([`super::apps`]).
+//! post-processors ([`super::recordtypes`]).
 
 use std::future::Future;
 use std::net::IpAddr;

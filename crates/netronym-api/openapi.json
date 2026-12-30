@@ -880,760 +880,6 @@
         ]
       }
     },
-    "/apps": {
-      "get": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "Every app of this build (all of them run), and folders this build has no app for. Needs\nApps view or Zones view.",
-        "operationId": "list_apps",
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AppInfo"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      }
-    },
-    "/apps/{name}": {
-      "get": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "One app. Needs Apps view or Zones view.",
-        "operationId": "get_app",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppInfo"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      },
-      "delete": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "Resets an app: deletes its folder (configuration and files). An app of this build keeps\nrunning with its defaults; the folder of an app not in this build is removed.",
-        "operationId": "reset_app",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": ""
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      }
-    },
-    "/apps/{name}/config": {
-      "get": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "The app's configuration (needs Apps modify: configurations can hold secrets, which are shown\nas `********`; sending that back keeps the secret).",
-        "operationId": "get_config",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppConfig"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      },
-      "put": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "Replaces the app's configuration. The app is restarted with it first; if it does not\nstart, nothing changes (400 with the app's error).",
-        "operationId": "set_config",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AppConfig"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppInfo"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      },
-      "delete": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "Deletes the app's configuration (`dnsApp.config`; its files stay) and restarts it with its\ndefault configuration.",
-        "operationId": "clear_config",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppInfo"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      }
-    },
-    "/apps/{name}/files": {
-      "get": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "The files in the app's folder (besides its configuration).",
-        "operationId": "list_files",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AppFile"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      }
-    },
-    "/apps/{name}/files/{file}": {
-      "get": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "Downloads a file from the app's folder (needs Apps modify).",
-        "operationId": "get_file",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "file",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer",
-                    "format": "int32",
-                    "minimum": 0
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      },
-      "put": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "Stores a file in the app's folder (the body is the file), such as a MaxMind database for the\nGeo apps, and restarts the app. Up to 256 MiB.",
-        "operationId": "put_file",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "file",
-            "in": "path",
-            "description": "Letters, digits, '.', '_', '-'",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/octet-stream": {
-              "schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "int32",
-                  "minimum": 0
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppInfo"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      },
-      "delete": {
-        "tags": [
-          "apps"
-        ],
-        "summary": "Deletes a file from the app's folder and restarts the app.",
-        "operationId": "delete_file",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "file",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AppInfo"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "token": []
-          }
-        ]
-      }
-    },
     "/cache": {
       "get": {
         "tags": [
@@ -3779,6 +3025,352 @@
             }
           },
           "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/dnsbl": {
+      "get": {
+        "tags": [
+          "zones"
+        ],
+        "summary": "The DNSBL lists (`[[dnsbl.list]]`) and the files they can use.",
+        "operationId": "get_dnsbl",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dnsbl"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "zones"
+        ],
+        "summary": "Replaces the DNSBL lists. DNSBL records name lists; a list reads a file of this server's\n`dnsbl` folder.",
+        "operationId": "put_dnsbl",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DnsblList"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dnsbl"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/dnsbl/files/{file}": {
+      "get": {
+        "tags": [
+          "zones"
+        ],
+        "summary": "A DNSBL file's text.",
+        "operationId": "get_dnsbl_file",
+        "parameters": [
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "zones"
+        ],
+        "summary": "Stores a DNSBL file (the body is its text; up to 32 MiB) and reloads the lists.",
+        "operationId": "put_dnsbl_file",
+        "parameters": [
+          {
+            "name": "file",
+            "in": "path",
+            "description": "Letters, digits, '.', '_', '-'",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "zones"
+        ],
+        "summary": "Deletes a DNSBL file (lists naming it then have no entries).",
+        "operationId": "delete_dnsbl_file",
+        "parameters": [
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "description": "",
             "content": {
               "application/json": {
@@ -6782,6 +6374,55 @@
         ]
       }
     },
+    "/record-kinds": {
+      "get": {
+        "tags": [
+          "zones"
+        ],
+        "summary": "The built-in record kinds, whether each works, and the names record forms suggest.",
+        "operationId": "get_record_kinds",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordKinds"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/server/restart": {
       "post": {
         "tags": [
@@ -7599,7 +7240,7 @@
           {
             "name": "parts",
             "in": "query",
-            "description": "Back up only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,\n`history` (default: all).",
+            "description": "Back up only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,\n`history` (default: all).",
             "required": false,
             "schema": {
               "type": "string"
@@ -7950,6 +7591,217 @@
         ]
       }
     },
+    "/settings/geoip": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "The MaxMind databases on this server and whether the Geo record kinds work. The files are\neach server's own (a cluster does not copy them).",
+        "operationId": "get_geoip",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeoIpStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/settings/geoip/files/{file}": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Stores a MaxMind database (the body is the file, up to 256 MiB; it must read as a database of the kind its name says, else 400 and the stored file stays) and restarts the Geo record\nkinds. Only the six MaxMind names are taken.",
+        "operationId": "put_geoip_file",
+        "parameters": [
+          {
+            "name": "file",
+            "in": "path",
+            "description": "GeoIP2-Country.mmdb, GeoLite2-Country.mmdb, GeoIP2-City.mmdb, GeoLite2-City.mmdb, GeoIP2-ISP.mmdb or GeoLite2-ASN.mmdb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeoIpStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Deletes a MaxMind database and restarts the Geo record kinds.",
+        "operationId": "delete_geoip_file",
+        "parameters": [
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeoIpStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/settings/import": {
       "post": {
         "tags": [
@@ -7979,7 +7831,7 @@
           {
             "name": "parts",
             "in": "query",
-            "description": "Import only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,\n`history` (default: every\nsection the import has except `users`). The other sections stay as they are.",
+            "description": "Import only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,\n`history` (default: every\nsection the import has except `users`). The other sections stay as they are.",
             "required": false,
             "schema": {
               "type": "string"
@@ -8190,7 +8042,7 @@
           {
             "name": "parts",
             "in": "query",
-            "description": "Restore only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,\n`history` (default:\nevery section the backup holds). The other sections stay as they are.",
+            "description": "Restore only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,\n`history` (default:\nevery section the backup holds). The other sections stay as they are.",
             "required": false,
             "schema": {
               "type": "string"
@@ -9087,6 +8939,141 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/zone-aliases": {
+      "get": {
+        "tags": [
+          "zones"
+        ],
+        "summary": "The zone aliases (`[[zone_aliases.alias]]`).",
+        "operationId": "get_zone_aliases",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ZoneAlias"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "zones"
+        ],
+        "summary": "Replaces the zone aliases: names under an alias are answered with the records of its zone\n(hosted here or not). Answers 409 when the aliases changed while the request was checked.",
+        "operationId": "put_zone_aliases",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ZoneAlias"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ZoneAlias"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "description": "",
             "content": {
               "application/json": {
@@ -11580,93 +11567,6 @@
           }
         }
       },
-      "AppConfig": {
-        "type": "object",
-        "properties": {
-          "config": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The `dnsApp.config` text (usually JSON, in the app's own format); `null` when the\napp has none."
-          }
-        }
-      },
-      "AppFile": {
-        "type": "object",
-        "description": "A file in an app's folder (MaxMind databases and the like).",
-        "required": [
-          "name",
-          "size"
-        ],
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "size": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          }
-        }
-      },
-      "AppInfo": {
-        "type": "object",
-        "description": "An app of this build (or a folder of one that is not).",
-        "required": [
-          "name",
-          "version",
-          "description",
-          "available",
-          "configured",
-          "retired",
-          "classes"
-        ],
-        "properties": {
-          "available": {
-            "type": "boolean",
-            "description": "Compiled into this build (a folder without a matching app is not)."
-          },
-          "classes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ClassInfo"
-            }
-          },
-          "configured": {
-            "type": "boolean",
-            "description": "A `dnsApp.config` exists (otherwise the app runs with its default configuration)."
-          },
-          "default_config": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The configuration the app runs with while it has no `dnsApp.config`."
-          },
-          "description": {
-            "type": "string"
-          },
-          "error": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why the app is not running, if it failed to start."
-          },
-          "name": {
-            "type": "string",
-            "description": "The app's name; for a folder of an app not in this build, the folder's name."
-          },
-          "retired": {
-            "type": "boolean",
-            "description": "Not offered for new APP records in the web UI; existing records keep working."
-          },
-          "version": {
-            "type": "string"
-          }
-        }
-      },
       "BackupSections": {
         "type": "object",
         "required": [
@@ -12198,39 +12098,6 @@
           }
         }
       },
-      "ClassInfo": {
-        "type": "object",
-        "description": "What a class does, for the API.",
-        "required": [
-          "class_path",
-          "kinds",
-          "preference"
-        ],
-        "properties": {
-          "class_path": {
-            "type": "string"
-          },
-          "kinds": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Hook kinds: `request_controller`, `authoritative`, `blocking`, `post_processor`,\n`query_logger`, `app_record`."
-          },
-          "preference": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "record_data_template": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "For APP record classes: a template of the record data."
-          }
-        }
-      },
       "ClientActivity": {
         "type": "object",
         "description": "What the query log knows about one client address.",
@@ -12583,6 +12450,33 @@
           }
         }
       },
+      "DataFile": {
+        "type": "object",
+        "description": "A file in one of the data folders.",
+        "required": [
+          "name",
+          "size"
+        ],
+        "properties": {
+          "modified": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "DeletedLogs": {
         "type": "object",
         "required": [
@@ -12805,6 +12699,74 @@
             "minimum": 0
           }
         }
+      },
+      "Dnsbl": {
+        "type": "object",
+        "description": "The DNSBL lists and the files in `<data_dir>/dnsbl`.",
+        "required": [
+          "lists",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataFile"
+            }
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsblList"
+            }
+          }
+        }
+      },
+      "DnsblList": {
+        "type": "object",
+        "required": [
+          "name",
+          "type",
+          "file"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "file": {
+            "type": "string",
+            "description": "A file in `<data_dir>/dnsbl/`."
+          },
+          "name": {
+            "type": "string",
+            "description": "Unique; DNSBL records name it."
+          },
+          "response_a": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The A answer for a listed entry (default 127.0.0.2)."
+          },
+          "response_txt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The TXT answer; `{ip}` and `{domain}` stand for the queried entry."
+          },
+          "type": {
+            "$ref": "#/components/schemas/DnsblType"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DnsblType": {
+        "type": "string",
+        "enum": [
+          "ip",
+          "domain"
+        ]
       },
       "DnssecResult": {
         "type": "object",
@@ -13219,6 +13181,43 @@
         },
         "additionalProperties": false
       },
+      "GeoIpStatus": {
+        "type": "object",
+        "required": [
+          "files",
+          "country",
+          "city",
+          "asn"
+        ],
+        "properties": {
+          "asn": {
+            "type": "boolean",
+            "description": "An ISP or ASN database is there (ASN matching)."
+          },
+          "city": {
+            "type": "boolean",
+            "description": "A City database is there, for the Distance kinds."
+          },
+          "country": {
+            "type": "boolean",
+            "description": "A Country (or City) database is there, for the Country and Continent kinds."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the Geo kinds do not work, if they do not."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataFile"
+            },
+            "description": "The databases in this server's `geoip` folder."
+          }
+        }
+      },
       "GroupConfig": {
         "allOf": [
           {
@@ -13264,6 +13263,30 @@
           }
         ],
         "description": "A group as configured."
+      },
+      "HealthCheckName": {
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/HealthCheckType"
+          }
+        }
+      },
+      "HealthCheckType": {
+        "type": "string",
+        "enum": [
+          "ping",
+          "tcp",
+          "http",
+          "https"
+        ]
       },
       "HostInfo": {
         "type": "object",
@@ -14838,7 +14861,6 @@
           "web",
           "logging",
           "users",
-          "apps",
           "history"
         ]
       },
@@ -15371,6 +15393,68 @@
           }
         }
       },
+      "RecordKindInfo": {
+        "type": "object",
+        "description": "One APP class Netronym implements, shown as a record type.",
+        "required": [
+          "id",
+          "technitium_app",
+          "class_path"
+        ],
+        "properties": {
+          "class_path": {
+            "type": "string",
+            "description": "The `classPath` of records of this kind."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why records of this kind do not work (the settings or files they need)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable id (`failover_address`)."
+          },
+          "settings": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The settings section the kind reads: `health_checks`, `geoip`, `dnsbl` or\n`zone_aliases`."
+          },
+          "technitium_app": {
+            "type": "string",
+            "description": "The `appName` of records of this kind."
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A template of the record data."
+          }
+        }
+      },
+      "RecordKinds": {
+        "type": "object",
+        "required": [
+          "kinds",
+          "suggestions"
+        ],
+        "properties": {
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordKindInfo"
+            }
+          },
+          "suggestions": {
+            "$ref": "#/components/schemas/RecordSuggestions"
+          }
+        }
+      },
       "RecordOut": {
         "type": "object",
         "required": [
@@ -15413,6 +15497,13 @@
             },
             "description": "NS records: addresses of the name server kept with it (glue)."
           },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Built-in record kind of a Technitium APP record (`failover_address`, ...); absent when\nunknown."
+          },
           "last_used": {
             "type": [
               "integer",
@@ -15437,6 +15528,43 @@
           },
           "type": {
             "type": "string"
+          }
+        }
+      },
+      "RecordSuggestions": {
+        "type": "object",
+        "description": "Names the record forms offer.",
+        "required": [
+          "health_checks",
+          "dnsbl_lists",
+          "geo_country_groups",
+          "geo_continent_groups"
+        ],
+        "properties": {
+          "dnsbl_lists": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "geo_continent_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "geo_country_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "health_checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HealthCheckName"
+            },
+            "description": "The health checks Failover records can name (the built-in ones until some are saved)."
           }
         }
       },
@@ -16886,18 +17014,14 @@
           "zones",
           "users",
           "filter_lists",
-          "apps",
+          "data_files",
           "query_log",
           "dhcp_leases",
           "available",
-          "parts"
+          "parts",
+          "notes"
         ],
         "properties": {
-          "apps": {
-            "type": "integer",
-            "description": "App folders.",
-            "minimum": 0
-          },
           "available": {
             "type": "array",
             "items": {
@@ -16909,6 +17033,11 @@
             "type": "string",
             "description": "When the backup was made."
           },
+          "data_files": {
+            "type": "integer",
+            "description": "GeoIP databases and DNSBL files.",
+            "minimum": 0
+          },
           "dhcp_leases": {
             "type": "boolean"
           },
@@ -16919,6 +17048,13 @@
           "netronym_version": {
             "type": "string",
             "description": "The Netronym version that made it."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What was left out of the restore."
           },
           "parts": {
             "type": "array",
@@ -17084,7 +17220,7 @@
             "items": {
               "type": "string"
             },
-            "description": "`settings`, `filtering`, `users`, `apps`."
+            "description": "`settings`, `filtering`, `users`."
           }
         }
       },
@@ -17779,6 +17915,27 @@
           }
         }
       },
+      "ZoneAlias": {
+        "type": "object",
+        "required": [
+          "name",
+          "zone"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string",
+            "description": "The alias domain."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The zone whose records the alias answers with (hosted here or not)."
+          }
+        },
+        "additionalProperties": false
+      },
       "ZoneDetails": {
         "allOf": [
           {
@@ -18140,7 +18297,7 @@
     },
     {
       "name": "zones",
-      "description": "Hosted zones, records, zone files, refresh and DNSSEC"
+      "description": "Hosted zones, records, zone files, refresh and DNSSEC; the record kinds, zone aliases and DNSBL lists"
     },
     {
       "name": "settings",
@@ -18153,10 +18310,6 @@
     {
       "name": "administration",
       "description": "Users, roles and sessions"
-    },
-    {
-      "name": "apps",
-      "description": "DNS apps compiled into this build (always running): status, configuration (`dnsApp.config`) and files"
     },
     {
       "name": "dhcp",

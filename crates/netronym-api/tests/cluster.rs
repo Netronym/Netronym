@@ -347,26 +347,36 @@ hosts_files = []
         )
         .await;
     assert_eq!(s, StatusCode::CREATED);
-    let (s, _) = a
+    let (s, v) = a
         .call(
             "PUT",
-            "/apps/What%20Is%20My%20Dns/config",
-            Some(json!({"config": "{}"})),
+            "/zone-aliases",
+            Some(json!([{"name": "alias.test", "zone": "shared.test"}])),
         )
         .await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = a
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"health_checks": {"check": [
+                {"name": "web", "type": "https", "url": "https://user:pw@probe.example/health?token=abc"}
+            ]}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 
     let cfg = gather(&a.client.state).await.unwrap();
     assert_eq!(hash(&cfg), hash(&gather(&a.client.state).await.unwrap()));
-    // Only configured apps are shared.
-    let listed = |cfg: &netronym_api::clustersync::SharedConfig, name: &str| {
-        cfg.apps.iter().any(|x| x.name == name)
-    };
-    assert!(listed(&cfg, "What Is My Dns"));
-    assert!(!listed(&cfg, "Failover"));
-    assert!(!listed(&cfg, "Zone Alias"));
+    // The record type settings are shared, with the health check URL's secrets.
+    assert!(cfg.settings.contains_key("zone_aliases"));
+    assert!(
+        cfg.settings["health_checks"]
+            .to_string()
+            .contains("user:pw@probe.example/health?token=abc")
+    );
     let changed = apply(&b.client.state, cfg.clone()).await.unwrap();
-    assert_eq!(changed, ["settings", "filtering", "users", "apps"]);
+    assert_eq!(changed, ["settings", "filtering", "users"]);
     let file = b.file();
     assert!(file.contains("maximum_entries = 1234"), "{file}");
     assert!(file.contains("title = \"Blocked here\""), "{file}");
@@ -378,12 +388,21 @@ hosts_files = []
     assert_eq!(rules["rules"], json!(["||shared-rule.test^"]));
     let (_, users) = b.call("GET", "/admin/users", None).await;
     assert!(users.to_string().contains("carol"), "{users}");
-    let (_, app) = b.call("GET", "/apps/What%20Is%20My%20Dns", None).await;
-    assert_eq!(app["configured"], true);
-    let (_, cfg_b) = b
-        .call("GET", "/apps/What%20Is%20My%20Dns/config", None)
-        .await;
-    assert_eq!(cfg_b["config"], "{}");
+    assert!(
+        file.contains("[[zone_aliases.alias]]") && file.contains("name = \"alias.test\""),
+        "{file}"
+    );
+    assert!(
+        file.contains("url = \"https://user:pw@probe.example/health?token=abc\""),
+        "the secondary got the URL with its secrets"
+    );
+    let (_, aliases) = b.call("GET", "/zone-aliases", None).await;
+    assert_eq!(aliases[0]["zone"], "shared.test");
+    let (_, settings) = b.call("GET", "/settings", None).await;
+    let shown = settings["health_checks"]["check"][0]["url"]
+        .as_str()
+        .unwrap();
+    assert_eq!(shown, "https://********@probe.example/health?********");
     // B's own login still works: its admin is A's admin now, and the session was kept.
     let (s, _) = b.call("GET", "/session", None).await;
     assert_eq!(s, StatusCode::OK);
@@ -396,7 +415,7 @@ hosts_files = []
         .await;
     assert_eq!(s, StatusCode::OK);
     let (s, _) = a
-        .call("DELETE", "/apps/What%20Is%20My%20Dns/config", None)
+        .call("PATCH", "/settings", Some(json!({"zone_aliases": null})))
         .await;
     assert_eq!(s, StatusCode::OK);
     let (s, _) = a.call("DELETE", "/admin/users/carol", None).await;
@@ -404,11 +423,14 @@ hosts_files = []
     let changed = apply(&b.client.state, gather(&a.client.state).await.unwrap())
         .await
         .unwrap();
-    assert_eq!(changed, ["settings", "users", "apps"]);
-    let (_, app) = b.call("GET", "/apps/What%20Is%20My%20Dns", None).await;
-    assert_eq!(app["configured"], false, "the configuration was cleared");
+    assert_eq!(changed, ["settings", "users"]);
+    let (_, aliases) = b.call("GET", "/zone-aliases", None).await;
+    assert_eq!(aliases, json!([]), "the aliases were removed");
     let after = gather(&a.client.state).await.unwrap();
-    assert!(!listed(&after, "What Is My Dns"), "no longer shared");
+    assert!(
+        !after.settings.contains_key("zone_aliases"),
+        "no longer shared"
+    );
     assert!(!b.file().contains("maximum_entries"));
     let (_, users) = b.call("GET", "/admin/users", None).await;
     assert!(!users.to_string().contains("carol"));

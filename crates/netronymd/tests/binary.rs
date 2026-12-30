@@ -806,3 +806,49 @@ fn commands_for_the_running_server() {
     assert!(!ok && out.contains("invalid"), "{out}");
     drop(server);
 }
+
+/// A data folder of the older layout: a Zone Alias app and an `auth.json` with the `apps`
+/// permission (dropped when read).
+fn old_layout(dir: &std::path::Path) {
+    let app = dir.join("data/apps/Zone Alias");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("dnsApp.config"),
+        r#"{"zoneAliases":{"example.com":["alias.test"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("data/auth.json"),
+        r#"{"version":1,"users":[],"groups":[{"name":"Administrators","description":"d","permissions":{"apps":["view"],"zones":["view"]}}],"sessions":[]}"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn start_moves_the_old_apps_folder_aside() {
+    let (dir, port) = prepare("");
+    old_layout(&dir);
+    let original = std::fs::read_to_string(dir.join("netronym.toml")).unwrap();
+    // --check changes nothing.
+    let o = netronymd(&dir, &["--check"]);
+    assert!(o.status.success());
+    assert!(dir.join("data/apps/Zone Alias/dnsApp.config").exists());
+
+    let server = launch(dir.clone(), port);
+    let r = Message::from_wire(&udp(&server, &q(7, "www.example.com.", Rtype::A))).unwrap();
+    assert_eq!(r.rcode, Rcode::NOERROR);
+    assert!(!dir.join("data/apps").exists());
+    let aside: Vec<_> = std::fs::read_dir(dir.join("data"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("apps.removed-"))
+        .collect();
+    assert_eq!(aside.len(), 1);
+    assert!(aside[0].path().join("Zone Alias/dnsApp.config").is_file());
+    // The settings of the old app are not read: the configuration is as it was.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("netronym.toml")).unwrap(),
+        original
+    );
+    drop(server);
+}

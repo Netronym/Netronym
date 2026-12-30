@@ -175,6 +175,26 @@ pub fn import(
             Err(e) => report.skipped(n, e),
         }
     }
+    for z in &imported_zones {
+        let unknown = z
+            .records
+            .iter()
+            .filter(|(rr, _)| match &rr.rdata {
+                netronym_proto::Rdata::App(a) => {
+                    netronym_server::recordtypes::kind_of(&a.app_name, &a.class_path).is_none()
+                }
+                _ => false,
+            })
+            .count();
+        if unknown > 0 {
+            report.approximated(
+                &format!("zones/{}zone", z.name),
+                format!(
+                    "{unknown} APP records of a record type Netronym does not have (Split Horizon, Auto PTR, or other); kept, they answer SERVFAIL"
+                ),
+            );
+        }
+    }
     if !imported_zones.is_empty() {
         let signed = imported_zones.iter().filter(|z| !z.keys.is_empty()).count();
         report.mapped(
@@ -271,7 +291,7 @@ pub fn import(
         report,
         zones: imported_zones,
         auth,
-        apps: kept,
+        files: kept,
     })
 }
 

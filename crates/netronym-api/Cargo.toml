@@ -35,6 +35,7 @@ tracing = "0.1"
 socket2 = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync", "fs"] }
 tar = "0.4"
+maxminddb = "0.34.1"
 flate2 = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 hyper = { version = "1", features = ["server", "http1", "http2"] }
@@ -50,7 +51,7 @@ rust-embed = { version = "8", features = ["mime-guess", "interpolate-folder-path
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util", "io-util"] }
 tempfile = "3"
-netronym-apps = { path = "../netronym-apps" }
+netronym-recordtypes = { path = "../netronym-recordtypes" }
 http-body-util = "0.1"
 
 [lints]

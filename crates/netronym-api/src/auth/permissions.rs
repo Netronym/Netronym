@@ -16,7 +16,6 @@ pub enum Section {
     Zones,
     Cache,
     Filtering,
-    Apps,
     DnsClient,
     Settings,
     Dhcp,
@@ -25,12 +24,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 9] = [
         Section::Dashboard,
         Section::Zones,
         Section::Cache,
         Section::Filtering,
-        Section::Apps,
         Section::DnsClient,
         Section::Settings,
         Section::Dhcp,
@@ -49,6 +47,26 @@ pub enum Access {
     View,
     Modify,
     Delete,
+}
+
+/// Sections an older `auth.json` may still name; dropped when it is read.
+const REMOVED_SECTIONS: &[&str] = &["apps"];
+
+/// Removes the permissions of sections that no longer exist from every group of a stored
+/// `auth.json`. Returns whether anything was removed.
+pub fn strip_removed_sections(auth: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    let Some(groups) = auth.get_mut("groups").and_then(|g| g.as_array_mut()) else {
+        return false;
+    };
+    for g in groups {
+        if let Some(p) = g.get_mut("permissions").and_then(|p| p.as_object_mut()) {
+            for key in REMOVED_SECTIONS {
+                changed |= p.remove(*key).is_some();
+            }
+        }
+    }
+    changed
 }
 
 /// Access per section.
@@ -95,13 +113,12 @@ pub fn builtin_groups() -> Vec<(&'static str, &'static str, Permissions)> {
         ),
         (
             DNS_ADMINISTRATORS,
-            "Manages zones, the cache and filtering; may change settings and apps.",
+            "Manages zones, the cache and filtering; may change settings.",
             build(&[
                 (Dashboard, VIEW),
                 (Zones, ALL),
                 (Cache, ALL),
                 (Filtering, ALL),
-                (Apps, VIEW_MODIFY),
                 (DnsClient, VIEW),
                 (Settings, VIEW_MODIFY),
             ]),
@@ -119,7 +136,6 @@ pub fn builtin_groups() -> Vec<(&'static str, &'static str, Permissions)> {
                 (Zones, VIEW),
                 (Cache, VIEW),
                 (Filtering, VIEW),
-                (Apps, VIEW),
                 (DnsClient, VIEW),
                 (Dhcp, VIEW),
             ]),

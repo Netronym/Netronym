@@ -11,7 +11,7 @@ description = "Netronym import from Technitium DNS Server, AdGuard Home and Pi-h
 [dependencies]
 netronym-server = { path = "../netronym-server" }
 netronym-filter = { path = "../netronym-filter" }
-netronym-apps = { path = "../netronym-apps" }
+netronym-recordtypes = { path = "../netronym-recordtypes" }
 netronym-proto = { path = "../netronym-proto" }
 netronym-zone = { path = "../netronym-zone" }
 netronym-dnssec = { path = "../netronym-dnssec" }

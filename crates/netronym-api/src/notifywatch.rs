@@ -78,7 +78,8 @@ mod tests {
                 "{c} is missing from notifications::EVENTS"
             );
         }
-        for e in &events {
+        // Health checks send their notifications themselves, not as server messages.
+        for e in events.iter().filter(|e| !e.starts_with("health_check_")) {
             assert!(codes.contains(e), "{e} is not a message code");
         }
     }

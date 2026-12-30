@@ -634,10 +634,17 @@ fn imports_apps_dhcp_and_logging() {
     // Query Logs → the built-in query log.
     assert_eq!(cfg.query_log.retention_days, 7);
     assert_eq!(cfg.query_log.max_entries, Some(10000));
-    // Split Horizon is kept with its configuration, without the app's binary.
-    let app = cfg.data_dir.join("apps/Split Horizon");
-    assert!(app.join("dnsApp.config").exists());
-    assert!(!app.join("SplitHorizonApp.dll").exists());
+    // Split Horizon is no longer supported: reported, nothing written for it.
+    assert!(
+        out.report.has(Level::Skipped, "no longer supported"),
+        "{report}"
+    );
+    assert!(!cfg.data_dir.join("apps").exists());
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("split_horizon")
+    );
 
     // DHCP scopes.
     let lan = cfg.dhcp.scopes.iter().find(|s| s.name == "lan").unwrap();
@@ -757,24 +764,91 @@ fn single_sign_on_and_ldap_users_and_settings() {
 }
 
 #[test]
-fn built_in_app_folders_with_only_data_files_are_kept() {
-    let folder = |config: Option<&str>, files: Vec<(String, Vec<u8>)>| apps::AppFolder {
+fn geoip_databases_are_copied_and_other_files_are_not() {
+    let folder = |files: Vec<(String, Vec<u8>)>| apps::AppFolder {
         name: "Geo Country".into(),
-        config: config.map(str::to_string),
+        config: Some(r#"{"groups": {"b": ["PL"], "a": ["CZ"]}}"#.into()),
         files,
     };
-    let db = || vec![("GeoLite2-Country.mmdb".to_string(), b"x".to_vec())];
+    let db = || {
+        vec![
+            ("GeoLite2-Country.mmdb".to_string(), b"x".to_vec()),
+            ("notes.bin".to_string(), b"y".to_vec()),
+        ]
+    };
     let mut r = Report::default();
-    let kept = apps::map(&[folder(None, db())], &mut toml::Table::new(), &mut r);
-    assert_eq!(kept.len(), 1);
-    assert_eq!((kept[0].config.clone(), kept[0].files.len()), (None, 1));
-    assert!(r.has(Level::Mapped, "kept its 1 data files"), "{r}");
+    let mut t = toml::Table::new();
+    let files = apps::map(&[folder(db())], &mut t, &mut r);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, Path::new("geoip/GeoLite2-Country.mmdb"));
+    let groups = t["geoip"]["country_group"].as_array().unwrap();
+    assert_eq!(groups[0]["name"].as_str(), Some("b"), "order kept");
+    assert!(r.has(Level::Skipped, "notes.bin"), "{r}");
 
     let mut r = Report::default();
-    let kept = apps::map(&[folder(None, vec![])], &mut toml::Table::new(), &mut r);
-    assert!(kept.is_empty());
-    assert!(
-        r.has(Level::Skipped, "no configuration or data files"),
-        "{r}"
+    let files = apps::map(&[folder(vec![])], &mut toml::Table::new(), &mut r);
+    assert!(files.is_empty());
+}
+
+#[test]
+fn record_type_apps_become_sections_channels_and_files() {
+    let Source::Zip(mut files) = with_apps() else {
+        unreachable!()
+    };
+    // Failover alerting by the same SMTP server as DHCP Lease Notification; a DNSBL folder.
+    files.insert(
+        "apps/Failover/dnsApp.config".into(),
+        br#"{"healthChecks": [{"name": "ping", "type": "ping", "emailAlert": "a"}],
+            "emailAlerts": [{"name": "a", "enabled": true, "alertTo": ["admin@example.com"],
+              "smtpServer": "mail.example.com", "smtpPort": 465, "smtpOverTls": true,
+              "username": "u", "password": "p", "mailFrom": "alerts@example.com"}],
+            "webHooks": [], "underMaintenance": []}"#
+            .to_vec(),
     );
+    files.insert(
+        "apps/DNS Block List (DNSBL)/dnsApp.config".into(),
+        br#"{"dnsBlockLists": [{"name": "ips", "type": "ip", "blockListFile": "ips.txt"}]}"#
+            .to_vec(),
+    );
+    files.insert(
+        "apps/DNS Block List (DNSBL)/ips.txt".into(),
+        b"192.0.2.1\n".to_vec(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("netronym.toml");
+    let mut out = import(&Source::Zip(files), &path, Some(&dir.path().join("data"))).unwrap();
+    let report = out.report.to_string();
+    write(&mut out, &path).unwrap();
+    let cfg = netronym_server::Config::from_file(&path).unwrap();
+    // The DHCP notification's channel is reused (same server, port, security and user: the
+    // recipients differ here only by being the same address).
+    assert_eq!(cfg.notifications.channels.len(), 1, "{report}");
+    for code in ["health_check_down", "health_check_up"] {
+        assert_eq!(
+            cfg.notifications.events[code].channels,
+            ["Email (imported)"],
+            "{report}"
+        );
+    }
+    assert_eq!(cfg.health_checks.effective_checks().len(), 1);
+    assert_eq!(cfg.dnsbl.list[0].file, "ips.txt");
+    assert_eq!(
+        std::fs::read(cfg.data_dir.join("dnsbl/ips.txt")).unwrap(),
+        b"192.0.2.1\n"
+    );
+    assert!(!cfg.data_dir.join("apps").exists());
+}
+
+#[test]
+fn the_apps_permission_has_no_equivalent() {
+    let Source::Zip(files) = fixture() else {
+        unreachable!()
+    };
+    let src = Source::Zip(files);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("netronym.toml");
+    let mut out = import(&src, &path, Some(&dir.path().join("data"))).unwrap();
+    write(&mut out, &path).unwrap();
+    let auth = std::fs::read_to_string(dir.path().join("data/auth.json")).unwrap();
+    assert!(!auth.contains("\"apps\""), "{auth}");
 }

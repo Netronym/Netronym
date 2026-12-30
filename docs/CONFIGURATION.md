@@ -284,46 +284,190 @@ update_policies = { "xfr.example.com" = { "*.dyn.example.com" = ["A", "AAAA"] } 
 publish_zonemd = true
 ```
 
-## DNS apps (APP record types)
+## Built-in record types
 
-Netronym's DNS apps are compiled in and always run; nothing is installed. A zone uses one with an
-APP record (the record dialog has a form per kind), and an app's own settings live in
-`<data_dir>/apps/<App Name>/dnsApp.config`, Technitium's layout and JSON format (comments are
-allowed), so a configuration copied from Technitium works as it is. Edit it under Settings →
-Record types or with `PUT /api/v1/apps/{name}/config`. Without the file an app runs with its
-default (Zone Alias: no aliases; Split Horizon: address translation off). The folder is created
-when a configuration is saved or a file is uploaded; `DELETE /api/v1/apps/{name}/config` goes
-back to the default and `DELETE /api/v1/apps/{name}` deletes the whole folder (refused while a duplicate of the folder in another letter case exists: delete that first). API changes apply
-at once; files edited on disk are read at the next start. Reading an app's configuration or files
-needs the Record types **modify** permission, because they can hold secrets: SMTP passwords (and
-any other `password`, `secret` or `token` value) show as `********`, and sending that back keeps
-the stored value. That works for an entry that is still there (found by its `name`, else its
-position) and sends it to the same place: a changed server, URL, port, user or TLS setting, or a
-new or renamed entry, is refused with a request to enter the secret again. The error an app
-that does not start reports has secrets, URL credentials and URL queries replaced by `********`.
+Netronym has Technitium-compatible record types built in; nothing is installed and they always
+run. In the record dialog each one is its own record type, chosen by name. Records are stored as
+Technitium `APP` records (`appName`, `classPath`, `data`), so zone files, zone transfers, catalog
+zones and imports keep them. The settings the types read live in `netronym.toml` (the sections
+below), not in separate files.
 
-| App | Classes (APP record) | `dnsApp.config` keys |
-| --- | --- | --- |
-| Failover | `Failover.Address`, `Failover.CNAME` | `healthChecks` (`name`, `type` ping/tcp/http/https, `interval`, `retries`, `timeout`, `port`, `url`, `emailAlert`, `webHook`), `emailAlerts`, `webHooks`, `underMaintenance`; the first three must be present. |
-| Geo Country | `GeoCountry.Address`, `GeoCountry.CNAME` | `groups`: name → country codes and AS numbers. |
-| Geo Continent | `GeoContinent.Address`, `GeoContinent.CNAME` | `groups`: name → continent codes and AS numbers. |
-| Geo Distance | `GeoDistance.Address`, `GeoDistance.CNAME` | none |
-| Weighted Round Robin | `WeightedRoundRobin.Address`, `WeightedRoundRobin.CNAME` | none |
-| DNS Block List (DNSBL) | `DnsBlockList.App` | `dnsBlockLists`: `name`, `type` ip/domain, `enabled`, `responseA`, `responseTXT`, `blockListFile` (a file in the app's folder). |
-| Zone Alias | none (answers for aliased zones) | `appPreference`, `enableAliasing`, `zoneAliases`: zone → aliases. |
-| Wild IP, NO DATA, What Is My Dns | `WildIp.App`, `NoData.App`, `WhatIsMyDns.App` | none |
-| Split Horizon, Auto PTR (retired) | `SplitHorizon.SimpleAddress`, `SplitHorizon.SimpleCNAME`, `AutoPtr.App` | Split Horizon: `networks`, `enableAddressTranslation`, `domainGroupMap`, `networkGroupMap`, `groups`, `appPreference`. |
+| Record type (web UI) | Technitium app | Class | Answers |
+| --- | --- | --- | --- |
+| Failover address / CNAME | `Failover` | `Failover.Address`, `Failover.CNAME` | The healthy addresses (or the first healthy CNAME) of a list, judged by the [health checks](#health_checks). |
+| Geo country address / CNAME | `Geo Country` | `GeoCountry.Address`, `GeoCountry.CNAME` | The answer for the client's country or AS number; see [`[geoip]`](#geoip). |
+| Geo continent address / CNAME | `Geo Continent` | `GeoContinent.Address`, `GeoContinent.CNAME` | The same by continent. |
+| Geo distance address / CNAME | `Geo Distance` | `GeoDistance.Address`, `GeoDistance.CNAME` | The address or CNAME nearest to the client. |
+| Weighted round robin address / CNAME | `Weighted Round Robin` | `WeightedRoundRobin.Address`, `WeightedRoundRobin.CNAME` | One of the listed answers, by weight. |
+| Wild IP | `Wild IP` | `WildIp.App` | The address written in the name (`10-0-0-1.name`). |
+| What is my IP | `What Is My Dns` | `WhatIsMyDns.App` | The client's address. |
+| No data | `NO DATA` | `NoData.App` | NODATA for the listed query types. |
+| DNSBL | `DNS Block List (DNSBL)` | `DnsBlockList.App` | RFC 5782 DNSBL answers from the [`[dnsbl]`](#dnsbl) lists. |
 
-The Geo apps need a MaxMind database in their folder (upload it under Settings → Record types or
-with `PUT /api/v1/apps/{name}/files/{file}`): `GeoLite2-Country.mmdb` or `GeoIP2-Country.mmdb`
-(Geo Country, Geo Continent) or `GeoLite2-City.mmdb` or `GeoIP2-City.mmdb` (Geo Distance), and
-optionally `GeoLite2-ASN.mmdb` or `GeoIP2-ISP.mmdb` for AS numbers. Without one the app is shown
-as not running. An APP record whose app is not in this build or is not running answers SERVFAIL.
+The record's data holds what is particular to that record (addresses, weights, the health check
+to use, ...); the settings sections hold what is shared. The dialog offers the names the record
+data refers to (a health check, a DNSBL list, a Geo group). A record whose settings are missing
+or not started answers SERVFAIL, and the dialog says what is wrong.
 
-Split Horizon and Auto PTR are retired for new records: the web UI does not offer them (the API,
-zone files, imports and zone transfers still accept them, and existing records keep answering).
-Use rewrites per group or client (Filtering) instead of Split Horizon, and the automatic PTR
-option on A/AAAA records instead of Auto PTR.
+APP records of any other app name and class (Split Horizon, Auto PTR, and anything else Netronym
+has no record type for) are kept exactly as stored, shown as "Technitium APP record (unknown)",
+and answer SERVFAIL. Zone aliases are not records: see [`[zone_aliases]`](#zone_aliases).
+
+Permissions: the record types and the Aliases and DNSBL lists tabs of the Zones page follow
+**Zones**; the Health checks and GeoIP tabs of Settings follow **Settings**. There is no
+separate permission for them.
+
+### Upgrading from a version with apps
+
+Older versions kept the settings of these record types in `<data_dir>/apps/<name>/dnsApp.config`.
+Nothing reads that any more and nothing converts it: the settings sections below start empty
+(Failover uses the built-in checks). APP records that depend on those settings do **not** keep
+working until you enter them again:
+
+- **Health checks:** Failover records that name a custom health check (for example `tcp8006` or
+  a check named after a URL) fail with "No such health check", are treated as failed, and answer
+  with their `serverDown` addresses. Create each check under Settings → Health checks with the
+  same name the records use (the built-in `ping`, `tcp80`, `tcp443`, `http` and `https` exist
+  without any setup), and the maintenance networks.
+- **GeoIP:** upload the MaxMind databases again (Settings → GeoIP), and re-create the country and
+  continent groups. Geo records answer SERVFAIL until the databases are there.
+- **DNSBL:** re-add the lists and upload the list files (Zones page → DNSBL lists). DNSBL records
+  fail until their lists exist.
+- **Zone aliases:** re-add them (Zones page → Aliases).
+- **Split Horizon and Auto PTR:** these apps are gone, and their APP records answer SERVFAIL.
+  Replace them **before upgrading**: Split Horizon with group or client rewrites, Auto PTR with the automatic PTR option on the A and AAAA
+  records.
+- **Notifications:** turn on the `health_check_down` and `health_check_up` events and pick the
+  channels, to get the alerts Failover used to send itself. The channels themselves are untouched.
+
+To upgrade: install the new version and start it. On that first start the server logs one
+warning, renames `<data_dir>/apps` to `apps.removed-<date>` (so you can read your old settings;
+delete the folder when you are done), and drops the old `apps` permission from the roles it
+finds in `auth.json`. The warning repeats the list above and, from a read-only look at the old
+folder (nothing is converted), names the health checks found in `apps/Failover/dnsApp.config`
+and says whether Geo databases, DNSBL lists or files, and zone aliases were there, and whether
+Split Horizon or Auto PTR folders were, so you know what to enter again. Do that right after the
+first start.
+
+Backups made by these older versions still restore. Their `apps` section and `apps/...` files are
+skipped (not an error, and nothing is written under `<data_dir>/apps`), and the restore result
+carries a note saying so; enter the settings again as above.
+
+## [health_checks]
+
+The health checks Failover records use. Edit them under Settings → Health checks. Reload:
+applies live (running checks keep their state).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `check` | list of tables | the five below | Without any `check` the built-in checks apply: `ping`, `tcp80`, `tcp443`, `http`, `https` (60 s interval, 3 retries, 10 s timeout). `check = []` means no checks. |
+| `maintenance` | list of tables | `[]` | Networks whose addresses count as under maintenance. |
+
+`[[health_checks.check]]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | Unique (case-insensitive); Failover records name it. |
+| `type` | string | required | `ping`, `tcp`, `http` or `https`. |
+| `interval` | integer | `60` | Seconds between checks, at least 1. |
+| `retries` | integer | `3` | Failed tries before the address counts as failed, at least 1. |
+| `timeout` | integer | `10` | Seconds, at least 1. |
+| `port` | integer | `80` (tcp) | The TCP port. |
+| `url` | string | none | http and https only (`http://` or `https://`). The URL's credentials and query are secrets: they show as `********` in the API and web UI, and sending that back keeps the saved value only while the host, port and path stay the same (otherwise enter them again). A cluster shares them with its secondaries. |
+| `alerts` | boolean | `true` | Send `health_check_down` and `health_check_up` notifications for this check. |
+
+`[[health_checks.maintenance]]`: `network` (an address or CIDR network) and `enabled` (default
+`true`). The first network that holds an address decides.
+
+Failover alerts go through [notification channels](#notifications): turn on the events
+`health_check_down` ("A health check failed") and `health_check_up` ("A health check passed
+again") and pick the channels. Entering maintenance, and leaving it for an address that works,
+are only logged; leaving it for an address that is down sends `health_check_down`.
+
+```toml
+[[health_checks.check]]
+name = "tcp443"
+type = "tcp"
+port = 443
+
+[[health_checks.check]]
+name = "site"
+type = "https"
+url = "https://www.example.com/health"
+interval = 30
+
+[[health_checks.maintenance]]
+network = "10.1.1.0/24"
+```
+
+## [geoip]
+
+The groups Geo country and Geo continent records pick from, and the MaxMind databases they read.
+Edit them under Settings → GeoIP. Reload: applies live.
+
+`[[geoip.country_group]]` and `[[geoip.continent_group]]`: `name` (unique within its list) and
+`members` (country codes or AS numbers such as `"PL"` and `"AS1234"`; continent codes such as
+`"NA"`). The first group that matches the client wins, in file order.
+
+```toml
+[[geoip.country_group]]
+name = "europe-east"
+members = ["PL", "CZ", "AS1234"]
+
+[[geoip.continent_group]]
+name = "americas"
+members = ["NA", "SA"]
+```
+
+The databases are not shipped. Upload them under Settings → GeoIP (or
+`PUT /api/v1/settings/geoip/files/{file}`); they go to `<data_dir>/geoip/`, and only these names
+are accepted: `GeoLite2-Country.mmdb` or `GeoIP2-Country.mmdb` (country and continent records),
+`GeoLite2-City.mmdb` or `GeoIP2-City.mmdb` (Geo distance), and optionally `GeoLite2-ASN.mmdb` or
+`GeoIP2-ISP.mmdb` for AS numbers. The files are each server's own: upload them on every node of a
+cluster. Without a database the Geo record types answer SERVFAIL.
+
+## [dnsbl]
+
+The lists DNSBL records answer from. Edit them on the Zones page, tab DNSBL lists. Reload:
+applies live.
+
+`[[dnsbl.list]]`:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | Unique; DNSBL records name it. |
+| `type` | string | required | `ip` or `domain`. |
+| `enabled` | boolean | `true` | |
+| `response_a` | IPv4 address | `127.0.0.2` | The A answer for a listed entry. |
+| `response_txt` | string | none | The TXT answer, up to 255 bytes; `{ip}` and `{domain}` are replaced. |
+| `file` | string | required | A plain file name (letters, digits, `.`, `_`, `-`) in `<data_dir>/dnsbl/`. |
+
+The files hold one entry per line (an address or network for `ip` lists, a domain for `domain`; `#` starts a comment line,
+lines may add a response after the entry). Create, edit and delete them on the same tab (or with `/api/v1/dnsbl/files/{file}`). The
+list settings are shared in a cluster; the files are each server's own.
+
+```toml
+[[dnsbl.list]]
+name = "ipblocklist1"
+type = "ip"
+file = "ip-blocklist.txt"
+response_txt = "https://example.com/dnsbl?ip={ip}"
+```
+
+## [zone_aliases]
+
+Answers for another name with a zone's records. Edit them on the Zones page, tab Aliases.
+Reload: applies live.
+
+`[[zone_aliases.alias]]`: `name` (the alias; unique, case-insensitive), `zone` (the zone whose
+records answer; hosted here or not) and `enabled` (default `true`). The alias must differ from the
+zone.
+
+```toml
+[[zone_aliases.alias]]
+name = "example.net"
+zone = "example.com"
+```
 
 ## [[tsig_key]]
 
@@ -1169,6 +1313,9 @@ What each sends (title, message and fields such as scope, host name, IP and MAC 
 checked every minute and a notification goes out when one appears (numbers in its text, such as
 free space, aside; a newer release is news). The messages present are remembered in
 `<data_dir>/notified-messages.json`, so a restart does not announce them again.
+Two more codes are sent when a [health check](#health_checks) changes state, not from the
+messages: `health_check_down` (a Failover target failed) and `health_check_up` (it is healthy
+again).
 
 `[notifications.templates]` words the DHCP lease notifications: `dhcp_title` (default
 `"{KIND} in DHCP scope {SCOPE_NAME}"`) and `dhcp_body` (default `"{HOST_NAME}

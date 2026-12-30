@@ -5,13 +5,17 @@
 //! Search set those groups' services and safe search. A network belongs to the group Advanced
 //! Blocking gives it, else the group the other app gives it. Drop Requests becomes `[access]`,
 //! the query log apps the built-in query log's retention. DHCP Lease Notification becomes an
-//! e-mail notification channel and the scopes' `notify`. Apps Netronym has built in (Split
-//! Horizon, Failover, Geo, ...) keep their configuration and data files; they always run.
+//! e-mail notification channel and the scopes' `notify`. The apps Netronym has built in
+//! (Failover, Geo, DNSBL, Zone Alias) become its settings sections, notification channels and
+//! data files (see `netronym_server::recordtypes::convert`); Split Horizon and Auto PTR are not supported.
 
 use std::collections::BTreeMap;
 
 use serde_json::Value as Json;
 use toml::{Table, Value};
+
+use netronym_server::notifications::NotificationsConfig;
+use netronym_server::recordtypes::convert::{AppFolderInput, NoteLevel, convert};
 
 use super::settings::{push_array, set};
 use crate::report::Report;
@@ -24,45 +28,10 @@ pub struct AppFolder {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
-pub use crate::output::ImportedApp;
-
-/// Technitium's JSON allows `//` comments; drops them (outside strings).
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        if c == '"' {
-            in_string = true;
-            out.push(c);
-        } else if c == '/' && chars.peek() == Some(&'/') {
-            for n in chars.by_ref() {
-                if n == '\n' {
-                    out.push('\n');
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
+pub use crate::output::ImportedFile;
 
 fn parse(text: &str) -> Result<Json, String> {
-    serde_json::from_str(&strip_comments(text)).map_err(|e| e.to_string())
+    netronym_server::recordtypes::convert::parse_jsonc(text)
 }
 
 fn strings(v: Option<&Json>) -> Vec<String> {
@@ -729,9 +698,27 @@ pub fn lease_notification_scopes(folders: &[AppFolder], t: &mut Table, r: &mut R
     }
 }
 
-/// Maps the apps; returns the folders of the apps Netronym has built in, to keep with their
-/// files.
-pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<ImportedApp> {
+/// The Technitium apps whose settings Netronym's built-in record types read (and the two it no
+/// longer supports, which are reported).
+fn is_record_type_app(name: &str) -> bool {
+    netronym_recordtypes::FEATURES
+        .iter()
+        .any(|d| d.technitium_app.eq_ignore_ascii_case(name))
+        || ["Split Horizon", "Auto PTR"]
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The notification settings `t` has so far.
+fn existing_notifications(t: &Table) -> NotificationsConfig {
+    t.get("notifications")
+        .cloned()
+        .and_then(|v| v.try_into().ok())
+        .unwrap_or_default()
+}
+
+/// Maps the apps; returns the files the record types keep (relative to the data folder).
+pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<ImportedFile> {
     let mut gs = Groups::default();
     // The global block lists (blocklist.config) are written first; an app's list with the same
     // URL and kind uses the same entry.
@@ -740,49 +727,9 @@ pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<Imported
         by_url: existing_lists(t),
         ..Lists::default()
     };
-    let mut kept = Vec::new();
     let mut configs: BTreeMap<String, Json> = BTreeMap::new();
-    for f in folders {
+    for f in folders.iter().filter(|f| !is_record_type_app(&f.name)) {
         let area = format!("apps/{}", f.name);
-        let built_in_app = netronym_apps::CATALOG
-            .iter()
-            .any(|d| d.name.eq_ignore_ascii_case(&f.name));
-        if built_in_app {
-            if f.config.is_none() && f.files.is_empty() {
-                r.skipped(&area, "no configuration or data files");
-                continue;
-            }
-            kept.push(ImportedApp {
-                name: f.name.clone(),
-                config: f.config.clone(),
-                files: f.files.clone(),
-            });
-            let mut message = if f.config.is_some() {
-                format!(
-                    "kept with its configuration{}",
-                    if f.files.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" and {} data files", f.files.len())
-                    }
-                )
-            } else {
-                format!(
-                    "kept its {} data files (no configuration: runs with its defaults)",
-                    f.files.len()
-                )
-            };
-            if ["Split Horizon", "Auto PTR"]
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(&f.name))
-            {
-                message.push_str(
-                    "; its APP records keep working (for new set-ups use group or client rewrites / the automatic PTR option)",
-                );
-            }
-            r.mapped(&area, message);
-            continue;
-        }
         let Some(text) = &f.config else {
             r.skipped(&area, "no configuration");
             continue;
@@ -824,7 +771,85 @@ pub fn map(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<Imported
         }
     }
     finish(gs, lists, t, r);
-    kept
+    record_types(folders, t, r)
+}
+
+/// The built-in record types' apps, through `recordtypes::convert`.
+fn record_types(folders: &[AppFolder], t: &mut Table, r: &mut Report) -> Vec<ImportedFile> {
+    let names: Vec<Vec<String>> = folders
+        .iter()
+        .map(|f| f.files.iter().map(|(n, _)| n.clone()).collect())
+        .collect();
+    let inputs: Vec<AppFolderInput> = folders
+        .iter()
+        .zip(&names)
+        .filter(|(f, _)| is_record_type_app(&f.name))
+        .map(|(f, files)| AppFolderInput {
+            name: &f.name,
+            config: f.config.as_deref(),
+            files,
+        })
+        .collect();
+    if inputs.is_empty() {
+        return Vec::new();
+    }
+    let c = convert(&inputs, &existing_notifications(t));
+    for (key, value) in [
+        ("health_checks", toml::Value::try_from(&c.health_checks)),
+        ("geoip", toml::Value::try_from(&c.geoip)),
+        ("dnsbl", toml::Value::try_from(&c.dnsbl)),
+        ("zone_aliases", toml::Value::try_from(&c.zone_aliases)),
+    ] {
+        if let Ok(v) = value
+            && !t.contains_key(key)
+        {
+            t.insert(key.to_string(), v);
+        }
+    }
+    for ch in &c.channels {
+        if let Ok(toml::Value::Table(entry)) = toml::Value::try_from(ch) {
+            push_array(t, "notifications", "channel", entry);
+        }
+    }
+    for (code, event) in &c.events {
+        let path = format!("notifications.events.{code}");
+        if t.get("notifications")
+            .and_then(|n| n.get("events"))
+            .and_then(|e| e.get(code))
+            .is_none()
+            && let Ok(v) = toml::Value::try_from(event)
+        {
+            set(t, &path, v);
+        }
+    }
+    for n in &c.notes {
+        let message = n.message.clone();
+        match n.level {
+            NoteLevel::Mapped => r.mapped(&n.area, message),
+            NoteLevel::Approximated => r.approximated(&n.area, message),
+            NoteLevel::Skipped => r.skipped(&n.area, message),
+        }
+    }
+    let mut out = Vec::new();
+    for copy in &c.files {
+        let area = format!("apps/{}", copy.folder);
+        let data = folders
+            .iter()
+            .find(|f| f.name == copy.folder)
+            .and_then(|f| f.files.iter().find(|(n, _)| *n == copy.source))
+            .map(|(_, d)| d.clone());
+        match data {
+            Some(data) => out.push(ImportedFile {
+                path: copy.dest.clone(),
+                data,
+            }),
+            None => r.skipped(
+                &area,
+                format!("file {:?} is outside the backup; not imported", copy.source),
+            ),
+        }
+    }
+    out
 }
 
 /// Technitium apps that are built-in settings in Netronym.

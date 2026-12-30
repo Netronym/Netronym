@@ -1,5 +1,5 @@
 //! What an import produces and how it is written: `netronym.toml`, the zone store, `auth.json`,
-//! app folders and `import-report.txt`.
+//! data files (GeoIP databases, DNSBL files) and `import-report.txt`.
 
 use std::path::Path;
 
@@ -9,11 +9,11 @@ use crate::report::Report;
 
 pub use crate::technitium::zones::Converted as Zone;
 
-/// A built-in app's folder: its configuration and data files.
-pub struct ImportedApp {
-    pub name: String,
-    pub config: Option<String>,
-    pub files: Vec<(String, Vec<u8>)>,
+/// A data file for the data folder.
+pub struct ImportedFile {
+    /// Relative to the data folder (`dnsbl/ip-blocklist.txt`).
+    pub path: std::path::PathBuf,
+    pub data: Vec<u8>,
 }
 
 /// The import's result.
@@ -25,8 +25,8 @@ pub struct Imported {
     pub zones: Vec<crate::output::Zone>,
     /// Users, roles, API tokens and zone access, for `auth.json`.
     pub auth: Option<netronym_api::auth::store::ImportedAuth>,
-    /// Apps Netronym has built in, with their configuration and data files.
-    pub apps: Vec<crate::output::ImportedApp>,
+    /// Data files of the built-in record types (GeoIP databases, DNSBL files).
+    pub files: Vec<ImportedFile>,
 }
 
 /// Checks a generated configuration as netronymd does at startup (settings, filtering).
@@ -55,7 +55,10 @@ pub fn render(t: &Table, from: &str, command: &str) -> Result<String, String> {
             "filtering.group",
             "dhcp.scope",
             "notifications.channel",
-        ],
+        ]
+        .into_iter()
+        .chain(netronym_server::recordtypes::TABLE_ARRAYS.iter().copied())
+        .collect::<Vec<_>>(),
     );
     let mut doc = toml_edit::DocumentMut::new();
     netronym_server::tomledit::merge_document(&mut doc, table, &[]);
@@ -106,16 +109,22 @@ pub fn write(imported: &mut Imported, config_path: &Path) -> Result<(), String> 
     for name in &loaded {
         store.save(&zones, name).map_err(|e| e.to_string())?;
     }
-    for app in &imported.apps {
-        let dir = cfg.data_dir.join("apps").join(&app.name);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        if let Some(c) = &app.config {
-            std::fs::write(dir.join("dnsApp.config"), c)
-                .map_err(|e| format!("{}: {e}", dir.display()))?;
+    for file in &imported.files {
+        let plain = file
+            .path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !plain || file.path.as_os_str().is_empty() {
+            return Err(format!(
+                "{} is not a path inside the data folder",
+                file.path.display()
+            ));
         }
-        for (name, data) in &app.files {
-            std::fs::write(dir.join(name), data).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let target = cfg.data_dir.join(&file.path);
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
+        std::fs::write(&target, &file.data).map_err(|e| format!("{}: {e}", target.display()))?;
     }
     if let Some(auth) = imported.auth.take() {
         netronym_api::auth::store::AuthStore::write_imported(&cfg.data_dir.join("auth.json"), auth)

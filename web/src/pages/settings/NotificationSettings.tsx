@@ -46,6 +46,8 @@ export const EVENTS: [string, string][] = [
   ["update_available", "A newer Netronym release is available"],
   ["client_source_failed", "A device name source could not be read"],
   ["trust_anchor_refresh_failed", "The root trust anchor refresh failed"],
+  ["health_check_down", "A health check failed"],
+  ["health_check_up", "A health check passed again"],
 ];
 
 const DEFAULT_TITLE = "{KIND} in DHCP scope {SCOPE_NAME}";

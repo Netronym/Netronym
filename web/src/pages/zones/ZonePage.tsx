@@ -9,7 +9,8 @@ import { useNavigate, useParams } from "react-router";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { ZoneAccessTab } from "./ZoneAccessTab";
-import { AppRecordFields } from "./AppRecordFields";
+import { KindRecordFields } from "./KindRecordFields";
+import { kindByLabel, RECORD_KINDS, recordTypeLabel, UNKNOWN_LABEL } from "./recordkinds/registry";
 import { apiFetch, saveBlob } from "../../components/download";
 import { PageHeader } from "../../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../../components/util";
@@ -22,7 +23,7 @@ import { ipKey } from "../../components/tablesort";
 type Record = Schemas["RecordOut"];
 type Zone = Schemas["ZoneDetails"];
 
-const TYPES = ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA", "PTR", "HTTPS", "SVCB", "DNAME", "ANAME", "FWD", "APP", "SSHFP", "TLSA", "NAPTR", "DS", "URI", "SOA", "RP", "HINFO", "SPF", "AFSDB", "SMIMEA", "OPENPGPKEY", "LOC", "CERT"];
+const TYPES = ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA", "PTR", "HTTPS", "SVCB", "DNAME", "ANAME", "FWD", "SSHFP", "TLSA", "NAPTR", "DS", "URI", "SOA", "RP", "HINFO", "SPF", "AFSDB", "SMIMEA", "OPENPGPKEY", "LOC", "CERT"];
 
 function useZone(name: string) {
   return useQuery({ queryKey: ["zone", name], queryFn: () => unwrap(api.GET("/zones/{zone}", { params: { path: { zone: name } } })) });
@@ -56,8 +57,9 @@ export function sortReverseRecords<R extends { name: string }>(zone: string, rec
 function RecordModal({ zone, record, opened, onClose }: { zone: string; record: Record | null; opened: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
+  const { can } = useAuth();
   const form = useForm({
-    initialValues: { name: "@", type: "A", ttl: "", rdata: "", comments: "", disabled: false, glue: [] as string[], hint4: false, hint6: false, ptr: false, createPtrZone: false },
+    initialValues: { name: "@", type: "A", kind: null as string | null, typeText: "A", ttl: "", rdata: "", comments: "", disabled: false, glue: [] as string[], hint4: false, hint6: false, ptr: false, createPtrZone: false },
     validate: { rdata: (v) => (v.trim() ? null : t("Enter the record data")) },
   });
   useEffect(() => {
@@ -67,6 +69,8 @@ function RecordModal({ zone, record, opened, onClose }: { zone: string; record: 
         ? {
             name: relative(record.name, zone),
             type: record.type,
+            kind: record.kind ?? null,
+            typeText: recordTypeLabel(record, t),
             ttl: String(record.ttl),
             rdata: record.rdata,
             comments: record.comments ?? "",
@@ -77,10 +81,20 @@ function RecordModal({ zone, record, opened, onClose }: { zone: string; record: 
             ptr: false,
             createPtrZone: false,
           }
-        : { name: "@", type: "A", ttl: "", rdata: "", comments: "", disabled: false, glue: [], hint4: false, hint6: false, ptr: false, createPtrZone: false },
+        : { name: "@", type: "A", kind: null, typeText: "A", ttl: "", rdata: "", comments: "", disabled: false, glue: [], hint4: false, hint6: false, ptr: false, createPtrZone: false },
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, record]);
+  const kinds = useQuery({ queryKey: ["record-kinds"], queryFn: () => unwrap(api.GET("/record-kinds")), enabled: can("zones") });
+  const kindOptions = RECORD_KINDS.filter((k) => !kinds.data || kinds.data.kinds.some((x) => x.id === k.id)).map((k) => t(k.label));
+  /** What the type field says: a record kind's name is an APP record of that kind; anything else
+   * is the type itself (typing APP opens the raw data editor). */
+  const setTypeText = (text: string) => {
+    const k = kindByLabel(text) ?? RECORD_KINDS.find((x) => t(x.label).toLowerCase() === text.trim().toLowerCase());
+    if (k) form.setValues({ typeText: text, type: "APP", kind: k.id });
+    else if (text.trim() === UNKNOWN_LABEL) form.setValues({ typeText: text, type: "APP", kind: null });
+    else form.setValues({ typeText: text, type: text.trim().toUpperCase(), kind: null });
+  };
   const save = useMutation({
     mutationFn: (v: typeof form.values) => {
       const body: Schemas["RecordIn"] = {
@@ -116,17 +130,21 @@ function RecordModal({ zone, record, opened, onClose }: { zone: string; record: 
             <TextInput label={t("Name")} description={t("@ for the zone itself")} rightSection={<Text size="xs" c="dimmed" pr="xs">.{zone}</Text>} rightSectionWidth={Math.min(200, zone.length * 7 + 20)} {...form.getInputProps("name")} />
             <Autocomplete
               label={t("Type")}
-              description={t("Any type, or TYPE123")}
-              data={TYPES}
+              description={t("Any type, a built-in record type, or TYPE123")}
+              data={[
+                { group: t("Record types"), items: TYPES },
+                { group: t("Built-in"), items: kindOptions },
+              ]}
               disabled={!!record}
-              {...form.getInputProps("type")}
-              onChange={(v) => form.setFieldValue("type", v.toUpperCase())}
+              value={form.values.typeText}
+              onChange={setTypeText}
             />
             <TextInput label="TTL" placeholder={t("Default")} inputMode="numeric" {...form.getInputProps("ttl")} />
           </Group>
           {form.values.type === "APP" ? (
-            <AppRecordFields
-              key={record?.rdata ?? "new"}
+            <KindRecordFields
+              key={`${record?.rdata ?? "new"}|${form.values.kind ?? ""}`}
+              kind={form.values.kind}
               initial={record?.type === "APP" ? (record.data as { appName?: string; classPath?: string; data?: string }) : undefined}
               onChange={(v) => form.setFieldValue("rdata", v)}
             />
@@ -178,8 +196,8 @@ function RecordsTab({ zone, editable, canDelete }: { zone: string; editable: boo
     },
     onError: showError,
   });
-  const list = sortReverseRecords(zone, (records.data ?? []).filter((r) => (!type || r.type === type) && (!filter || r.name.includes(filter.toLowerCase()))));
-  const types = [...new Set((records.data ?? []).map((r) => r.type))].sort();
+  const list = sortReverseRecords(zone, (records.data ?? []).filter((r) => (!type || recordTypeLabel(r, t) === type) && (!filter || r.name.includes(filter.toLowerCase()))));
+  const types = [...new Set((records.data ?? []).map((r) => recordTypeLabel(r, t)))].sort();
   const modify = editable;
   return (
     <>
@@ -220,8 +238,8 @@ function RecordsTab({ zone, editable, canDelete }: { zone: string; editable: boo
                   </Text>
                 </Table.Td>
                 <Table.Td>
-                  <Badge variant="light" size="sm">
-                    {r.type}
+                  <Badge variant="light" size="sm" title={r.type === "APP" ? "APP" : undefined}>
+                    {recordTypeLabel(r, t)}
                   </Badge>
                 </Table.Td>
                 <Table.Td>{r.ttl}</Table.Td>

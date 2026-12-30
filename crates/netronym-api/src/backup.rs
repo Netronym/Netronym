@@ -1,8 +1,8 @@
 //! Backup and restore.
 //!
 //! A backup is a `.tar.gz` with `manifest.json`, `netronym.toml`, the zone store (`zones/`),
-//! the users and sessions (`auth.json`), the apps' configurations and files
-//! (`apps/<app>/`) and, if asked, the downloaded filter lists (`filters/`), the query log
+//! the users and sessions (`auth.json`), the GeoIP databases and DNSBL files (`geoip/`,
+//! `dnsbl/`) and, if asked, the downloaded filter lists (`filters/`), the query log
 //! and statistics (`querylog.db`, a consistent copy; the statistics alone when only they are
 //! asked for) and the DHCP leases (`dhcp/leases.json`). Zone files named by `[[zone]]` are not
 //! included: they live wherever the configuration points.
@@ -70,7 +70,9 @@ pub enum Part {
     /// `[filtering]` (lists, rules, rewrites, blocked services, clients, groups), `[access]`,
     /// `[block_page]` and `[runtime_clients]`; the downloaded list copies if included.
     Filtering,
-    /// `[[zone]]`, `[authoritative]`, `[[default_records]]`, `[[tsig_key]]` and the zone store.
+    /// `[[zone]]`, `[authoritative]`, `[[default_records]]`, `[[tsig_key]]`, the record type
+    /// settings (`[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`), the zone store and
+    /// the GeoIP and DNSBL files.
     Zones,
     /// `[dhcp]`, and the leases if included.
     Dhcp,
@@ -80,14 +82,12 @@ pub enum Part {
     Logging,
     /// Users, roles, sessions and API tokens.
     Users,
-    /// The apps' configurations and files.
-    Apps,
     /// The query log and statistics database.
     History,
 }
 
 impl Part {
-    pub const ALL: [Part; 10] = [
+    pub const ALL: [Part; 9] = [
         Part::Server,
         Part::Resolving,
         Part::Filtering,
@@ -96,7 +96,6 @@ impl Part {
         Part::Web,
         Part::Logging,
         Part::Users,
-        Part::Apps,
         Part::History,
     ];
 
@@ -121,7 +120,6 @@ impl Part {
             Part::Web => "web",
             Part::Logging => "logging",
             Part::Users => "users",
-            Part::Apps => "apps",
             Part::History => "history",
         }
     }
@@ -154,7 +152,8 @@ impl Part {
             "data_dir" => return None,
             "recursion" | "forwarding" | "cache" | "ecs" | "proxy" => Part::Resolving,
             "filtering" | "access" | "block_page" | "runtime_clients" => Part::Filtering,
-            "zone" | "authoritative" | "default_records" | "tsig_key" => Part::Zones,
+            "zone" | "authoritative" | "default_records" | "tsig_key" | "health_checks"
+            | "geoip" | "dnsbl" | "zone_aliases" => Part::Zones,
             "dhcp" => Part::Dhcp,
             "http" => Part::Web,
             "log" | "log_export" | "query_log" | "statistics" => Part::Logging,
@@ -166,9 +165,8 @@ impl Part {
     fn of(path: &Path) -> Option<Part> {
         let first = path.components().next()?.as_os_str().to_str()?;
         Some(match first {
-            "zones" => Part::Zones,
+            "zones" | "geoip" | "dnsbl" => Part::Zones,
             "auth.json" => Part::Users,
-            "apps" => Part::Apps,
             "filters" => Part::Filtering,
             QUERY_LOG => Part::History,
             "dhcp" => Part::Dhcp,
@@ -233,9 +231,13 @@ pub fn content_parts(config_path: &Path, data_dir: &Path) -> Result<Vec<Part>, S
     let mut out = config_parts(&text)?;
     let nonempty = |p: &Path| std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_some());
     for (part, present) in [
-        (Part::Zones, nonempty(&data_dir.join("zones"))),
+        (
+            Part::Zones,
+            ["zones", "geoip", "dnsbl"]
+                .iter()
+                .any(|d| nonempty(&data_dir.join(d))),
+        ),
         (Part::Users, data_dir.join("auth.json").exists()),
-        (Part::Apps, nonempty(&data_dir.join("apps"))),
         (Part::Dhcp, data_dir.join("dhcp/leases.json").exists()),
     ] {
         if present && !out.contains(&part) {
@@ -304,7 +306,7 @@ pub fn create(config_path: &Path, data_dir: &Path, opts: BackupOptions) -> Resul
     }
     let mut dirs = Vec::new();
     if want(Part::Zones) {
-        dirs.push("zones");
+        dirs.extend(["zones", "geoip", "dnsbl"]);
     }
     if want(Part::Filtering) && opts.filter_lists {
         dirs.push("filters");
@@ -331,57 +333,6 @@ pub fn create(config_path: &Path, data_dir: &Path, opts: BackupOptions) -> Resul
                 &format!("{dir}/{name}"),
                 &std::fs::read(&f).map_err(io)?,
             )?;
-        }
-    }
-    // The apps' configurations and files: `apps/<app>/<file>`.
-    let apps_dir = if want(Part::Apps) {
-        held.push(Part::Apps);
-        std::fs::read_dir(data_dir.join("apps")).ok()
-    } else {
-        None
-    };
-    if let Some(entries) = apps_dir {
-        let mut apps: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        apps.sort();
-        for app in apps {
-            let Some(app_name) = app.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if app_name.starts_with('.') {
-                continue;
-            }
-            // The folder itself, so apps without files are restored too.
-            let mut h = tar::Header::new_gnu();
-            h.set_entry_type(tar::EntryType::Directory);
-            h.set_size(0);
-            h.set_mode(0o700);
-            h.set_mtime(0);
-            tar.append_data(&mut h, format!("apps/{app_name}/"), std::io::empty())
-                .map_err(io)?;
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&app)
-                .map_err(io)?
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.is_file())
-                .collect();
-            files.sort();
-            for f in files {
-                let Some(name) = f.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                if name.ends_with(".tmp") || name.starts_with('.') {
-                    continue;
-                }
-                add(
-                    &mut tar,
-                    &format!("apps/{app_name}/{name}"),
-                    &std::fs::read(&f).map_err(io)?,
-                )?;
-            }
         }
     }
     held.sort();
@@ -412,14 +363,14 @@ fn allowed(path: &Path) -> bool {
         .collect();
     match parts.as_slice() {
         [MANIFEST] | [CONFIG] | ["auth.json"] | [QUERY_LOG] | ["dhcp", "leases.json"] => true,
-        ["zones" | "filters", f] => !f.contains('/') && !f.starts_with('.') && !f.is_empty(),
-        ["apps", app] => !app.starts_with('.') && !app.is_empty(),
-        ["apps", app, f] => {
-            !app.starts_with('.') && !app.is_empty() && !f.starts_with('.') && !f.is_empty()
+        ["zones" | "filters" | "geoip" | "dnsbl", f] => {
+            !f.contains('/') && !f.starts_with('.') && !f.is_empty()
         }
         _ => false,
     }
 }
+
+const OLD_APPS_NOTE: &str = "The backup holds settings of the old apps (Netronym 0.2.4 and earlier); they were skipped. Record types now take their settings from the configuration.";
 
 /// What a staged restore contains.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -431,14 +382,16 @@ pub struct Staged {
     pub zones: usize,
     pub users: bool,
     pub filter_lists: usize,
-    /// App folders.
-    pub apps: usize,
+    /// GeoIP databases and DNSBL files.
+    pub data_files: usize,
     pub query_log: bool,
     pub dhcp_leases: bool,
     /// The sections the backup holds.
     pub available: Vec<Part>,
     /// The sections that will be restored.
     pub parts: Vec<Part>,
+    /// What was left out of the restore.
+    pub notes: Vec<String>,
 }
 
 /// A backup archive, read and checked.
@@ -447,14 +400,15 @@ struct Archive {
     manifest_bytes: Vec<u8>,
     config: String,
     files: Vec<(PathBuf, Vec<u8>)>,
-    app_dirs: Vec<PathBuf>,
+    /// The backup holds the old apps' settings, which are skipped.
+    old_apps: bool,
 }
 
 impl Archive {
     fn read(archive: &[u8]) -> Result<Archive, String> {
         let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-        let mut app_dirs: Vec<PathBuf> = Vec::new();
         let mut total = 0u64;
+        let mut old_apps = false;
         let gz = flate2::read::GzDecoder::new(archive);
         let mut tar = tar::Archive::new(gz);
         for entry in tar
@@ -464,15 +418,14 @@ impl Archive {
             let mut entry = entry.map_err(|e| format!("damaged archive: {e}"))?;
             let path = entry.path().map_err(io)?.into_owned();
             match entry.header().entry_type() {
-                tar::EntryType::Directory => {
-                    if path.starts_with("apps") && path.components().count() == 2 && allowed(&path)
-                    {
-                        app_dirs.push(path);
-                    }
-                    continue;
-                }
+                tar::EntryType::Directory => continue,
                 tar::EntryType::Regular => {}
                 t => return Err(format!("unexpected {t:?} entry {}", path.display())),
+            }
+            // Backups of 0.2.4 and earlier hold the old apps' files; they are not restored.
+            if path.components().next() == Some(Component::Normal("apps".as_ref())) {
+                old_apps = true;
+                continue;
             }
             if !allowed(&path) {
                 return Err(format!("unexpected file in the backup: {}", path.display()));
@@ -497,8 +450,16 @@ impl Archive {
         };
         let manifest_bytes =
             take(&mut files, MANIFEST).ok_or("not a Netronym backup (no manifest.json)")?;
-        let manifest: Manifest =
+        let mut raw: serde_json::Value =
             serde_json::from_slice(&manifest_bytes).map_err(|e| format!("manifest.json: {e}"))?;
+        // Older manifests list an `apps` section, which is not a section any more.
+        if let Some(list) = raw.get_mut("parts").and_then(|p| p.as_array_mut()) {
+            let before = list.len();
+            list.retain(|p| p.as_str() != Some("apps"));
+            old_apps |= list.len() != before;
+        }
+        let manifest: Manifest =
+            serde_json::from_value(raw).map_err(|e| format!("manifest.json: {e}"))?;
         if manifest.format > FORMAT {
             return Err(format!(
                 "the backup was made by a newer Netronym ({})",
@@ -522,7 +483,7 @@ impl Archive {
             manifest_bytes,
             config,
             files,
-            app_dirs,
+            old_apps,
         })
     }
 
@@ -558,7 +519,7 @@ pub fn stage(
         manifest_bytes,
         config,
         mut files,
-        mut app_dirs,
+        old_apps,
     } = read;
     let wanted: Vec<Part> = available
         .iter()
@@ -591,7 +552,6 @@ pub fn stage(
             .map_err(|e| format!("the backed-up configuration does not load here: {e}"))?;
     }
     files.retain(|(p, _)| Part::of(p).is_some_and(|part| wanted.contains(&part)));
-    app_dirs.retain(|_| wanted.contains(&Part::Apps));
 
     let pending = data_dir.join(PENDING);
     if pending.exists() {
@@ -608,9 +568,6 @@ pub fn stage(
     for (p, d) in &files {
         write(p, d)?;
     }
-    for d in &app_dirs {
-        std::fs::create_dir_all(pending.join(d)).map_err(io)?;
-    }
     if config_changed {
         write(Path::new(CONFIG), merged.as_bytes())?;
     }
@@ -623,11 +580,16 @@ pub fn stage(
         zones: count("zones"),
         users: files.iter().any(|(p, _)| p == Path::new("auth.json")),
         filter_lists: count("filters"),
-        apps: app_dirs.len(),
+        data_files: count("geoip") + count("dnsbl"),
         query_log: files.iter().any(|(p, _)| p == Path::new(QUERY_LOG)),
         dhcp_leases: files.iter().any(|(p, _)| p.starts_with("dhcp")),
         available,
         parts: wanted,
+        notes: if old_apps {
+            vec![OLD_APPS_NOTE.into()]
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -719,8 +681,9 @@ pub fn apply_pending(config_path: &Path, data_dir: &Path) -> Result<bool, String
     for name in [
         "zones",
         "filters",
+        "geoip",
+        "dnsbl",
         "auth.json",
-        "apps",
         QUERY_LOG,
         "dhcp/leases.json",
     ] {
@@ -791,9 +754,10 @@ mod tests {
         std::fs::write(data.join("zones/a.test.json.tmp1"), "partial").unwrap_or_default();
         std::fs::write(data.join("filters/1.txt"), "||x^").unwrap_or_default();
         std::fs::write(data.join("auth.json"), "{\"version\":1}").unwrap_or_default();
-        std::fs::create_dir_all(data.join("apps/Split Horizon")).unwrap_or_default();
-        std::fs::create_dir_all(data.join("apps/Empty App")).unwrap_or_default();
-        std::fs::write(data.join("apps/Split Horizon/dnsApp.config"), "{}").unwrap_or_default();
+        std::fs::create_dir_all(data.join("geoip")).unwrap_or_default();
+        std::fs::create_dir_all(data.join("dnsbl")).unwrap_or_default();
+        std::fs::write(data.join("geoip/GeoLite2-City.mmdb"), "db").unwrap_or_default();
+        std::fs::write(data.join("dnsbl/l.txt"), "192.0.2.1\n").unwrap_or_default();
         let without = create(&cfg, &data, BackupOptions::default()).unwrap_or_default();
         let archive = create(
             &cfg,
@@ -815,7 +779,12 @@ mod tests {
         std::fs::write(data2.join("zones/old.test.json"), "{}").unwrap_or_default();
         let staged = stage(&archive, &cfg2, &data2, None, false).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            (staged.zones, staged.users, staged.filter_lists, staged.apps),
+            (
+                staged.zones,
+                staged.users,
+                staged.filter_lists,
+                staged.data_files
+            ),
             (1, true, 1, 2)
         );
         assert!(apply_pending(&cfg2, &data2).unwrap_or(false));
@@ -829,8 +798,14 @@ mod tests {
             "{restored}"
         );
         assert!(data2.join("zones/a.test.json").exists());
-        assert!(data2.join("apps/Split Horizon/dnsApp.config").exists());
-        assert!(data2.join("apps/Empty App").is_dir());
+        assert_eq!(
+            std::fs::read(data2.join("geoip/GeoLite2-City.mmdb")).unwrap(),
+            b"db"
+        );
+        assert_eq!(
+            std::fs::read_to_string(data2.join("dnsbl/l.txt")).unwrap(),
+            "192.0.2.1\n"
+        );
         assert!(!data2.join("zones/a.test.json.tmp1").exists());
         assert!(data2.join("zones.before-restore/old.test.json").exists());
         assert!(dst.path().join("netronym.toml.before-restore").exists());
@@ -961,6 +936,73 @@ mod tests {
             [Part::Zones, Part::Dhcp, Part::History]
         );
         assert!(Part::parse_list("everything").is_err());
+        assert!(
+            Part::parse_list("apps").is_err(),
+            "no apps section any more"
+        );
+    }
+
+    #[test]
+    fn an_old_backup_with_apps_restores_without_them() {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        let manifest = "{\"format\":1,\"netronym_version\":\"0.2.4\",\"created\":\"t\",\"parts\":[\"zones\",\"users\",\"apps\"]}";
+        for (name, data) in [
+            (CONFIG, "listen = []\n"),
+            ("zones/a.test.json", "{}"),
+            ("auth.json", "{\"version\":1}"),
+            ("apps/Failover/dnsApp.config", "{}"),
+            (MANIFEST, manifest),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_cksum();
+            tar.append_data(&mut h, name, data.as_bytes()).unwrap();
+        }
+        let archive = tar.into_inner().unwrap().finish().unwrap();
+        assert_eq!(
+            sections(&archive).unwrap(),
+            [Part::Zones, Part::Users],
+            "apps is dropped"
+        );
+
+        let dst = tempfile::tempdir().unwrap();
+        let cfg = dst.path().join("netronym.toml");
+        std::fs::write(&cfg, "# mine\n").unwrap();
+        let data = dst.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let staged = stage(&archive, &cfg, &data, None, false).unwrap();
+        assert_eq!((staged.zones, staged.users), (1, true));
+        assert_eq!(staged.parts, [Part::Zones, Part::Users]);
+        assert_eq!(staged.notes.len(), 1);
+        assert!(staged.notes[0].contains("old apps"), "{:?}", staged.notes);
+        assert!(apply_pending(&cfg, &data).unwrap());
+        assert!(data.join("zones/a.test.json").exists());
+        assert!(data.join("auth.json").exists());
+        assert!(!data.join("apps").exists(), "no app files are restored");
+
+        // A restore that leaves nothing else out has no note.
+        let plain = create(&cfg, &data, BackupOptions::default()).unwrap();
+        assert!(
+            stage(&plain, &cfg, &data, None, false)
+                .unwrap()
+                .notes
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn record_type_settings_belong_to_zones() {
+        for key in ["health_checks", "geoip", "dnsbl", "zone_aliases"] {
+            assert_eq!(Part::of_key(key), Some(Part::Zones), "{key}");
+        }
+        let text = "[health_checks]\n[geoip]\n[dnsbl]\n[zone_aliases]\n";
+        assert_eq!(config_parts(text).unwrap(), [Part::Zones]);
+        assert_eq!(Part::of(Path::new("geoip/x.mmdb")), Some(Part::Zones));
+        assert_eq!(Part::of(Path::new("dnsbl/x.txt")), Some(Part::Zones));
+        assert!(!allowed(Path::new("apps/Failover/dnsApp.config")));
     }
 
     #[test]
@@ -977,8 +1019,8 @@ mod tests {
         let archive = create(&cfg, &data, BackupOptions::default()).unwrap();
         assert_eq!(
             sections(&archive).unwrap().len(),
-            Part::CONFIG.len() + 1,
-            "all configuration sections and apps"
+            Part::CONFIG.len(),
+            "all configuration sections"
         );
 
         // Another server: only its DHCP settings are replaced.

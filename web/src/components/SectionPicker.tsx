@@ -9,12 +9,11 @@ export const SECTIONS: { value: Part; label: string; description: string }[] = [
   { value: "server", label: "Server", description: "Listeners, DNSSEC, cookies, TLS, rate limits" },
   { value: "resolving", label: "Resolving", description: "Recursion, forwarders, cache, ECS, outgoing proxy" },
   { value: "filtering", label: "Filtering", description: "Lists, rules, rewrites, blocked services, clients and groups" },
-  { value: "zones", label: "Zones", description: "Hosted zones, TSIG keys, default records" },
+  { value: "zones", label: "Zones", description: "Hosted zones, TSIG keys, default records, health checks, GeoIP, DNSBL lists and zone aliases, with the GeoIP and DNSBL files" },
   { value: "dhcp", label: "DHCP", description: "Scopes, reservations and leases" },
   { value: "web", label: "Web service", description: "Web UI settings, single sign-on, LDAP" },
   { value: "logging", label: "Logging", description: "Server log, query log and statistics settings, log export" },
   { value: "users", label: "Users", description: "Users, roles and API tokens" },
-  { value: "apps", label: "Record types", description: "Settings and files of the APP record types (DNS apps)" },
   { value: "history", label: "History", description: "The query log and statistics themselves" },
 ];
 

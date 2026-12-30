@@ -1,11 +1,11 @@
-import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Switch, Table, Text, Textarea, TextInput } from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Switch, Table, Tabs, Text, Textarea, TextInput } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useDisclosure } from "@mantine/hooks";
 import { IconSearch } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
@@ -13,6 +13,8 @@ import { confirmDelete, showError, showSaved } from "../../components/util";
 import { ListInput } from "../../components/ListInput";
 import { ForwarderQuickSelect } from "../../components/ForwarderQuickSelect";
 import { fwdData } from "../../components/forwarders";
+import { DnsblTab } from "./DnsblTab";
+import { ZoneAliasesTab } from "./ZoneAliasesTab";
 
 export const KINDS: { value: Schemas["Kind"]; label: string }[] = [
   { value: "primary", label: "Primary" },
@@ -115,7 +117,7 @@ function NewZoneModal({ opened, onClose }: { opened: boolean; onClose: () => voi
   );
 }
 
-export function ZonesPage() {
+function ZonesList() {
   const { t } = useTranslation();
   const { can } = useAuth();
   const zones = useQuery({ queryKey: ["zones"], queryFn: () => unwrap(api.GET("/zones")) });
@@ -142,18 +144,16 @@ export function ZonesPage() {
   const canDelete = can("zones", "delete");
   return (
     <>
-      <PageHeader
-        title={t("Zones")}
-        description={t("The zones this server answers for, and zones it forwards or transfers.")}
-        actions={can("zones", "modify") && <Button onClick={open}>{t("Add a zone")}</Button>}
-      />
       <Group mb="md" justify="space-between">
         <TextInput leftSection={<IconSearch size={16} />} placeholder={t("Search zones")} value={query} onChange={(e) => setQuery(e.currentTarget.value)} maw={360} />
-        {canDelete && selected.length > 0 && (
-          <Button color="red" variant="light" loading={removeMany.isPending} onClick={() => confirmDelete(t("{{n}} zones", { n: selected.length }), () => removeMany.mutate(selected))}>
-            {t("Delete {{n}} selected", { n: selected.length })}
-          </Button>
-        )}
+        <Group>
+          {canDelete && selected.length > 0 && (
+            <Button color="red" variant="light" loading={removeMany.isPending} onClick={() => confirmDelete(t("{{n}} zones", { n: selected.length }), () => removeMany.mutate(selected))}>
+              {t("Delete {{n}} selected", { n: selected.length })}
+            </Button>
+          )}
+          {can("zones", "modify") && <Button onClick={open}>{t("Add a zone")}</Button>}
+        </Group>
       </Group>
       <Table.ScrollContainer minWidth={720}>
         <Table striped highlightOnHover>
@@ -224,6 +224,33 @@ export function ZonesPage() {
         </Text>
       )}
       <NewZoneModal opened={opened} onClose={close} />
+    </>
+  );
+}
+
+export function ZonesPage() {
+  const { t } = useTranslation();
+  const [params, setParams] = useSearchParams();
+  const tab = ["aliases", "dnsbl"].includes(params.get("tab") ?? "") ? (params.get("tab") as string) : "zones";
+  return (
+    <>
+      <PageHeader title={t("Zones")} description={t("The zones this server answers for, and zones it forwards or transfers.")} />
+      <Tabs value={tab} onChange={(v) => setParams(v && v !== "zones" ? { tab: v } : {})} keepMounted={false}>
+        <Tabs.List mb="md">
+          <Tabs.Tab value="zones">{t("Zones")}</Tabs.Tab>
+          <Tabs.Tab value="aliases">{t("Aliases")}</Tabs.Tab>
+          <Tabs.Tab value="dnsbl">{t("DNSBL lists")}</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="zones">
+          <ZonesList />
+        </Tabs.Panel>
+        <Tabs.Panel value="aliases">
+          <ZoneAliasesTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="dnsbl">
+          <DnsblTab />
+        </Tabs.Panel>
+      </Tabs>
     </>
   );
 }

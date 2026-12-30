@@ -702,6 +702,10 @@ pub struct RecordOut {
     auto_ipv4_hint: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     auto_ipv6_hint: bool,
+    /// Built-in record kind of a Technitium APP record (`failover_address`, ...); absent when
+    /// unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
 }
 
 fn record_out(r: &ResourceRecord, info: &RecordInfo) -> RecordOut {
@@ -733,6 +737,13 @@ fn record_out(r: &ResourceRecord, info: &RecordInfo) -> RecordOut {
             .collect(),
         auto_ipv4_hint: info.auto_ipv4_hint,
         auto_ipv6_hint: info.auto_ipv6_hint,
+        kind: match &r.rdata {
+            netronym_proto::Rdata::App(a) => {
+                netronym_server::recordtypes::kind_of(&a.app_name, &a.class_path)
+                    .map(|k| k.id.to_string())
+            }
+            _ => None,
+        },
     }
 }
 

@@ -144,7 +144,7 @@ export function Layout() {
               {t("Server")}
             </Group>
           </Text>
-          {(can("settings") || can("apps")) && link({ to: "/settings", label: t("Settings"), icon: IconSettings })}
+          {can("settings") && link({ to: "/settings", label: t("Settings"), icon: IconSettings })}
           {can("settings") && link({ to: "/settings/backup", label: t("Backup and import"), icon: IconDatabaseExport })}
           {can("cache") && link({ to: "/cache", label: t("Cache"), icon: IconDatabase })}
           {link({ to: "/setup-guide", label: t("Setup guide"), icon: IconHelpCircle })}

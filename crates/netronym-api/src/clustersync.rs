@@ -1,9 +1,11 @@
 //! What a cluster shares besides zones, and keeping secondaries in step with the primary.
 //!
 //! Shared: the DNS settings in [`SHARED_KEYS`] (and the block page's texts), `[filtering]`,
-//! users, roles, per-zone access and API tokens, and the apps' configurations. Everything else
-//! in `netronym.toml` (listeners, TLS, the web service, DHCP, log folders, TSIG keys, zone
-//! defaults) stays each node's own.
+//! users, roles, per-zone access and API tokens. Everything else in `netronym.toml` (listeners,
+//! TLS, the web service, DHCP, notifications, log folders, TSIG keys, zone defaults) stays each
+//! node's own, and so do the GeoIP and DNSBL files: only the settings of the record types
+//! (`[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`) are shared. They are read
+//! without redaction, so health check URL secrets reach the secondaries.
 //!
 //! Secondaries send the primary a heartbeat every `heartbeat_interval_secs`; the answer names
 //! the nodes and the hash of the shared settings, which are fetched and applied (like a
@@ -37,6 +39,10 @@ pub const SHARED_KEYS: &[&str] = &[
     "default_records",
     "query_log",
     "statistics",
+    "health_checks",
+    "geoip",
+    "dnsbl",
+    "zone_aliases",
 ];
 /// `[block_page]` keys the cluster shares (the texts, not the listeners or certificates).
 pub const SHARED_BLOCK_PAGE: &[&str] = &["title", "heading", "message", "show_reason"];
@@ -44,20 +50,12 @@ pub const SHARED_BLOCK_PAGE: &[&str] = &["title", "heading", "message", "show_re
 /// How long a call to another node may take.
 pub const NODE_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct SharedApp {
-    pub name: String,
-    /// Its `dnsApp.config` (only configured apps are shared).
-    pub config: String,
-}
-
 /// The shared settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharedConfig {
     pub settings: serde_json::Map<String, Value>,
     pub filtering: Value,
     pub auth: SharedAuth,
-    pub apps: Vec<SharedApp>,
 }
 
 fn internal(e: impl std::fmt::Display) -> ApiError {
@@ -71,7 +69,7 @@ fn edit_err(e: netronym_server::reload::EditError) -> ApiError {
 /// This node's shared settings.
 pub async fn gather(state: &ApiState) -> ApiResult<SharedConfig> {
     let server = state.server()?;
-    let all = server.reloader.settings().map_err(edit_err)?;
+    let all = server.reloader.settings_raw().map_err(edit_err)?;
     let mut settings = serde_json::Map::new();
     for k in SHARED_KEYS {
         if let Some(v) = all.get(*k) {
@@ -92,23 +90,10 @@ pub async fn gather(state: &ApiState) -> ApiResult<SharedConfig> {
         .edit_filtering(|_| Ok(()))
         .map_err(edit_err)?;
     let filtering = serde_json::to_value(&section).map_err(internal)?;
-    let mut apps = Vec::new();
-    for a in server.apps.list().await {
-        if !(a.available && a.configured) {
-            continue;
-        }
-        if let Some(config) = server.apps.config(&a.name).await.ok().flatten() {
-            apps.push(SharedApp {
-                name: a.name,
-                config,
-            });
-        }
-    }
     Ok(SharedConfig {
         settings,
         filtering,
         auth: state.auth.export_shared(),
-        apps,
     })
 }
 
@@ -185,44 +170,15 @@ fn settings_patch(current: &Value, wanted: &serde_json::Map<String, Value>) -> V
     Value::Object(patch)
 }
 
-async fn apply_apps(server: &Server, wanted: &[SharedApp]) -> ApiResult<bool> {
-    let mut changed = false;
-    let local = server.apps.list().await;
-    for app in wanted {
-        if !local
-            .iter()
-            .any(|a| a.available && a.name.eq_ignore_ascii_case(&app.name))
-        {
-            tracing::warn!(app = %app.name, "the cluster's app is not in this build");
-            continue;
-        }
-        let current = server.apps.config(&app.name).await.ok().flatten();
-        if current.as_deref() != Some(app.config.as_str()) {
-            server
-                .apps
-                .set_config(&app.name, &app.config)
-                .await
-                .map_err(internal)?;
-            changed = true;
-        }
-    }
-    for a in local.iter().filter(|a| a.configured && a.available) {
-        if !wanted.iter().any(|w| w.name.eq_ignore_ascii_case(&a.name)) {
-            server.apps.clear_config(&a.name).await.map_err(internal)?;
-            changed = true;
-        }
-    }
-    Ok(changed)
-}
-
 /// Makes this node's shared settings `c`. Returns what changed.
 pub async fn apply(state: &ApiState, c: SharedConfig) -> ApiResult<Vec<&'static str>> {
     let server = state.server()?;
     let mut changed = Vec::new();
-    let current = server.reloader.settings().map_err(edit_err)?;
+    let current = server.reloader.settings_raw().map_err(edit_err)?;
     let patch = settings_patch(&current, &c.settings);
     if !is_empty_patch(&patch) {
         server.reloader.edit_settings(&patch).map_err(edit_err)?;
+        server.record_types.settle().await;
         changed.push("settings");
     }
     let section: netronym_server::filterlists::FilteringSection =
@@ -240,9 +196,6 @@ pub async fn apply(state: &ApiState, c: SharedConfig) -> ApiResult<Vec<&'static 
     }
     if state.auth.import_shared(c.auth).map_err(internal)? {
         changed.push("users");
-    }
-    if apply_apps(server, &c.apps).await? {
-        changed.push("apps");
     }
     Ok(changed)
 }

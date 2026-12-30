@@ -1,4 +1,4 @@
-// JSON with comments, as DNS app configurations and record data allow (`//` and `/* */`).
+// JSON with comments, as APP record data allows (`//` and `/* */`).
 
 /** The text without comments (outside strings); newlines are kept. A port of `util::strip_comments`. */
 export function stripJsonComments(text: string): string {

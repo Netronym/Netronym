@@ -13,7 +13,7 @@ netronym-server = { path = "../netronym-server" }
 netronym-stats = { path = "../netronym-stats" }
 netronym-api = { path = "../netronym-api" }
 netronym-import = { path = "../netronym-import" }
-netronym-apps = { path = "../netronym-apps" }
+netronym-recordtypes = { path = "../netronym-recordtypes" }
 netronym-zone = { path = "../netronym-zone" }
 netronym-resolver = { path = "../netronym-resolver" }
 netronym-proto = { path = "../netronym-proto" }

@@ -184,6 +184,8 @@ pub struct Env {
     pub pipeline: Arc<netronym_server::Pipeline>,
     pub zones: Arc<netronym_server::zones::ZoneManager>,
     pub token: String,
+    /// The server's data folder.
+    pub data_dir: std::path::PathBuf,
 }
 
 impl Env {
@@ -252,13 +254,15 @@ impl Env {
             filters.clone(),
             None,
         ));
-        let apps = Arc::new(netronym_server::apps::AppManager::new(
+        let record_types = Arc::new(netronym_server::recordtypes::RecordTypes::new(
             &config.data_dir,
-            netronym_apps::CATALOG,
+            netronym_recordtypes::FEATURES,
             &pipeline,
             netronym_proto::Name::parse("dns.test").unwrap(),
+            netronym_server::recordtypes::FeatureSettings::from_config(&config),
         ));
-        apps.load_all().await.unwrap();
+        record_types.load_all().await;
+        reloader.set_record_types(record_types.clone());
         let dhcp = Some(
             netronym_server::dhcp::DhcpService::new(
                 &config.dhcp,
@@ -280,7 +284,7 @@ impl Env {
                 zone_defaults: config.primary_zone_defaults(),
                 default_record_ttl: config.authoritative.default_record_ttl,
                 data_dir: config.data_dir.clone(),
-                apps,
+                record_types,
                 log_dir: config.log.dir.clone(),
                 dhcp: dhcp.clone(),
             },
@@ -292,6 +296,7 @@ impl Env {
             pipeline,
             zones: manager,
             token,
+            data_dir: config.data_dir.clone(),
         }
     }
 

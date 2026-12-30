@@ -12,7 +12,7 @@ members = [
     "crates/netronym-cluster",
     "crates/netronym-import",
     "crates/netronym-server",
-    "crates/netronym-apps",
+    "crates/netronym-recordtypes",
     "crates/netronym-api",
     "crates/netronymd",
 ]

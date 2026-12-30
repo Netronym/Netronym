@@ -325,7 +325,7 @@ export function ClusterPage() {
         <Stack>
           {s.role === "secondary" && (
             <Alert>
-              {t("This node is a secondary. Filtering, users and roles, apps, the shared DNS settings and the cluster's zones come from the primary; changes to them made here are sent to the primary. Listeners, TLS, the web service, DHCP and logging stay this node's own.")}
+              {t("This node is a secondary. Filtering, users and roles, zone aliases, DNSBL lists, health checks, GeoIP groups, the shared DNS settings and the cluster's zones come from the primary; changes to them made here are sent to the primary. Listeners, TLS, the web service, DHCP, notifications, GeoIP and DNSBL files and logging stay this node's own.")}
             </Alert>
           )}
           <Group gap="xl">

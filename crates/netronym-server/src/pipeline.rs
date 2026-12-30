@@ -13,7 +13,7 @@
 //! UPDATE is applied to primary and forwarder zones and forwarded by secondaries
 //! (`ProcessUpdateQueryAsync`). FWD answers are forwarded (`ProcessRecursiveQueryAsync` with
 //! conditional forwarders) and ANAME/ALIAS resolved (`ProcessANAMEAsync`). DNS apps hook in
-//! through [`apps`].
+//! through [`recordtypes`].
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -190,7 +190,7 @@ pub struct Pipeline {
     log_export: RwLock<Option<Arc<crate::logexport::LogExport>>>,
     custom_upstreams:
         std::sync::Mutex<HashMap<Vec<String>, Arc<crate::recursion::CustomUpstreams>>>,
-    apps: RwLock<Arc<apps::AppHooks>>,
+    feature_hooks: RwLock<Arc<recordtypes::FeatureHooks>>,
     special: crate::special::SpecialZones,
     live: RwLock<Arc<LiveSettings>>,
     clients: Arc<crate::clients::ClientDirectory>,
@@ -270,7 +270,7 @@ impl Pipeline {
             stats: OnceLock::new(),
             log_export: RwLock::new(None),
             custom_upstreams: std::sync::Mutex::new(HashMap::new()),
-            apps: RwLock::new(Arc::new(apps::AppHooks::default())),
+            feature_hooks: RwLock::new(Arc::new(recordtypes::FeatureHooks::default())),
             special,
             live: RwLock::new(Arc::new(live)),
             clients,
@@ -600,12 +600,12 @@ impl Pipeline {
         let ra = self.recursion_allowed(ctx);
         if let Ok((m, _)) = &parsed {
             match self.app_request_action(ctx, m).await {
-                apps::ControllerAction::Allow => {}
-                apps::ControllerAction::Drop => {
+                recordtypes::ControllerAction::Allow => {}
+                recordtypes::ControllerAction::Drop => {
                     self.record_query(ctx, m, None);
                     return None;
                 }
-                apps::ControllerAction::Refuse => {
+                recordtypes::ControllerAction::Refuse => {
                     let mut r = self.error(m, m.header.opcode, Rcode::REFUSED, ra, None);
                     r.header.cd = m.header.cd;
                     self.log_query(ctx, m, &r);
@@ -1538,7 +1538,7 @@ impl Pipeline {
         request: &Message,
         ra: bool,
     ) -> Option<Message> {
-        let mut response = self.authoritative_with_apps(ctx, request, ra).await?;
+        let mut response = self.authoritative_with_features(ctx, request, ra).await?;
         let qtype = request.question()?.qtype;
         // An app's answer is processed again, so a CNAME or ANAME
         // it returns is resolved; bounded in case apps keep answering with APP records.
@@ -2077,16 +2077,16 @@ fn formerr_from_raw(raw: &[u8], ra: bool) -> Option<Message> {
     })
 }
 
-pub mod apps;
 mod builtin;
 mod filter;
 pub(crate) mod meta;
-pub use apps::{
-    AppHooks, AppHost, AppRecord, AppRecordHandler, AuthoritativeHandler, ClassHooks,
-    ControllerAction, PostProcessor, QueryLogEntry, QueryLogger, RequestBlockingHandler,
+pub mod recordtypes;
+pub use filter::HookFuture;
+pub use recordtypes::{
+    AppRecord, AppRecordHandler, AuthoritativeHandler, ClassHooks, ControllerAction, FeatureHooks,
+    FeatureHost, PostProcessor, QueryLogEntry, QueryLogger, RequestBlockingHandler,
     RequestController,
 };
-pub use filter::HookFuture;
 
 #[cfg(test)]
 mod tests;

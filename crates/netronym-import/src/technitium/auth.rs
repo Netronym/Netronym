@@ -300,14 +300,14 @@ fn access(flags: u8) -> Vec<Access> {
     v
 }
 
-/// `PermissionSection` → Netronym's (allowed and blocked zones are filtering).
+/// `PermissionSection` → Netronym's (allowed and blocked zones are filtering). Technitium's
+/// section 6 (Apps) has no equivalent.
 fn section(s: u8) -> Option<Section> {
     Some(match s {
         1 => Section::Dashboard,
         2 => Section::Zones,
         3 => Section::Cache,
         4 | 5 => Section::Filtering,
-        6 => Section::Apps,
         7 => Section::DnsClient,
         8 => Section::Settings,
         9 => Section::Dhcp,
@@ -359,6 +359,9 @@ pub fn convert(c: &AuthConfig, t: &mut toml::Table, r: &mut Report) -> ImportedA
     let mut user_perms: BTreeMap<String, Permissions> = BTreeMap::new();
     for p in &c.permissions {
         let Some(s) = section(p.section) else {
+            if p.section == 6 && (!p.users.is_empty() || !p.groups.is_empty()) {
+                r.skipped(AREA, "Apps permission (no equivalent)");
+            }
             continue;
         };
         for (g, f) in &p.groups {

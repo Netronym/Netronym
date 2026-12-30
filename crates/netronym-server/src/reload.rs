@@ -9,7 +9,9 @@
 //! - `rate_limit`, `trusted_proxies`, `locally_served_zones`, `access`, `default_records`,
 //!   `[[tsig_key]]`, `runtime_clients`;
 //! - `query_log`, `statistics`, `log_export`, `[dhcp]` scopes (turning DHCP on or off needs a
-//!   restart), `[notifications]`.
+//!   restart), `[notifications]`;
+//! - `[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`: the record types reading them
+//!   restart (see `recordtypes.rs`).
 //!
 //! Every other setting needs a restart; a reload that changes one says which.
 //!
@@ -68,6 +70,7 @@ pub struct Reloader {
     filters: Arc<FilterService>,
     certificates: Option<Arc<Certificates>>,
     dhcp: std::sync::OnceLock<Arc<crate::dhcp::DhcpService>>,
+    records: std::sync::OnceLock<Arc<crate::recordtypes::RecordTypes>>,
     notifier: Arc<crate::notifications::Notifier>,
 }
 
@@ -152,6 +155,7 @@ impl Reloader {
             filters,
             certificates,
             dhcp: std::sync::OnceLock::new(),
+            records: std::sync::OnceLock::new(),
         }
     }
 
@@ -159,6 +163,12 @@ impl Reloader {
     pub fn set_dhcp(&self, dhcp: Arc<crate::dhcp::DhcpService>) {
         dhcp.set_notifier(self.notifier.clone());
         let _ = self.dhcp.set(dhcp);
+    }
+
+    /// Lets reloads reconfigure the record types (and lets them send notifications).
+    pub fn set_record_types(&self, records: Arc<crate::recordtypes::RecordTypes>) {
+        records.set_notifier(self.notifier.clone());
+        let _ = self.records.set(records);
     }
 
     /// Sends notifications with the `[notifications]` in use.
@@ -234,6 +244,18 @@ impl Reloader {
         if self.notifier.reconfigure(&new.notifications) {
             report.applied.push("notifications");
         }
+        if let Some(records) = self.records.get() {
+            let changed =
+                records.reconfigure(crate::recordtypes::FeatureSettings::from_config(&new));
+            if !changed.is_empty() {
+                report.applied.extend(changed);
+                // Reloads from the API wait for the restart themselves; others need a runtime.
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let records = records.clone();
+                    rt.spawn(async move { records.settle().await });
+                }
+            }
+        }
         if let Some(stats) = self.pipeline.stats() {
             let old = stats.settings();
             let wanted = new.stats_settings();
@@ -308,12 +330,17 @@ impl Reloader {
     /// The settings as written in the file, as JSON, without `[filtering]` (see
     /// [`Reloader::edit_filtering`]) and with secrets replaced by [`REDACTED`].
     pub fn settings(&self) -> Result<serde_json::Value, EditError> {
+        let mut v = self.settings_raw()?;
+        redact(&mut v);
+        Ok(v)
+    }
+
+    /// The same without redaction: for copying the settings to another node.
+    pub fn settings_raw(&self) -> Result<serde_json::Value, EditError> {
         let _current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let text = std::fs::read_to_string(&self.path)
             .map_err(|e| EditError::Io(format!("{}: {e}", self.path.display())))?;
-        let mut v = settings_json(&text)?;
-        redact(&mut v);
-        Ok(v)
+        settings_json(&text)
     }
 
     /// Applies an RFC 7386 JSON merge patch to the settings (objects merge, `null` removes a
@@ -323,6 +350,17 @@ impl Reloader {
     pub fn edit_settings(
         &self,
         patch: &serde_json::Value,
+    ) -> Result<(serde_json::Value, ReloadReport), EditError> {
+        self.edit_settings_if(patch, |_| Ok(()))
+    }
+
+    /// [`Reloader::edit_settings`], first calling `guard` with the settings as stored right
+    /// now (secrets included), inside the edit: an error from it changes nothing. It lets a
+    /// caller refuse an edit that was worked out from settings that have changed since.
+    pub fn edit_settings_if(
+        &self,
+        patch: &serde_json::Value,
+        guard: impl FnOnce(&serde_json::Value) -> Result<(), EditError>,
     ) -> Result<(serde_json::Value, ReloadReport), EditError> {
         if !patch.is_object() {
             return Err(EditError::Invalid(
@@ -339,23 +377,26 @@ impl Reloader {
             let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
             let text = std::fs::read_to_string(&self.path).map_err(io)?;
             let old = settings_json(&text)?;
+            guard(&old)?;
             let mut new = old.clone();
             merge_patch(&mut new, patch);
             restore_secrets(&mut new, &old);
+            restore_health_check_urls(&mut new, &old)?;
             let table: toml::Table =
                 serde_json::from_value(new).map_err(|e| EditError::Invalid(e.to_string()))?;
             let mut table = crate::tomledit::to_table(&table).map_err(EditError::Invalid)?;
-            crate::tomledit::as_array_of_tables(
-                &mut table,
-                &[
-                    "zone",
-                    "tsig_key",
-                    "default_records",
-                    "dhcp.scope",
-                    "notifications.channel",
-                    "runtime_clients.source",
-                ],
-            );
+            let arrays: Vec<&str> = [
+                "zone",
+                "tsig_key",
+                "default_records",
+                "dhcp.scope",
+                "notifications.channel",
+                "runtime_clients.source",
+            ]
+            .into_iter()
+            .chain(crate::recordtypes::TABLE_ARRAYS.iter().copied())
+            .collect();
+            crate::tomledit::as_array_of_tables(&mut table, &arrays);
             let mut doc: toml_edit::DocumentMut = text
                 .parse()
                 .map_err(|e| EditError::Io(format!("{}: {e}", self.path.display())))?;
@@ -458,6 +499,19 @@ fn redact(v: &mut serde_json::Value) {
                 if let Some(s) = c.get_mut(*key).filter(|s| s.is_string()) {
                     *s = REDACTED.into();
                 }
+            }
+        }
+    }
+    // Health check URLs may carry credentials or a token in the query.
+    if let Some(checks) = v
+        .pointer_mut("/health_checks/check")
+        .and_then(|c| c.as_array_mut())
+    {
+        for c in checks {
+            if let Some(u) = c.get_mut("url")
+                && let Some(shown) = u.as_str().and_then(crate::recordtypes::redact_url)
+            {
+                *u = shown.into();
             }
         }
     }
@@ -606,6 +660,66 @@ fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
             }
         }
     }
+}
+
+/// Puts back the credentials and query of health check URLs that still show [`REDACTED`], from
+/// the check of the same name (or the one `previous_name` says it was), when the URL still
+/// points to the same host. `previous_name` is removed (it is not a setting).
+fn restore_health_check_urls(
+    new: &mut serde_json::Value,
+    old: &serde_json::Value,
+) -> Result<(), EditError> {
+    let old_checks = old
+        .pointer("/health_checks/check")
+        .and_then(|c| c.as_array());
+    let Some(checks) = new
+        .pointer_mut("/health_checks/check")
+        .and_then(|c| c.as_array_mut())
+    else {
+        return Ok(());
+    };
+    for c in checks {
+        let Some(obj) = c.as_object_mut() else {
+            continue;
+        };
+        let previous = obj.remove("previous_name");
+        let name = obj
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let Some(url) = obj
+            .get("url")
+            .and_then(|u| u.as_str())
+            .filter(|u| u.contains(REDACTED))
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let was = previous
+            .as_ref()
+            .and_then(|p| p.as_str())
+            .unwrap_or(&name)
+            .to_string();
+        let old_url = old_checks.into_iter().flatten().find_map(|o| {
+            o.get("name")
+                .and_then(|n| n.as_str())
+                .filter(|n| n.eq_ignore_ascii_case(&was))
+                .and_then(|_| o.get("url")?.as_str())
+        });
+        let restored = crate::recordtypes::restore_url(&url, old_url.unwrap_or_default()).ok();
+        match restored {
+            Some(u) => {
+                obj.insert("url".into(), u.into());
+            }
+            None => {
+                return Err(EditError::Invalid(format!(
+                    "health check {name:?}: enter the URL's credentials and query again (the URL now points elsewhere)"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether a device name source keeps its secrets: same type, scheme, host and port of the
@@ -1191,5 +1305,126 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
         assert!(written.contains("password = \"hunter2\""), "{written}");
         assert!(written.contains("127.0.0.1:9051"), "{written}");
         assert_eq!(reloader.restart_pending(), ["proxy"]);
+    }
+
+    const CHECK_URL: &str = "https://user:pw@probe.example/health?token=abc";
+
+    /// The base file with a health check of `url`, loaded.
+    fn with_check(dir: &Path, url: &str) -> (Reloader, PathBuf) {
+        let path = dir.join("netronym.toml");
+        let (reloader, _pipeline) = setup(dir);
+        let text = format!(
+            "{BASE}\n[health_checks]\n[[health_checks.check]]\nname = \"web\"\ntype = \"https\"\nurl = \"{url}\"\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        reloader.reload().unwrap();
+        (reloader, path)
+    }
+
+    #[tokio::test]
+    async fn health_check_urls_are_hidden_and_kept_for_the_same_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reloader, path) = with_check(dir.path(), CHECK_URL);
+        let shown = reloader.settings().unwrap();
+        assert_eq!(
+            shown["health_checks"]["check"][0]["url"],
+            "https://********@probe.example/health?********"
+        );
+        assert!(!shown.to_string().contains("pw@") && !shown.to_string().contains("abc"));
+        assert!(
+            reloader
+                .settings_raw()
+                .unwrap()
+                .to_string()
+                .contains("user:pw@probe.example")
+        );
+
+        // The shown URL sent back unchanged keeps what it hides, whatever else changes.
+        let mut checks = shown["health_checks"]["check"].clone();
+        checks[0]["interval"] = 30.into();
+        reloader
+            .edit_settings(&serde_json::json!({"health_checks": {"check": checks.clone()}}))
+            .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains(CHECK_URL) && written.contains("interval = 30"),
+            "{written}"
+        );
+
+        // Another host does not get the secrets.
+        let mut elsewhere = checks.clone();
+        elsewhere[0]["url"] = "https://********@evil.example/health?********".into();
+        let e = reloader
+            .edit_settings(&serde_json::json!({"health_checks": {"check": elsewhere}}))
+            .unwrap_err();
+        assert!(
+            matches!(&e, EditError::Invalid(m) if m.contains("health check \"web\"") && m.contains("enter the URL's credentials")),
+            "{e}"
+        );
+        assert!(!e.to_string().contains("pw") && !e.to_string().contains("abc"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+
+        // A renamed check keeps them (previous_name says which one it was).
+        let mut renamed = checks.clone();
+        renamed[0]["name"] = "site".into();
+        renamed[0]["previous_name"] = "web".into();
+        reloader
+            .edit_settings(&serde_json::json!({"health_checks": {"check": renamed}}))
+            .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("name = \"site\"") && written.contains(CHECK_URL),
+            "{written}"
+        );
+        assert!(!written.contains("previous_name"));
+    }
+
+    #[tokio::test]
+    async fn zone_alias_changes_are_written_as_tables_and_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, pipeline) = setup(dir.path());
+        let types = Arc::new(crate::recordtypes::RecordTypes::new(
+            dir.path(),
+            &[],
+            &pipeline,
+            Name::root(),
+            crate::recordtypes::FeatureSettings::from_config(&reloader.config()),
+        ));
+        reloader.set_record_types(types);
+        let (_, report) = reloader
+            .edit_settings(&serde_json::json!({"zone_aliases": {"alias": [
+                {"name": "a.test", "zone": "example.com"}]}}))
+            .unwrap();
+        assert_eq!(report.applied, ["zone_aliases"]);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("[[zone_aliases.alias]]\nname = \"a.test\"\nzone = \"example.com\""),
+            "{written}"
+        );
+        assert_eq!(reloader.config().zone_aliases.alias.len(), 1);
+    }
+
+    #[test]
+    fn a_guard_sees_the_stored_settings_and_can_refuse_the_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, _pipeline) = setup(dir.path());
+        reloader
+            .edit_settings(&serde_json::json!({"udp_payload_size": 1400}))
+            .unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        // The guard looks at what is stored when the edit takes place, not at an earlier read.
+        let refused =
+            reloader.edit_settings_if(&serde_json::json!({"udp_payload_size": 1500}), |s| {
+                assert_eq!(s["udp_payload_size"], 1400);
+                Err(EditError::Conflict("changed".into()))
+            });
+        assert!(matches!(refused, Err(EditError::Conflict(_))));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        reloader
+            .edit_settings_if(&serde_json::json!({"udp_payload_size": 1500}), |_| Ok(()))
+            .unwrap();
+        assert_eq!(reloader.config().udp_payload_size, 1500);
     }
 }

@@ -365,16 +365,28 @@ fn main() -> ExitCode {
         pipeline.set_stats(stats.clone());
         pipeline.set_log_export(&config.log_export);
         let _runtime_clients = pipeline.clients().spawn(Arc::downgrade(&pipeline));
-        // Apps start before the listeners, so the first queries already see them.
-        let apps = Arc::new(netronym_server::apps::AppManager::new(
+        // Read before the folder is renamed: only to tell what has to be entered again.
+        let old_apps = netronym_server::recordtypes::read_old_app_settings(&config.data_dir.join("apps"));
+        match netronym_server::recordtypes::set_old_apps_aside(
             &config.data_dir,
-            netronym_apps::CATALOG,
+            jiff::Zoned::now().date(),
+        ) {
+            Ok(Some(to)) => tracing::warn!(
+                "{}",
+                netronym_server::recordtypes::old_apps_warning(&config.data_dir, &to, &old_apps)
+            ),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "the old apps folder could not be set aside"),
+        }
+        // The record types start before the listeners, so the first queries already see them.
+        let record_types = Arc::new(netronym_server::recordtypes::RecordTypes::new(
+            &config.data_dir,
+            netronym_recordtypes::FEATURES,
             &pipeline,
             config.server_domain(),
+            netronym_server::recordtypes::FeatureSettings::from_config(&config),
         ));
-        if let Err(e) = apps.load_all().await {
-            tracing::warn!(error = %e, "apps not loaded");
-        }
+        record_types.load_all().await;
         let _filter_lists = filters.spawn_updater(
             pipeline.recursor().http_settings(filters.store().max_size()),
         );
@@ -420,6 +432,7 @@ fn main() -> ExitCode {
             filters.clone(),
             certificates,
         ));
+        reloader.set_record_types(record_types.clone());
         let dhcp = if config.dhcp.enabled {
             let service = match netronym_server::dhcp::DhcpService::new(
                 &config.dhcp,
@@ -463,7 +476,7 @@ fn main() -> ExitCode {
             zone_defaults: config.primary_zone_defaults(),
             default_record_ttl: config.authoritative.default_record_ttl,
             data_dir: config.data_dir.clone(),
-            apps: apps.clone(),
+            record_types: record_types.clone(),
             log_dir: config.log.dir.clone(),
             dhcp: dhcp.as_ref().map(|d| d.service()),
         };

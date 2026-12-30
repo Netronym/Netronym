@@ -498,3 +498,18 @@ fn lease_templates() {
     );
     assert_eq!(note.event, "dhcp_lease");
 }
+
+#[test]
+fn every_event_is_offered_in_the_web_ui() {
+    let tsx = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/src/pages/settings/NotificationSettings.tsx"),
+    )
+    .unwrap();
+    for (code, label) in EVENTS {
+        assert!(
+            tsx.contains(&format!("[\"{code}\", \"{label}\"]")),
+            "{code} is missing in NotificationSettings.tsx"
+        );
+    }
+}

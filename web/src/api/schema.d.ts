@@ -134,114 +134,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/apps": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Every app of this build (all of them run), and folders this build has no app for. Needs
-         *     Apps view or Zones view.
-         */
-        get: operations["list_apps"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{name}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** One app. Needs Apps view or Zones view. */
-        get: operations["get_app"];
-        put?: never;
-        post?: never;
-        /**
-         * Resets an app: deletes its folder (configuration and files). An app of this build keeps
-         *     running with its defaults; the folder of an app not in this build is removed.
-         */
-        delete: operations["reset_app"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{name}/config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * The app's configuration (needs Apps modify: configurations can hold secrets, which are shown
-         *     as `********`; sending that back keeps the secret).
-         */
-        get: operations["get_config"];
-        /**
-         * Replaces the app's configuration. The app is restarted with it first; if it does not
-         *     start, nothing changes (400 with the app's error).
-         */
-        put: operations["set_config"];
-        post?: never;
-        /**
-         * Deletes the app's configuration (`dnsApp.config`; its files stay) and restarts it with its
-         *     default configuration.
-         */
-        delete: operations["clear_config"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{name}/files": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The files in the app's folder (besides its configuration). */
-        get: operations["list_files"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{name}/files/{file}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Downloads a file from the app's folder (needs Apps modify). */
-        get: operations["get_file"];
-        /**
-         * Stores a file in the app's folder (the body is the file), such as a MaxMind database for the
-         *     Geo apps, and restarts the app. Up to 256 MiB.
-         */
-        put: operations["put_file"];
-        post?: never;
-        /** Deletes a file from the app's folder and restarts the app. */
-        delete: operations["delete_file"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/cache": {
         parameters: {
             query?: never;
@@ -728,6 +620,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/dnsbl": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The DNSBL lists (`[[dnsbl.list]]`) and the files they can use. */
+        get: operations["get_dnsbl"];
+        /**
+         * Replaces the DNSBL lists. DNSBL records name lists; a list reads a file of this server's
+         *     `dnsbl` folder.
+         */
+        put: operations["put_dnsbl"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dnsbl/files/{file}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A DNSBL file's text. */
+        get: operations["get_dnsbl_file"];
+        /** Stores a DNSBL file (the body is its text; up to 32 MiB) and reloads the lists. */
+        put: operations["put_dnsbl_file"];
+        post?: never;
+        /** Deletes a DNSBL file (lists naming it then have no entries). */
+        delete: operations["delete_dnsbl_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filtering": {
         parameters: {
             query?: never;
@@ -1193,6 +1125,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/record-kinds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The built-in record kinds, whether each works, and the names record forms suggest. */
+        get: operations["get_record_kinds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/server/restart": {
         parameters: {
             query?: never;
@@ -1470,6 +1419,47 @@ export interface paths {
         /** Reads a device name source once (saved, or as edited) and reports what it gave. */
         post: operations["test_client_source"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/geoip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The MaxMind databases on this server and whether the Geo record kinds work. The files are
+         *     each server's own (a cluster does not copy them).
+         */
+        get: operations["get_geoip"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/geoip/files/{file}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Stores a MaxMind database (the body is the file, up to 256 MiB; it must read as a database of the kind its name says, else 400 and the stored file stays) and restarts the Geo record
+         *     kinds. Only the six MaxMind names are taken.
+         */
+        put: operations["put_geoip_file"];
+        post?: never;
+        /** Deletes a MaxMind database and restarts the Geo record kinds. */
+        delete: operations["delete_geoip_file"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1762,6 +1752,27 @@ export interface paths {
         put?: never;
         /** Generates a random TSIG key (not saved). */
         post: operations["tsig_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/zone-aliases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The zone aliases (`[[zone_aliases.alias]]`). */
+        get: operations["get_zone_aliases"];
+        /**
+         * Replaces the zone aliases: names under an alias are answered with the records of its zone
+         *     (hosted here or not). Answers 409 when the aliases changed while the request was checked.
+         */
+        put: operations["put_zone_aliases"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2165,37 +2176,6 @@ export interface components {
             ttl: number;
             type: string;
         };
-        AppConfig: {
-            /**
-             * @description The `dnsApp.config` text (usually JSON, in the app's own format); `null` when the
-             *     app has none.
-             */
-            config?: string | null;
-        };
-        /** @description A file in an app's folder (MaxMind databases and the like). */
-        AppFile: {
-            name: string;
-            /** Format: int64 */
-            size: number;
-        };
-        /** @description An app of this build (or a folder of one that is not). */
-        AppInfo: {
-            /** @description Compiled into this build (a folder without a matching app is not). */
-            available: boolean;
-            classes: components["schemas"]["ClassInfo"][];
-            /** @description A `dnsApp.config` exists (otherwise the app runs with its default configuration). */
-            configured: boolean;
-            /** @description The configuration the app runs with while it has no `dnsApp.config`. */
-            default_config?: string | null;
-            description: string;
-            /** @description Why the app is not running, if it failed to start. */
-            error?: string | null;
-            /** @description The app's name; for a folder of an app not in this build, the folder's name. */
-            name: string;
-            /** @description Not offered for new APP records in the web UI; existing records keep working. */
-            retired: boolean;
-            version: string;
-        };
         BackupSections: {
             /** @description The sections the backup holds. */
             available: components["schemas"]["Part"][];
@@ -2360,19 +2340,6 @@ export interface components {
              */
             traced: components["schemas"]["TracedRuleInfo"][];
         };
-        /** @description What a class does, for the API. */
-        ClassInfo: {
-            class_path: string;
-            /**
-             * @description Hook kinds: `request_controller`, `authoritative`, `blocking`, `post_processor`,
-             *     `query_logger`, `app_record`.
-             */
-            kinds: string[];
-            /** Format: int32 */
-            preference: number;
-            /** @description For APP record classes: a template of the record data. */
-            record_data_template?: string | null;
-        };
         /** @description What the query log knows about one client address. */
         ClientActivity: {
             /** Format: int64 */
@@ -2490,6 +2457,17 @@ export interface components {
             kind: string;
             name: string;
         };
+        /** @description A file in one of the data folders. */
+        DataFile: {
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            modified?: number | null;
+            name: string;
+            /** Format: int64 */
+            size: number;
+        };
         DeletedLogs: {
             /** @description Files deleted; today's file is emptied instead, as the server is writing it. */
             deleted: number;
@@ -2576,6 +2554,25 @@ export interface components {
             /** @description The response size, bytes. */
             size: number;
         };
+        /** @description The DNSBL lists and the files in `<data_dir>/dnsbl`. */
+        Dnsbl: {
+            files: components["schemas"]["DataFile"][];
+            lists: components["schemas"]["DnsblList"][];
+        };
+        DnsblList: {
+            enabled?: boolean;
+            /** @description A file in `<data_dir>/dnsbl/`. */
+            file: string;
+            /** @description Unique; DNSBL records name it. */
+            name: string;
+            /** @description The A answer for a listed entry (default 127.0.0.2). */
+            response_a?: string | null;
+            /** @description The TXT answer; `{ip}` and `{domain}` stand for the queried entry. */
+            response_txt?: string | null;
+            type: components["schemas"]["DnsblType"];
+        };
+        /** @enum {string} */
+        DnsblType: "ip" | "domain";
         DnssecResult: {
             /** @description What happened, for people (with the DS records after signing). */
             message: string;
@@ -2713,6 +2710,18 @@ export interface components {
             /** @description The value in hex (`:` or spaces allowed between bytes). */
             hex: string;
         };
+        GeoIpStatus: {
+            /** @description An ISP or ASN database is there (ASN matching). */
+            asn: boolean;
+            /** @description A City database is there, for the Distance kinds. */
+            city: boolean;
+            /** @description A Country (or City) database is there, for the Country and Continent kinds. */
+            country: boolean;
+            /** @description Why the Geo kinds do not work, if they do not. */
+            error?: string | null;
+            /** @description The databases in this server's `geoip` folder. */
+            files: components["schemas"]["DataFile"][];
+        };
         /** @description A group as configured. */
         GroupConfig: components["schemas"]["Policy"] & {
             /** @description A note for people. */
@@ -2726,6 +2735,12 @@ export interface components {
             /** @description Tags for `$ctag` rules, given to every member. */
             tags?: string[];
         };
+        HealthCheckName: {
+            name: string;
+            type: components["schemas"]["HealthCheckType"];
+        };
+        /** @enum {string} */
+        HealthCheckType: "ping" | "tcp" | "http" | "https";
         /** @description The process and the host it runs on. */
         HostInfo: {
             arch: string;
@@ -3264,7 +3279,7 @@ export interface components {
          * @description A section of a backup, restore or import.
          * @enum {string}
          */
-        Part: "server" | "resolving" | "filtering" | "zones" | "dhcp" | "web" | "logging" | "users" | "apps" | "history";
+        Part: "server" | "resolving" | "filtering" | "zones" | "dhcp" | "web" | "logging" | "users" | "history";
         PasswordChange: {
             current_password: string;
             new_password: string;
@@ -3441,6 +3456,28 @@ export interface components {
             rdata: string;
             type: string;
         };
+        /** @description One APP class Netronym implements, shown as a record type. */
+        RecordKindInfo: {
+            /** @description The `classPath` of records of this kind. */
+            class_path: string;
+            /** @description Why records of this kind do not work (the settings or files they need). */
+            error?: string | null;
+            /** @description Stable id (`failover_address`). */
+            id: string;
+            /**
+             * @description The settings section the kind reads: `health_checks`, `geoip`, `dnsbl` or
+             *     `zone_aliases`.
+             */
+            settings?: string | null;
+            /** @description The `appName` of records of this kind. */
+            technitium_app: string;
+            /** @description A template of the record data. */
+            template?: string | null;
+        };
+        RecordKinds: {
+            kinds: components["schemas"]["RecordKindInfo"][];
+            suggestions: components["schemas"]["RecordSuggestions"];
+        };
         RecordOut: {
             /** @description SVCB/HTTPS records: address hints filled in from the target's A/AAAA records here. */
             auto_ipv4_hint?: boolean;
@@ -3457,6 +3494,11 @@ export interface components {
             /** @description NS records: addresses of the name server kept with it (glue). */
             glue?: string[];
             /**
+             * @description Built-in record kind of a Technitium APP record (`failover_address`, ...); absent when
+             *     unknown.
+             */
+            kind?: string | null;
+            /**
              * Format: int64
              * @description When an answer last used it (Unix seconds); absent: not since the server started.
              */
@@ -3468,6 +3510,14 @@ export interface components {
             /** Format: int32 */
             ttl: number;
             type: string;
+        };
+        /** @description Names the record forms offer. */
+        RecordSuggestions: {
+            dnsbl_lists: string[];
+            geo_continent_groups: string[];
+            geo_country_groups: string[];
+            /** @description The health checks Failover records can name (the built-in ones until some are saved). */
+            health_checks: components["schemas"]["HealthCheckName"][];
         };
         RecordUpdate: {
             /** @description Its replacement (same type). */
@@ -3969,16 +4019,18 @@ export interface components {
         };
         /** @description What a staged restore contains. */
         Staged: {
-            /** @description App folders. */
-            apps: number;
             /** @description The sections the backup holds. */
             available: components["schemas"]["Part"][];
             /** @description When the backup was made. */
             created: string;
+            /** @description GeoIP databases and DNSBL files. */
+            data_files: number;
             dhcp_leases: boolean;
             filter_lists: number;
             /** @description The Netronym version that made it. */
             netronym_version: string;
+            /** @description What was left out of the restore. */
+            notes: string[];
             /** @description The sections that will be restored. */
             parts: components["schemas"]["Part"][];
             query_log: boolean;
@@ -4027,7 +4079,7 @@ export interface components {
         };
         /** @description What a sync changed. */
         SyncResult: {
-            /** @description `settings`, `filtering`, `users`, `apps`. */
+            /** @description `settings`, `filtering`, `users`. */
             changed: string[];
         };
         SystemStatus: {
@@ -4280,6 +4332,13 @@ export interface components {
         };
         ZoneAccessDoc: {
             access?: null | components["schemas"]["ZoneAccess"];
+        };
+        ZoneAlias: {
+            enabled?: boolean;
+            /** @description The alias domain. */
+            name: string;
+            /** @description The zone whose records the alias answers with (hosted here or not). */
+            zone: string;
         };
         ZoneDetails: components["schemas"]["ZoneSummary"] & {
             /** @description The kinds the zone can be converted to (`POST /zones/{zone}/convert`). */
@@ -4942,488 +5001,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserToken"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    list_apps: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppInfo"][];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    get_app: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppInfo"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    reset_app: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    get_config: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppConfig"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    set_config: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AppConfig"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppInfo"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    clear_config: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppInfo"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    list_files: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppFile"][];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    get_file: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-                file: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/octet-stream": number[];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    put_file: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-                /** @description Letters, digits, '.', '_', '-' */
-                file: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/octet-stream": number[];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppInfo"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    delete_file: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-                file: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppInfo"];
                 };
             };
             400: {
@@ -7005,6 +6582,242 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_dnsbl: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dnsbl"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_dnsbl: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DnsblList"][];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dnsbl"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_dnsbl_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_dnsbl_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Letters, digits, '.', '_', '-' */
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/plain": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataFile"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_dnsbl_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8901,6 +8714,41 @@ export interface operations {
             };
         };
     };
+    get_record_kinds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordKinds"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     restart: {
         parameters: {
             query?: never;
@@ -9475,7 +9323,7 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Back up only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+                 * @description Back up only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,
                  *     `history` (default: all).
                  */
                 parts?: string;
@@ -9700,6 +9548,144 @@ export interface operations {
             };
         };
     };
+    get_geoip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeoIpStatus"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_geoip_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description GeoIP2-Country.mmdb, GeoLite2-Country.mmdb, GeoIP2-City.mmdb, GeoLite2-City.mmdb, GeoIP2-ISP.mmdb or GeoLite2-ASN.mmdb */
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeoIpStatus"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_geoip_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeoIpStatus"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     import: {
         parameters: {
             query: {
@@ -9714,7 +9700,7 @@ export interface operations {
                  */
                 apply?: boolean;
                 /**
-                 * @description Import only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+                 * @description Import only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,
                  *     `history` (default: every
                  *     section the import has except `users`). The other sections stay as they are.
                  */
@@ -9849,7 +9835,7 @@ export interface operations {
                 /** @description Restart at once to apply it (default: at the next start). */
                 restart?: boolean;
                 /**
-                 * @description Restore only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+                 * @description Restore only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,
                  *     `history` (default:
                  *     every section the backup holds). The other sections stay as they are.
                  */
@@ -10453,6 +10439,96 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_zone_aliases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ZoneAlias"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_zone_aliases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ZoneAlias"][];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ZoneAlias"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

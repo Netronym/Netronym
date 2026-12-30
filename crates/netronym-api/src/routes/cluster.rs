@@ -1300,7 +1300,7 @@ async fn node_notify(State(s): State<Arc<ApiState>>, headers: HeaderMap) -> ApiR
 /// What a sync changed.
 #[derive(Serialize, ToSchema)]
 pub struct SyncResult {
-    /// `settings`, `filtering`, `users`, `apps`.
+    /// `settings`, `filtering`, `users`.
     changed: Vec<&'static str>,
 }
 

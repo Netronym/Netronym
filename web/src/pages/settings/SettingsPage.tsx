@@ -13,7 +13,8 @@ import { cleanList, ListInput } from "../../components/ListInput";
 import { ForwarderQuickSelect } from "../../components/ForwarderQuickSelect";
 import { NotificationSettings } from "./NotificationSettings";
 import { ClientSourceSettings } from "./ClientSourceSettings";
-import { RecordTypeSettings } from "./RecordTypeSettings";
+import { GeoIpSettings } from "./GeoIpSettings";
+import { HealthCheckSettings } from "./HealthCheckSettings";
 import { visibleTab } from "./tabs";
 import { useSearchParams } from "react-router";
 
@@ -402,7 +403,6 @@ export function SettingsPage() {
   const { t } = useTranslation();
   const { can } = useAuth();
   const qc = useQueryClient();
-  // Users who may only change record types (apps) see just that tab.
   const settingsAccess = can("settings");
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => unwrap(api.GET("/settings")) as Promise<Json>, enabled: settingsAccess });
   const [draft, setDraft] = useState<Json>({});
@@ -437,12 +437,12 @@ export function SettingsPage() {
   const sections = settingsAccess ? SECTIONS : [];
   // A `?tab=` (or a tab left behind) the user cannot see falls back to the first one they can.
   const tab = visibleTab(
-    [...sections.map((s) => s.id), ...(settingsAccess ? ["devices", "notifications"] : []), ...(can("apps") ? ["record-types"] : []), ...(settingsAccess ? ["advanced"] : [])],
+    [...sections.map((s) => s.id), ...(settingsAccess ? ["devices", "notifications", "health-checks", "geoip", "advanced"] : [])],
     picked,
   );
   return (
     <>
-      <PageHeader title={t("Settings")} description={settingsAccess ? t("Saved into netronym.toml, keeping its comments. Empty fields use the default.") : t("Settings of the APP record types.")} />
+      <PageHeader title={t("Settings")} description={t("Saved into netronym.toml, keeping its comments. Empty fields use the default.")} />
       {result && result.restart_needed.length > 0 && (
         <Alert color="orange" mb="md" title={t("Restart needed")}>
           <Group justify="space-between">
@@ -464,7 +464,8 @@ export function SettingsPage() {
           ))}
           {settingsAccess && <Tabs.Tab value="devices">{t("Device names")}</Tabs.Tab>}
           {settingsAccess && <Tabs.Tab value="notifications">{t("Notifications")}</Tabs.Tab>}
-          {can("apps") && <Tabs.Tab value="record-types">{t("Record types")}</Tabs.Tab>}
+          {settingsAccess && <Tabs.Tab value="health-checks">{t("Health checks")}</Tabs.Tab>}
+          {settingsAccess && <Tabs.Tab value="geoip">{t("GeoIP")}</Tabs.Tab>}
           {settingsAccess && <Tabs.Tab value="advanced">{t("Advanced")}</Tabs.Tab>}
         </Tabs.List>
         {sections.map((s) => (
@@ -511,11 +512,8 @@ export function SettingsPage() {
         ))}
         <Tabs.Panel value="devices">{settings.data && <ClientSourceSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
         <Tabs.Panel value="notifications">{settings.data && <NotificationSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
-        {can("apps") && (
-          <Tabs.Panel value="record-types">
-            <RecordTypeSettings />
-          </Tabs.Panel>
-        )}
+        <Tabs.Panel value="health-checks">{settings.data && <HealthCheckSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
+        <Tabs.Panel value="geoip">{settings.data && <GeoIpSettings settings={settings.data} modify={modify} onSave={(patch) => save.mutateAsync(patch)} />}</Tabs.Panel>
         <Tabs.Panel value="advanced">
           <Card withBorder maw={900}>
             <Title order={5}>{t("All settings as JSON")}</Title>

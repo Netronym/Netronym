@@ -27,6 +27,15 @@ pub const MAX_SESSION_TIMEOUT: u32 = 7 * 24 * 3600;
 pub const MIN_PASSWORD_LENGTH: usize = 8;
 const TOKEN_PREFIX: &str = "nrm_";
 
+/// The stored data from the file's bytes, without the permissions of sections that no longer
+/// exist (the flag says whether any were dropped).
+fn parse_auth(bytes: &[u8]) -> Result<(AuthData, bool), String> {
+    let mut v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let stripped = permissions::strip_removed_sections(&mut v);
+    let data = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    Ok((data, stripped))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     /// Lowercase.
@@ -363,10 +372,11 @@ impl Session {
 impl AuthStore {
     /// Opens `path`, creating the built-in roles when the file is new.
     pub fn open(path: &Path) -> Result<AuthStore, AuthError> {
-        let mut data: AuthData = match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| AuthError::Io(format!("{}: {e}", path.display())))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AuthData::default(),
+        let (mut data, stripped) = match std::fs::read(path) {
+            Ok(bytes) => {
+                parse_auth(&bytes).map_err(|e| AuthError::Io(format!("{}: {e}", path.display())))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (AuthData::default(), false),
             Err(e) => return Err(AuthError::Io(format!("{}: {e}", path.display()))),
         };
         if data.version > VERSION {
@@ -393,9 +403,13 @@ impl AuthStore {
         let store = AuthStore {
             path: path.to_path_buf(),
             data: Mutex::new(data),
-            dirty: AtomicBool::new(false),
+            // Dropped permissions are written with the next save.
+            dirty: AtomicBool::new(stripped),
             stamp: Mutex::new(file_stamp(path)),
         };
+        if stripped {
+            tracing::debug!(path = %path.display(), "permissions of removed sections dropped");
+        }
         Ok(store)
     }
 
@@ -435,9 +449,9 @@ impl AuthStore {
                 return false;
             }
         }
-        let mut disk: AuthData = match std::fs::read(&self.path)
+        let (mut disk, stripped) = match std::fs::read(&self.path)
             .map_err(|e| e.to_string())
-            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+            .and_then(|b| parse_auth(&b))
         {
             Ok(d) => d,
             Err(e) => {
@@ -463,6 +477,9 @@ impl AuthStore {
         }
         disk.version = VERSION;
         *g = disk;
+        if stripped {
+            self.dirty.store(true, Ordering::Release);
+        }
         *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) = now;
         tracing::info!(path = %self.path.display(), "authentication file changed on disk; reloaded");
         true
@@ -1597,6 +1614,37 @@ fn source_name(s: UserSource) -> &'static str {
 mod tests {
     use super::super::permissions::{Access, Section};
     use super::*;
+
+    /// An `auth.json` of the live shape: one user, the 4 built-in groups each with `apps`.
+    fn live_auth() -> serde_json::Value {
+        let groups: Vec<serde_json::Value> = permissions::builtin_groups()
+            .into_iter()
+            .map(|(name, description, perms)| {
+                let mut p = serde_json::to_value(perms).unwrap();
+                p["apps"] = serde_json::json!(["view", "modify"]);
+                serde_json::json!({"name": name, "description": description, "permissions": p})
+            })
+            .collect();
+        serde_json::json!({"version": 1, "users": [], "groups": groups, "sessions": []})
+    }
+
+    #[test]
+    fn a_stored_apps_permission_is_dropped_at_load() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("auth.json");
+        std::fs::write(&path, live_auth().to_string()).unwrap();
+        let s = AuthStore::open(&path).unwrap_or_else(|e| panic!("{e}"));
+        let groups = s.lock().groups.clone();
+        assert_eq!(groups.len(), 4);
+        for (g, (name, _, perms)) in groups.iter().zip(permissions::builtin_groups()) {
+            assert_eq!(g.name, name);
+            assert_eq!(g.permissions, perms, "{name}: the others are intact");
+        }
+        s.flush().unwrap_or_else(|e| panic!("{e}"));
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(!written.to_string().contains("apps"), "{written}");
+    }
 
     fn ip() -> IpAddr {
         "192.0.2.1".parse().unwrap_or(IpAddr::from([0, 0, 0, 0]))

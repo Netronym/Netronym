@@ -22,6 +22,10 @@ use crate::ApiState;
 use crate::auth::{Access, Auth, Section};
 use crate::backup::{self, Staged};
 use crate::error::{ApiError, ApiResult, ErrorBody};
+use netronym_server::recordtypes::{GEOIP_FILES, SettingsSection};
+
+/// The largest GeoIP database accepted.
+const MAX_GEOIP_FILE: usize = 256 << 20;
 
 pub fn router() -> OpenApiRouter<Arc<ApiState>> {
     let restore = OpenApiRouter::new()
@@ -29,6 +33,9 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(import))
         .routes(routes!(backup_sections))
         .layer(DefaultBodyLimit::max(backup::MAX_RESTORE_BYTES as usize));
+    let geoip_files = OpenApiRouter::new()
+        .routes(routes!(put_geoip_file, delete_geoip_file))
+        .layer(DefaultBodyLimit::max(MAX_GEOIP_FILE));
     OpenApiRouter::new()
         .routes(routes!(get_settings, patch_settings))
         .routes(routes!(get_backup))
@@ -37,6 +44,8 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(test_notification))
         .routes(routes!(client_sources_status))
         .routes(routes!(test_client_source))
+        .routes(routes!(get_geoip))
+        .merge(geoip_files)
         .merge(restore)
 }
 
@@ -88,6 +97,7 @@ async fn patch_settings(
     let (settings, report) = tokio::task::spawn_blocking(move || reloader.edit_settings(&patch))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))??;
+    s.server()?.record_types.settle().await;
     if !report.applied.is_empty() || !report.restart_needed.is_empty() {
         tracing::info!(
             user = %auth.0.username,
@@ -264,7 +274,7 @@ async fn test_client_source(
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct BackupQuery {
-    /// Back up only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+    /// Back up only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,
     /// `history` (default: all).
     #[serde(default)]
     parts: Option<String>,
@@ -367,7 +377,7 @@ pub struct RestoreQuery {
     /// Restart at once to apply it (default: at the next start).
     #[serde(default)]
     restart: bool,
-    /// Restore only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+    /// Restore only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,
     /// `history` (default:
     /// every section the backup holds). The other sections stay as they are.
     #[serde(default)]
@@ -441,7 +451,7 @@ pub struct ImportQuery {
     /// it has).
     #[serde(default)]
     apply: bool,
-    /// Import only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`, `apps`,
+    /// Import only these sections, comma separated: `server`, `resolving`, `filtering`, `zones`, `dhcp`, `web`, `logging`, `users`,
     /// `history` (default: every
     /// section the import has except `users`). The other sections stay as they are.
     #[serde(default)]
@@ -593,4 +603,136 @@ async fn restart(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Status
             "restarting is not available here",
         ))
     }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct GeoIpStatus {
+    /// The databases in this server's `geoip` folder.
+    files: Vec<super::recordkinds::DataFile>,
+    /// A Country (or City) database is there, for the Country and Continent kinds.
+    country: bool,
+    /// A City database is there, for the Distance kinds.
+    city: bool,
+    /// An ISP or ASN database is there (ASN matching).
+    asn: bool,
+    /// Why the Geo kinds do not work, if they do not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+async fn geoip_status(s: &ApiState) -> ApiResult<GeoIpStatus> {
+    let server = s.server()?;
+    let files = super::recordkinds::list_files(&server.data_dir.join("geoip"), |n| {
+        GEOIP_FILES.contains(&n)
+    });
+    let has = |names: &[&str]| files.iter().any(|f| names.contains(&f.name.as_str()));
+    Ok(GeoIpStatus {
+        country: has(&["GeoIP2-Country.mmdb", "GeoLite2-Country.mmdb"]),
+        city: has(&["GeoIP2-City.mmdb", "GeoLite2-City.mmdb"]),
+        asn: has(&["GeoIP2-ISP.mmdb", "GeoLite2-ASN.mmdb"]),
+        error: server
+            .record_types
+            .section_error(SettingsSection::GeoIp)
+            .await,
+        files,
+    })
+}
+
+fn geoip_name(file: &str) -> ApiResult<()> {
+    if GEOIP_FILES.contains(&file) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(format!(
+            "{file:?} is not a database name (one of {})",
+            GEOIP_FILES.join(", ")
+        )))
+    }
+}
+
+/// Checks that `bytes` is a MaxMind database of the kind `file` names (Country, City, ISP or
+/// ASN), so a bad upload never replaces a working one.
+fn check_geoip_database(file: &str, bytes: &[u8]) -> ApiResult<()> {
+    let reader = maxminddb::Reader::from_source(bytes)
+        .map_err(|e| ApiError::bad_request(format!("{file}: not a MaxMind database: {e}")))?;
+    let kind = reader.metadata().database_type.to_ascii_lowercase();
+    let want = ["country", "city", "isp", "asn"]
+        .into_iter()
+        .find(|k| file.to_ascii_lowercase().contains(k))
+        .unwrap_or_default();
+    if kind.contains(want) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(format!(
+            "{file} must be a {want} database, this one is {:?}",
+            reader.metadata().database_type
+        )))
+    }
+}
+
+/// The MaxMind databases on this server and whether the Geo record kinds work. The files are
+/// each server's own (a cluster does not copy them).
+#[utoipa::path(get, path = "/settings/geoip", tag = "settings",
+    responses((status = 200, body = GeoIpStatus), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn get_geoip(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<GeoIpStatus>> {
+    auth.require(Section::Settings, Access::View)?;
+    Ok(Json(geoip_status(&s).await?))
+}
+
+/// Stores a MaxMind database (the body is the file, up to 256 MiB; it must read as a database of the kind its name says, else 400 and the stored file stays) and restarts the Geo record
+/// kinds. Only the six MaxMind names are taken.
+#[utoipa::path(put, path = "/settings/geoip/files/{file}", tag = "settings",
+    params(("file" = String, Path, description = "GeoIP2-Country.mmdb, GeoLite2-Country.mmdb, GeoIP2-City.mmdb, GeoLite2-City.mmdb, GeoIP2-ISP.mmdb or GeoLite2-ASN.mmdb")),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    responses((status = 200, body = GeoIpStatus), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn put_geoip_file(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    axum::extract::Path(file): axum::extract::Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<GeoIpStatus>> {
+    auth.require(Section::Settings, Access::Modify)?;
+    geoip_name(&file)?;
+    let server = s.server()?;
+    check_geoip_database(&file, &body)?;
+    super::recordkinds::write_file(&server.data_dir.join("geoip"), &file, &body)?;
+    server
+        .record_types
+        .restart_section(SettingsSection::GeoIp)
+        .await;
+    tracing::info!(user = %auth.0.username, file, bytes = body.len(), "GeoIP database stored");
+    Ok(Json(geoip_status(&s).await?))
+}
+
+/// Deletes a MaxMind database and restarts the Geo record kinds.
+#[utoipa::path(delete, path = "/settings/geoip/files/{file}", tag = "settings",
+    params(("file" = String, Path)),
+    responses((status = 200, body = GeoIpStatus), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn delete_geoip_file(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    axum::extract::Path(file): axum::extract::Path<String>,
+) -> ApiResult<Json<GeoIpStatus>> {
+    auth.require(Section::Settings, Access::Modify)?;
+    geoip_name(&file)?;
+    let server = s.server()?;
+    match std::fs::remove_file(server.data_dir.join("geoip").join(&file)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ApiError::not_found(format!("no database {file:?}")));
+        }
+        Err(e) => return Err(ApiError::internal(format!("{file}: {e}"))),
+    }
+    server
+        .record_types
+        .restart_section(SettingsSection::GeoIp)
+        .await;
+    tracing::info!(user = %auth.0.username, file, "GeoIP database deleted");
+    Ok(Json(geoip_status(&s).await?))
 }

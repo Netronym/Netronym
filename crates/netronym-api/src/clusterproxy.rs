@@ -3,7 +3,8 @@
 //! request to the primary with the cluster token, naming the user; the primary checks that
 //! user's permissions. The secondary syncs before answering, so the change shows at once.
 //!
-//! Forwarded: changes under `/filtering`, `/admin/users`, `/admin/roles`, `/apps`, the
+//! Forwarded: changes under `/filtering`, `/admin/users`, `/admin/roles`, `PUT /zone-aliases`,
+//! `PUT /dnsbl` (the files stay each node's own), the
 //! account's password, two-factor and API tokens, deleting API tokens, the shared keys of
 //! `PATCH /settings` (the rest applies here), new primary and forwarder zones and changes to
 //! the cluster's zones. On the primary, the same changes tell the secondaries to sync.
@@ -31,7 +32,7 @@ const MAX_BODY: usize = 64 << 20;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Kind {
-    /// Shared settings (users, filtering, apps).
+    /// Shared settings (users, filtering, zone aliases, DNSBL lists).
     Shared,
     /// `PATCH /settings`.
     Settings,
@@ -61,16 +62,21 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn classify(state: &ApiState, cs: &ClusterState, method: &Method, path: &str) -> Kind {
+/// Whether a change to `path` is a change to what the cluster shares (besides settings and
+/// zones). DNSBL files and GeoIP databases stay each node's own.
+fn is_shared_path(method: &Method, path: &str) -> bool {
     let under = |p: &str| path == p || path.starts_with(&format!("{p}/"));
-    if under("/filtering")
+    under("/filtering")
         || under("/admin/users")
         || under("/admin/roles")
-        || under("/apps")
+        || (*method == Method::PUT && matches!(path, "/zone-aliases" | "/dnsbl"))
         || path == "/session/password"
         || under("/session/totp")
         || under("/session/tokens")
-    {
+}
+
+fn classify(state: &ApiState, cs: &ClusterState, method: &Method, path: &str) -> Kind {
+    if is_shared_path(method, path) {
         return Kind::Shared;
     }
     if *method == Method::DELETE
@@ -342,6 +348,24 @@ mod tests {
             Value::Object(local),
             json!({"listen": ["127.0.0.1:53"], "block_page": {"enabled": true}})
         );
+    }
+
+    #[test]
+    fn zone_aliases_and_dnsbl_lists_are_forwarded_but_not_files() {
+        for (m, p, shared) in [
+            (Method::PUT, "/zone-aliases", true),
+            (Method::PUT, "/dnsbl", true),
+            (Method::PUT, "/dnsbl/files/ip.txt", false),
+            (Method::DELETE, "/dnsbl/files/ip.txt", false),
+            (
+                Method::PUT,
+                "/settings/geoip/files/GeoLite2-City.mmdb",
+                false,
+            ),
+            (Method::PUT, "/filtering/rules", true),
+        ] {
+            assert_eq!(is_shared_path(&m, p), shared, "{m} {p}");
+        }
     }
 
     #[test]

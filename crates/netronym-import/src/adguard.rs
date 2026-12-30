@@ -1109,7 +1109,7 @@ pub fn import(
         report: r,
         zones,
         auth,
-        apps: Vec::new(),
+        files: Vec::new(),
     })
 }
 

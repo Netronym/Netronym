@@ -4,8 +4,8 @@ Netronym imports a Technitium DNS Server, AdGuard Home or Pi-hole installation f
 The import runs offline (the old server can keep running until you switch) and writes:
 
 - `netronym.toml`, the configuration (`/etc/netronym/netronym.toml`, or `-c FILE`);
-- the zones, users, API tokens and app data in the data folder (`/var/lib/netronym`, or
-  `--data-dir DIR`);
+- the zones, users, API tokens and data files (GeoIP databases, DNSBL lists) in the data
+  folder (`/var/lib/netronym`, or `--data-dir DIR`);
 - `import-report.txt` next to the configuration: every setting **mapped**, **approximated**
   (carried over with a different shape or meaning) or **skipped**, with what to do about it.
 
@@ -32,7 +32,7 @@ writes as `netronymd --check` would, so a server started on it starts.
    shell): *Backup and import → Import from another server*. Pick the source and upload its
    file, then press *Preview* to see what carries over (mapped, approximated, skipped). Then
    tick the sections to bring in: server, resolving, filtering, zones, DHCP, web, logging,
-   users, apps, history. The sections you leave out keep this server's settings. Users are left
+   users, history. The sections you leave out keep this server's settings. Users are left
    out by default so your login keeps working. *Keep this server's listening addresses and
    ports* is on by default, since the old server's ports may not be published or free here.
    The import is applied when Netronym restarts. The same is available as
@@ -81,7 +81,7 @@ with Argon2id at the first login.
 
 Almost everything carries over: settings, every zone kind with its options, records, comments,
 disabled flags, history and DNSSEC keys. Users, roles, two-factor secrets and API tokens carry
-over too, along with DHCP scopes, the apps Netronym has, and the logging settings.
+over too, along with DHCP scopes, the record types Netronym has built in, and the logging settings.
 
 - **Blocking:**
   - Allowed and blocked zones become custom rules.
@@ -89,10 +89,17 @@ over too, along with DHCP scopes, the apps Netronym has, and the logging setting
   - Advanced Blocking groups become filtering groups, with their networks; Blocked Services and
     Safe Search follow the networks into the same groups.
   - Drop Requests becomes `[access]`.
-- **Apps Netronym has built in** (Split Horizon, Geo, Failover, Weighted Round Robin, Zone
-  Alias, Auto PTR, NO DATA, Wild IP, What Is My DNS, DNS Block List) keep their `dnsApp.config` and
-  data files and run without being installed. Existing Split Horizon and Auto PTR records keep
-  answering; for new set-ups use rewrites per group or client and the automatic PTR option.
+- **Apps Netronym has built in as record types** (Failover, Geo Country, Geo Continent, Geo
+  Distance, Weighted Round Robin, Wild IP, What Is My DNS, NO DATA, DNS Block List) work with
+  your existing APP records without being installed. Their settings become `netronym.toml`
+  sections: Failover's health checks `[health_checks]`, the Geo groups `[geoip]` (the MaxMind
+  files go to `geoip/`), DNSBL `[dnsbl]` (the list files go to `dnsbl/`), and Zone Alias
+  `[zone_aliases]`. Failover's e-mail alerts and web hooks become notification channels (an
+  existing channel with the same server, port, security, recipients and user is reused) and
+  the events `health_check_down` and `health_check_up`. **Split Horizon and Auto PTR are not
+  supported**: their settings are not imported, and their APP records are kept as "Technitium
+  APP record (unknown)" and answer SERVFAIL (use rewrites per group or client, and the
+  automatic PTR option). Technitium's Apps permission has no equivalent.
   Apps that became settings (DNS64, rebinding protection, NXDOMAIN override, AAAA filtering,
   the block page, query logging) set those settings.
 - **Not carried over:**
@@ -141,8 +148,8 @@ don't join Technitium clusters.
   their networks belong to; Drop Requests becomes `[access]`; the query log apps set the
   built-in query log's retention (earlier entries stay in their database). Groups by
   listener address are reported (Netronym picks groups by client); DoT/DoH host names become
-  ClientIDs. Regex list URLs and per-list blocking answers are reported. Apps Netronym has
-  built in keep their configuration.
+  ClientIDs. Regex list URLs and per-list blocking answers are reported. The built-in record
+  type apps become settings sections (see above).
 - DHCP: scopes keep every option; current dynamic leases are not imported (clients renew
   them). An address reserved for two MAC addresses keeps its first reservation.
 - Not carried over: outgoing source addresses, the UDP socket pool, update checks, the

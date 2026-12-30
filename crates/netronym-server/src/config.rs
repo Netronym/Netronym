@@ -89,6 +89,12 @@
 //! [notifications]                      # [[notifications.channel]] (smtp, gotify, ntfy, webhook,
 //!                                      #   discord, slack, mattermost, telegram), events (server
 //!                                      #   messages), templates (DHCP leases); see notifications.rs
+//! [health_checks]                      # [[health_checks.check]], [[health_checks.maintenance]]: Failover
+//!                                      #   records use these; see recordtypes/settings.rs
+//! [geoip]                              # [[geoip.country_group]], [[geoip.continent_group]]: Geo
+//!                                      #   records; the databases are in <data_dir>/geoip
+//! [dnsbl]                              # [[dnsbl.list]]: DNSBL records; the files are in <data_dir>/dnsbl
+//! [zone_aliases]                       # [[zone_aliases.alias]]: names answered with another zone's records
 //! [log]                                # the server log: dir = "/var/log/netronym" (daily files
 //!                                      #   netronym.YYYY-MM-DD.log), max_files = 30, level = "info"
 //! ipv4 = [{ prefix = 32, udp = 600, tcp = 600 }, { prefix = 24, udp = 6000, tcp = 6000 }]
@@ -585,6 +591,18 @@ pub struct Config {
     /// Notification channels, and the server messages that use them (see `notifications.rs`).
     #[serde(default)]
     pub notifications: crate::notifications::NotificationsConfig,
+    /// Health checks of Failover records and the networks under maintenance.
+    #[serde(default)]
+    pub health_checks: crate::recordtypes::HealthChecksConfig,
+    /// Groups of Geo records (the databases are in `<data_dir>/geoip`).
+    #[serde(default)]
+    pub geoip: crate::recordtypes::GeoIpConfig,
+    /// DNSBL record lists (the files are in `<data_dir>/dnsbl`).
+    #[serde(default)]
+    pub dnsbl: crate::recordtypes::DnsblConfig,
+    /// Names answered with another zone's records.
+    #[serde(default)]
+    pub zone_aliases: crate::recordtypes::ZoneAliasesConfig,
     /// DNS-over-TLS listeners.
     #[serde(default, deserialize_with = "crate::listenaddr::deserialize")]
     pub dot_listen: Vec<SocketAddr>,
@@ -1302,6 +1320,10 @@ impl Config {
         cfg.notifications
             .validate(&cfg.dhcp.scopes)
             .map_err(ConfigError::Invalid)?;
+        cfg.health_checks.validate().map_err(ConfigError::Invalid)?;
+        cfg.geoip.validate().map_err(ConfigError::Invalid)?;
+        cfg.dnsbl.validate().map_err(ConfigError::Invalid)?;
+        cfg.zone_aliases.validate().map_err(ConfigError::Invalid)?;
         if let Some(d) = &mut cfg.log.dir
             && d.is_relative()
         {

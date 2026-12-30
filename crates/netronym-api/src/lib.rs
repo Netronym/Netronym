@@ -62,8 +62,8 @@ pub struct Server {
     pub default_record_ttl: u32,
     /// Server state (zone store, users, filter lists).
     pub data_dir: std::path::PathBuf,
-    /// The DNS apps of this build.
-    pub apps: Arc<netronym_server::apps::AppManager>,
+    /// The built-in record types and zone aliases.
+    pub record_types: Arc<netronym_server::recordtypes::RecordTypes>,
     /// The server's log files (`[log] dir`), when written.
     pub log_dir: Option<std::path::PathBuf>,
     /// The DHCP server, when running.
@@ -419,11 +419,10 @@ where
     tags(
         (name = "session", description = "Status, first-run setup, login sessions and API tokens"),
         (name = "filtering", description = "Allow and block lists, custom rules, DNS rewrites, groups, clients, blocked services and safe search"),
-        (name = "zones", description = "Hosted zones, records, zone files, refresh and DNSSEC"),
+        (name = "zones", description = "Hosted zones, records, zone files, refresh and DNSSEC; the record kinds, zone aliases and DNSBL lists"),
         (name = "settings", description = "Server settings (netronym.toml), backup and restore, restart"),
         (name = "tools", description = "DNS client and TSIG key generation"),
         (name = "administration", description = "Users, roles and sessions"),
-        (name = "apps", description = "DNS apps compiled into this build (always running): status, configuration (`dnsApp.config`) and files"),
         (name = "dhcp", description = "DHCP scopes and leases"),
         (name = "system", description = "System information, messages that need attention, Prometheus metrics"),
         (name = "cache", description = "The resolver cache: browse, remove a name, flush"),
@@ -454,7 +453,7 @@ fn api_router() -> OpenApiRouter<Arc<ApiState>> {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(routes::session::router())
         .merge(routes::admin::router())
-        .merge(routes::apps::router())
+        .merge(routes::recordkinds::router())
         .merge(routes::filtering::router())
         .merge(routes::zones::router())
         .merge(routes::settings::router())

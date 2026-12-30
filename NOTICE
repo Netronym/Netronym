@@ -7,7 +7,7 @@ the following GPL-3.0 projects, translated to Rust and modified:
   Technitium DNS Server  - https://github.com/TechnitiumSoftware/DnsServer
   Technitium Library     - https://github.com/TechnitiumSoftware/TechnitiumLibrary
   Copyright (C) Shreyas Zare (shreyas@technitium.com)
-    The DNS protocol, resolver, cache, zones, DNSSEC, DHCP, clustering and apps.
+    The DNS protocol, resolver, cache, zones, DNSSEC, DHCP, clustering and record types.
 
   AdGuard Home           - https://github.com/AdguardTeam/AdGuardHome
   urlfilter              - https://github.com/AdguardTeam/urlfilter

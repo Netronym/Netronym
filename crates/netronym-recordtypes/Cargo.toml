@@ -1,0 +1,40 @@
+[package]
+name = "netronym-recordtypes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Netronym's built-in APP record types and zone aliases (Technitium-compatible)"
+
+[dependencies]
+netronym-server = { path = "../netronym-server" }
+netronym-proto = { path = "../netronym-proto" }
+netronym-client = { path = "../netronym-client" }
+serde.workspace = true
+serde_json.workspace = true
+tracing = "0.1"
+getrandom = "0.4"
+tokio = { version = "1", features = ["rt", "net", "time", "macros"] }
+jiff = { version = "0.2", optional = true }
+maxminddb = { version = "0.34.1", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+netronym-zone = { path = "../netronym-zone" }
+tempfile = "3"
+
+[features]
+default = ["dns-block-list", "failover", "geo", "no-data", "weighted-round-robin", "what-is-my-dns", "wild-ip", "zone-alias"]
+dns-block-list = []
+failover = ["dep:jiff"]
+geo = ["dep:maxminddb"]
+no-data = []
+weighted-round-robin = []
+what-is-my-dns = []
+wild-ip = []
+zone-alias = []
+
+[lints]
+workspace = true

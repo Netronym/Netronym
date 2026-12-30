@@ -74,7 +74,8 @@ test("administration: roles, users, zone access", async ({ page }) => {
   await expect(main.getByRole("checkbox", { name: "erin: View" })).toBeChecked();
   await expect(main.getByRole("checkbox", { name: "erin: Modify" })).not.toBeChecked();
   await main.getByRole("button", { name: "Save access" }).click();
-  await expect(page.getByText("Saved")).toBeVisible();
+  // The role's and the user's notifications may still be open.
+  await expect(page.getByText("Saved").last()).toBeVisible();
 
   // Sessions lists the administrator's own login.
   await page.getByRole("link", { name: "Sessions" }).click();

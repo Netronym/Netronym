@@ -41,9 +41,10 @@ Pi-hole installations.
   - custom rules, DNS rewrites and hosts files;
   - blocked services with pause schedules, and safe search;
   - DNS64, rebinding protection, AAAA filtering and a block page.
-- **Technitium-compatible APP record types**, always on (set up under Settings → Record types):
-  Geo, Failover, Weighted Round Robin, Zone Alias, DNS Block List (RFC 5782), Wild IP and others;
-  Split Horizon and Auto PTR records keep working.
+- **Technitium-compatible built-in record types** (failover with health checks, geo, weighted
+  round robin, DNSBL, wild IP and others), always on; health checks and GeoIP are under Settings,
+  zone aliases and DNSBL lists on the Zones page. Records of other APP classes (such as Split
+  Horizon) are kept, but answer SERVFAIL.
 - **More:**
   - DHCP with DNS registration;
   - a query log and statistics;

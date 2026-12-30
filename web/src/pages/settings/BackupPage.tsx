@@ -14,9 +14,10 @@ const ALL: Part[] = SECTIONS.map((s) => s.value);
 
 function stagedMessage(t: TFunction, restartNeeded: boolean, s: Schemas["Staged"], what: string) {
   const parts = s.parts.join(", ");
-  return restartNeeded
+  const message = restartNeeded
     ? t("The {{what}} is staged ({{parts}}) and is applied when netronymd next starts.", { what, parts })
     : t("Applying the {{what}} ({{parts}}); netronymd is restarting.", { what, parts });
+  return [message, ...s.notes].join(" ");
 }
 
 function ExportCard({ allowed }: { allowed: boolean }) {

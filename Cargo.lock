@@ -1721,12 +1721,13 @@ dependencies = [
  "hyper-util",
  "jiff",
  "ldap3",
- "netronym-apps",
+ "maxminddb",
  "netronym-client",
  "netronym-cluster",
  "netronym-dhcp",
  "netronym-filter",
  "netronym-proto",
+ "netronym-recordtypes",
  "netronym-server",
  "netronym-stats",
  "netronym-zone",
@@ -1750,25 +1751,6 @@ dependencies = [
  "url",
  "utoipa",
  "utoipa-axum",
-]
-
-[[package]]
-name = "netronym-apps"
-version = "0.2.4"
-dependencies = [
- "getrandom 0.4.4",
- "jiff",
- "lettre",
- "maxminddb",
- "netronym-client",
- "netronym-proto",
- "netronym-server",
- "netronym-zone",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -1871,11 +1853,11 @@ dependencies = [
  "flate2",
  "jiff",
  "netronym-api",
- "netronym-apps",
  "netronym-client",
  "netronym-dnssec",
  "netronym-filter",
  "netronym-proto",
+ "netronym-recordtypes",
  "netronym-server",
  "netronym-zone",
  "regex",
@@ -1906,6 +1888,24 @@ dependencies = [
  "sha1",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "netronym-recordtypes"
+version = "0.2.4"
+dependencies = [
+ "getrandom 0.4.4",
+ "jiff",
+ "maxminddb",
+ "netronym-client",
+ "netronym-proto",
+ "netronym-server",
+ "netronym-zone",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2006,10 +2006,10 @@ dependencies = [
  "libmimalloc-sys",
  "mimalloc",
  "netronym-api",
- "netronym-apps",
  "netronym-client",
  "netronym-import",
  "netronym-proto",
+ "netronym-recordtypes",
  "netronym-resolver",
  "netronym-server",
  "netronym-stats",

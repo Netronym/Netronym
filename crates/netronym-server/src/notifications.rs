@@ -65,6 +65,8 @@ pub const EVENTS: &[(&str, &str)] = &[
         "trust_anchor_refresh_failed",
         "The root trust anchor refresh failed",
     ),
+    ("health_check_down", "A health check failed"),
+    ("health_check_up", "A health check passed again"),
 ];
 
 pub const DEFAULT_DHCP_TITLE: &str = "{KIND} in DHCP scope {SCOPE_NAME}";
