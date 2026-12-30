@@ -1,10 +1,12 @@
 # Netronym
 
-[![CI](https://github.com/Netronym/Netronym/actions/workflows/ci.yml/badge.svg)](https://github.com/Netronym/Netronym/actions/workflows/ci.yml)
+[![CI](https://github.com/Netronym/Netronym/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Netronym/Netronym/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Netronym/Netronym/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/Netronym/Netronym/security/code-scanning?query=branch%3Amain)
 [![Release](https://img.shields.io/github/v/release/Netronym/Netronym?sort=semver)](https://github.com/Netronym/Netronym/releases/latest)
 [![Container image](https://img.shields.io/badge/image-ghcr.io%2Fnetronym%2Fnetronym-blue?logo=podman)](https://github.com/Netronym/Netronym/pkgs/container/netronym)
 [![License: GPL-3.0-or-later](https://img.shields.io/github/license/Netronym/Netronym)](LICENSE)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange?logo=rust)](https://www.rust-lang.org)
+[![Dependabot](https://img.shields.io/badge/dependabot-enabled-025e8c?logo=dependabot)](https://github.com/Netronym/Netronym/pulls?q=is%3Apr+author%3Aapp%2Fdependabot)
 
 A DNS server for home and office networks. It serves your own zones, resolves everything else
 (itself or through upstream servers, over encrypted DNS if you like), and filters what each
