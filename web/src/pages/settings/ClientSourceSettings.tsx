@@ -246,7 +246,7 @@ const ago = (ms: number) => new Date(ms).toLocaleString();
 
 export function ClientSourceSettings({ settings, modify, onSave }: { settings: Json; modify: boolean; onSave: (patch: Json) => Promise<unknown> }) {
   const { t } = useTranslation();
-  const rc = (settings.runtime_clients ?? {}) as { mdns?: boolean; source?: Source[] };
+  const rc = (settings.runtime_clients ?? {}) as { mdns?: boolean; identify?: boolean; identify_signatures?: string | null; source?: Source[] };
   const sources = rc.source ?? [];
   const names = sources.map((s) => s.name);
   const [editing, setEditing] = useState<Source | null | undefined>(undefined);
@@ -280,6 +280,30 @@ export function ClientSourceSettings({ settings, modify, onSave }: { settings: J
             {mdns.listening ? t("Listening; {{n}} devices named", { n: mdns.names }) : mdns.error ? t("Not listening: {{error}}", { error: mdns.error }) : t("Starting")}
           </Text>
         )}
+      </Card>
+      <Card withBorder>
+        <Title order={5}>{t("Device recognition")}</Title>
+        <Switch
+          mt="sm"
+          label={t("Identify devices")}
+          description={t("Guesses what each device is (a Roku player, a camera, a phone) from its MAC address vendor, the names it announces and the domains it asks for. Uses only data this server has; nothing is sent out. The guess is shown on the Clients page and never changes anything by itself.")}
+          disabled={!modify}
+          checked={rc.identify ?? true}
+          onChange={(e) => void onSave({ runtime_clients: { identify: e.currentTarget.checked } }).catch(() => undefined)}
+        />
+        <TextInput
+          mt="sm"
+          key={rc.identify_signatures ?? ""}
+          label={t("Local signatures file")}
+          description={t("A TOML file of device signatures added to the shipped ones; one with the same id replaces it, enabled = false removes it. Leave empty for none.")}
+          placeholder="/etc/netronym/devices.toml"
+          disabled={!modify}
+          defaultValue={rc.identify_signatures ?? ""}
+          onBlur={(e) => {
+            const v = e.currentTarget.value.trim();
+            if (v !== (rc.identify_signatures ?? "")) void onSave({ runtime_clients: { identify_signatures: v || null } }).catch(() => undefined);
+          }}
+        />
       </Card>
       <Card withBorder>
         <Group justify="space-between" mb="sm">

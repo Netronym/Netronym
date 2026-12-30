@@ -84,7 +84,8 @@
 //! [log_export]                         # queries to a file, HTTP or syslog; see logexport.rs
 //! [dhcp]                               # enabled, [[dhcp.scope]]; see dhcp/mod.rs and netronym-dhcp
 //! [runtime_clients]                    # MAC addresses and names of clients, mdns, [[runtime_clients.source]]
-//!                                      #   (routers, DHCP servers, lease files); see clients.rs
+//!                                      #   (routers, DHCP servers, lease files), identify (device
+//!                                      #   types); see clients.rs and identify.rs
 //! [update_check]                       # enabled = true, url: daily check for a newer release
 //! [notifications]                      # [[notifications.channel]] (smtp, gotify, ntfy, webhook,
 //!                                      #   discord, slack, mattermost, telegram), events (server

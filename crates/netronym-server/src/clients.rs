@@ -14,6 +14,8 @@
 //! neighbours = true      # read the neighbour table for MAC addresses (Linux)
 //! rdns = true            # look up the names of private addresses
 //! mdns = true            # listen to the names devices announce over mDNS (never sends)
+//! identify = true        # guess what each device is (local data only; see identify.rs)
+//! identify_signatures = ""   # extra or replacement device signatures (same shape as the shipped)
 //! refresh_seconds = 60   # how often the neighbour table and leases are read
 //! [[runtime_clients.source]]   # a router or DHCP server's client list; see clients/sources.rs
 //! ```
@@ -76,6 +78,13 @@ pub struct RuntimeClientsConfig {
     pub rdns: bool,
     /// Listen to the names devices announce over mDNS (passive; never sends).
     pub mdns: bool,
+    /// Guess what each device is, from its MAC vendor, announced names and the domains it asks
+    /// for (local data only; see `identify.rs`).
+    pub identify: bool,
+    /// A TOML file of device signatures added to the shipped ones (same `[[device]]` shape): one
+    /// with a shipped `id` replaces it, `enabled = false` removes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identify_signatures: Option<std::path::PathBuf>,
     /// How often the neighbour table and DHCP leases are read, seconds (at least 5).
     pub refresh_seconds: u64,
     /// Routers, DHCP servers and lease files that name devices.
@@ -84,11 +93,18 @@ pub struct RuntimeClientsConfig {
 }
 
 impl RuntimeClientsConfig {
-    /// Checks the sources and resolves their relative paths against `base`.
+    /// Checks the sources and resolves their relative paths, and the signatures file's, against
+    /// `base`. The signatures file itself is read when it is used: a bad one must not stop the
+    /// server (see `identify::Identifier`).
     pub fn resolve(&mut self, base: &std::path::Path) -> Result<(), String> {
         sources::validate(&self.sources)?;
         for s in &mut self.sources {
             s.resolve(base);
+        }
+        if let Some(p) = self.identify_signatures.take()
+            && !p.as_os_str().is_empty()
+        {
+            self.identify_signatures = Some(base.join(p));
         }
         Ok(())
     }
@@ -100,6 +116,8 @@ impl Default for RuntimeClientsConfig {
             neighbours: true,
             rdns: true,
             mdns: true,
+            identify: true,
+            identify_signatures: None,
             refresh_seconds: 60,
             sources: Vec::new(),
         }
@@ -421,6 +439,26 @@ impl ClientDirectory {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .mac(ip)
+    }
+
+    /// Every name known for `ip` (DHCP, a source, mDNS, and a reverse lookup when it found one),
+    /// without duplicates; a device's mDNS name often sits behind its DHCP name.
+    pub fn announced_names(&self, ip: IpAddr) -> Vec<String> {
+        let ip = netronym_proto::net::canonical_ip(ip);
+        let t = self.tables();
+        let mut out: Vec<String> = Vec::new();
+        let names = [
+            t.dhcp_names.get(&ip),
+            t.source_names.get(&ip).map(|s| &s.0),
+            t.mdns.get(&ip),
+            t.rdns.get(&ip).and_then(|(n, _)| n.as_ref()),
+        ];
+        for n in names.into_iter().flatten() {
+            if !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+        out
     }
 
     /// The name of `ip` and where it came from: the hosts files, then DHCP leases, the sources
@@ -1059,6 +1097,28 @@ mod tests {
         assert_eq!(
             d.name(a, None),
             Some(("laptop.local".into(), RuntimeSource::Mdns))
+        );
+    }
+
+    #[test]
+    fn announced_names_are_all_the_names_without_duplicates() {
+        let d = ClientDirectory::new(RuntimeClientsConfig::default());
+        let a: IpAddr = "192.168.1.10".parse().unwrap();
+        assert!(d.announced_names(a).is_empty());
+        d.set_tables(
+            vec![],
+            vec![(a, mac("aa:bb:cc:dd:ee:01"), Some("Roku-Ultra".into()))],
+        );
+        d.update(|t| {
+            t.mdns.insert(a, "Living-Room-Roku.local".into());
+            t.rdns.insert(
+                a,
+                (Some("Roku-Ultra".into()), Instant::now() + RDNS_POSITIVE),
+            );
+        });
+        assert_eq!(
+            d.announced_names("::ffff:192.168.1.10".parse().unwrap()),
+            ["Roku-Ultra", "Living-Room-Roku.local"]
         );
     }
 

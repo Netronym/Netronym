@@ -567,6 +567,117 @@ fn searches_by_group() {
 }
 
 #[test]
+fn client_names_count_within_the_window_and_the_row_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    s.record(entry(
+        now - 90_000,
+        "192.0.2.1",
+        "old.test",
+        Kind::Recursive,
+    ));
+    for _ in 0..3 {
+        s.record(entry(now - 5000, "192.0.2.1", "a.test", Kind::Recursive));
+    }
+    s.record(entry(now - 4000, "192.0.2.1", "b.test", Kind::Blocked));
+    s.record(entry(
+        now - 4000,
+        "192.0.2.2",
+        "other.test",
+        Kind::Recursive,
+    ));
+    s.flush();
+    let clients = [
+        "192.0.2.1".to_string(),
+        "192.0.2.2".to_string(),
+        "192.0.2.3".to_string(),
+    ];
+    let sorted = |mut v: Vec<(String, u64)>| {
+        v.sort();
+        v
+    };
+
+    let got = s.client_names(&clients, now - 10_000, 5000).unwrap();
+    assert_eq!(
+        sorted(got["192.0.2.1"].clone()),
+        [("a.test".to_string(), 3), ("b.test".to_string(), 1)],
+        "the old row is outside the window"
+    );
+    assert_eq!(got["192.0.2.2"], [("other.test".to_string(), 1)]);
+    assert!(got["192.0.2.3"].is_empty());
+
+    // Only the latest rows count: b.test and one a.test.
+    let got = s.client_names(&clients[..1], now - 10_000, 2).unwrap();
+    assert_eq!(
+        sorted(got["192.0.2.1"].clone()),
+        [("a.test".to_string(), 1), ("b.test".to_string(), 1)]
+    );
+}
+
+#[test]
+fn client_names_walks_only_the_window_of_the_client_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    for i in 0..50 {
+        s.record(entry(
+            now - 1_000_000 + i,
+            "192.0.2.1",
+            "old.test",
+            Kind::Recursive,
+        ));
+    }
+    s.record(entry(now - 1000, "192.0.2.1", "new.test", Kind::Recursive));
+    s.flush();
+    let since = now - 10_000;
+    let conn = store::open_read_only(&s.path).unwrap();
+    let min_id = store::first_id_since(&conn, since).unwrap().unwrap();
+    assert_eq!(min_id, 51, "the 50 old rows are below the window");
+    assert_eq!(store::first_id_since(&conn, now + 10_000).unwrap(), None);
+
+    // The first id is read from the time index, not found by scanning the old rows.
+    let first_plan: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", store::FIRST_ID_SINCE_SQL))
+        .unwrap()
+        .query_map(rusqlite::params![since], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        first_plan
+            .iter()
+            .any(|p| p.contains("COVERING INDEX queries_time") && p.contains("time>?")),
+        "{first_plan:?}"
+    );
+
+    // The planner bounds the walk of the (client, id) index by the id, not just by the client.
+    let plan: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", store::CLIENT_NAMES_SQL))
+        .unwrap()
+        .query_map(rusqlite::params!["192.0.2.1", since, 5000, min_id], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|p| p.contains("queries_client") && p.contains("client=? AND id>?")),
+        "{plan:?}"
+    );
+
+    let got = s
+        .client_names(&["192.0.2.1".to_string()], since, 5000)
+        .unwrap();
+    assert_eq!(got["192.0.2.1"], [("new.test".to_string(), 1)]);
+    let got = s
+        .client_names(&["192.0.2.1".to_string()], now + 10_000, 5000)
+        .unwrap();
+    assert!(got["192.0.2.1"].is_empty());
+}
+
+#[test]
 fn replay_reads_the_decided_kinds_newest_first() {
     let dir = tempfile::tempdir().unwrap();
     let s = Stats::open(dir.path(), Settings::default()).unwrap();

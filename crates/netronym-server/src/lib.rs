@@ -10,6 +10,7 @@ pub mod encrypted;
 pub mod features;
 pub mod filtercmd;
 pub mod filterlists;
+pub mod identify;
 pub mod keyring;
 pub mod listenaddr;
 pub mod listener;

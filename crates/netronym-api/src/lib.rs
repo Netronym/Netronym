@@ -387,6 +387,7 @@ impl ApiState {
     /// Attaches the DNS server the API manages.
     pub fn with_server(mut self, server: Server) -> Self {
         server.reloader.notifier().set_vendor_lookup(oui::vendor);
+        server.pipeline.identifier().set_vendor_lookup(oui::vendor);
         server
             .pipeline
             .set_cluster_peers(cluster::peers_of(self.cluster.state().as_ref()));

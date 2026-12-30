@@ -23,7 +23,9 @@ license (it is dual-licensed Apache-2.0 OR MIT):
     and OPNsense fields used), passive mDNS naming, trial (shadow) lists and over-blocking
     suspects (the detection rules and bounded bookkeeping), change previews (re-deciding the
     current configuration, reusing the serving filter with only changed lists compiled, the
-    decision memo and bounded tallies), and the dnsmasq lease file test data.
+    decision memo and bounded tallies), device type recognition (the signature format,
+    scoring weights and levels, and the device catalog in
+    crates/netronym-server/data/devices.toml), and the dnsmasq lease file test data.
 
   Its license:
 
@@ -55,6 +57,8 @@ Bundled data:
     GPL-3.0.
   crates/netronym-filter/data/safesearch/
     from AdGuard Home, GPL-3.0.
+  crates/netronym-server/data/devices.toml
+    device signatures, adapted from TelltaleDNS presets/devices.toml (MIT, above).
   crates/netronym-api/data/oui.tsv.gz
     MAC address prefix assignments published by the IEEE Registration Authority.
   crates/netronym-resolver/src/named.root, root-anchors.xml

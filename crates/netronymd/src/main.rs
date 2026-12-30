@@ -365,6 +365,7 @@ fn main() -> ExitCode {
         pipeline.set_stats(stats.clone());
         pipeline.set_log_export(&config.log_export);
         let _runtime_clients = pipeline.clients().spawn(Arc::downgrade(&pipeline));
+        let _identify = pipeline.identifier().spawn(Arc::downgrade(&pipeline));
         // Read before the folder is renamed: only to tell what has to be entered again.
         let old_apps = netronym_server::recordtypes::read_old_app_settings(&config.data_dir.join("apps"));
         match netronym_server::recordtypes::set_old_apps_aside(
@@ -481,6 +482,7 @@ fn main() -> ExitCode {
             dhcp: dhcp.as_ref().map(|d| d.service()),
         };
         reloader.notifier().set_vendor_lookup(netronym_api::oui::vendor);
+        pipeline.identifier().set_vendor_lookup(netronym_api::oui::vendor);
         // Server messages that appear send notifications (when [notifications.events] asks).
         let _message_notifications = netronym_api::notifywatch::spawn(api_server.clone());
         let running = match netronym_server::start(

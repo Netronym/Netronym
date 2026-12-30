@@ -16,6 +16,7 @@ import { checkLink, queryLogLink } from "../../components/querylinks";
 import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
 import { policyOf, policySummary } from "./GroupsPage";
 import { ListInput } from "../../components/ListInput";
+import { CLASS_LABEL, DeviceBadge, classOptions, type DeviceClass } from "../../components/device";
 import { sourceTypeLabel } from "../settings/ClientSourceSettings";
 import { groupByAddress, type Level } from "../../components/inherit";
 import { compareBy, ipKey, matchesQuery, type SortDir } from "../../components/tablesort";
@@ -59,18 +60,27 @@ export function clientBody(c: Client): Record<string, unknown> {
     name: c.name.trim(),
     ids: c.ids,
     group: c.group ?? null,
+    kind: c.kind ?? null,
     tags: c.tags?.length ? c.tags : undefined,
     enabled: c.enabled !== false,
     comment: c.comment?.trim() || undefined,
   };
 }
 
-type SeenKey = "ip" | "mac" | "name" | "level" | "queries" | "last";
+type SeenKey = "ip" | "mac" | "name" | "device" | "level" | "queries" | "last";
 
+/** A new client from a seen address, with the name and group its device guess suggests. */
 function fromRuntime(r: RuntimeClient): Client {
   const ids = [r.ip, ...(r.mac ? [r.mac] : [])];
-  return { name: (r.name ?? "").split(".")[0] || r.ip, ids };
+  return {
+    name: r.device?.suggested_name || (r.name ?? "").split(".")[0] || r.ip,
+    ids,
+    group: r.device?.suggested_group ?? undefined,
+  };
 }
+
+/** Whether an editor opened from `r` has a name or group filled in from the device guess. */
+const suggestedFrom = (r: RuntimeClient) => !!(r.device?.suggested_name || r.device?.suggested_group);
 
 const SOURCES: Record<string, string> = { hosts_file: "hosts file", dhcp: "DHCP", rdns: "reverse DNS", arp: "neighbour table", whois: "WHOIS", mdns: "mDNS", router: "router" };
 
@@ -102,6 +112,8 @@ export function ClientsPage() {
         return r.mac;
       case "name":
         return r.name;
+      case "device":
+        return r.device?.product ?? r.device?.class ?? "";
       case "level":
         return r.client ?? r.group ?? "";
       case "queries":
@@ -111,7 +123,7 @@ export function ClientsPage() {
     }
   };
   const seenRows = [...(runtime.data ?? [])]
-    .filter((r) => matchesQuery([r.ip, r.mac, r.vendor, r.name, r.client, r.group], seenQuery))
+    .filter((r) => matchesQuery([r.ip, r.mac, r.vendor, r.name, r.client, r.group, r.device?.product, r.device?.class], seenQuery))
     .filter((r) =>
       seenLevel === null
         ? true
@@ -143,6 +155,8 @@ export function ClientsPage() {
   // True from opening an editor until its GET returns: the form is not shown, so nothing is typed into a stale draft.
   const [loading, setLoading] = useState(false);
   const editSeq = useRef(0);
+  // True when the editor opened for a new client has a name or group from the device guess.
+  const [hinted, setHinted] = useState(false);
   const closeEditor = () => {
     editSeq.current += 1;
     setLoading(false);
@@ -208,7 +222,9 @@ export function ClientsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["clients"] }),
     onError: showError,
   });
-  const edit = async (c: Client | null, isNew = false) => {
+  /** Opens an editor; `preset` (a suggestion) is put over the saved client but not saved. */
+  const edit = async (c: Client | null, isNew = false, preset?: Partial<Client>, hint = false) => {
+    setHinted(hint);
     if (isNew || !c) {
       editSeq.current += 1;
       setLoading(false);
@@ -232,7 +248,7 @@ export function ClientsPage() {
       if (seq !== editSeq.current) return;
       setBase(fresh.value);
       setEtag(fresh.etag);
-      setDraft(fresh.raw);
+      setDraft({ ...fresh.raw, ...preset });
       setLoading(false);
     } catch (e) {
       if (seq !== editSeq.current) return;
@@ -241,6 +257,11 @@ export function ClientsPage() {
     }
   };
   const modify = can("filtering", "modify");
+  const identify = useMutation({
+    mutationFn: () => unwrap(api.POST("/filtering/runtime-clients/identify")),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["runtime-clients"] }),
+    onError: showError,
+  });
   // "Add as a client" from the query log: /filtering/clients?add=<address>&name=<name>.
   const [params, setParams] = useSearchParams();
   const addParam = params.get("add");
@@ -248,7 +269,8 @@ export function ClientsPage() {
     if (!addParam || !modify) return;
     const known = runtime.data?.find((r) => r.ip === addParam);
     if (!known && runtime.isLoading) return;
-    void edit(fromRuntime(known ?? { ip: addParam, name: params.get("name"), mac: null, source: null, client: null, group: null, queries: 0 }), true);
+    const r = known ?? { ip: addParam, name: params.get("name"), mac: null, source: null, client: null, group: null, queries: 0 };
+    void edit(fromRuntime(r), true, undefined, suggestedFrom(r));
     setParams({}, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addParam, runtime.data, runtime.isLoading]);
@@ -361,9 +383,24 @@ export function ClientsPage() {
         {t("Every address that has queried this server, and those its neighbour table, DHCP leases, hosts files and reverse lookups know. Click a column to sort.")}
       </Text>
       <Group mb="sm" gap="sm" wrap="wrap">
+        {modify && (
+          <Button variant="light" loading={identify.isPending} onClick={() => identify.mutate()}>
+            {t("Identify devices now")}
+          </Button>
+        )}
+        {identify.data && (
+          <Text size="sm" c="dimmed" data-testid="identify-result">
+            {t("{{identified}} of {{devices}} recognised", { identified: identify.data.identified, devices: identify.data.devices })}
+          </Text>
+        )}
+        {identify.data?.signatures_error && (
+          <Text size="sm" c="red" data-testid="identify-signatures-error">
+            {t("The signatures file is not in use: {{error}}", { error: identify.data.signatures_error })}
+          </Text>
+        )}
         <TextInput
           leftSection={<IconSearch size={16} />}
-          placeholder={t("Address, MAC, vendor or name; 10.35.80.*")}
+          placeholder={t("Address, MAC, vendor, name or device")}
           aria-label={t("Search seen addresses")}
           value={seenQuery}
           onChange={(e) => setSeenQuery(e.currentTarget.value)}
@@ -394,6 +431,7 @@ export function ClientsPage() {
               <SortTh k="ip">{t("Address")}</SortTh>
               <SortTh k="mac">{t("MAC address")}</SortTh>
               <SortTh k="name">{t("Name")}</SortTh>
+              <SortTh k="device">{t("Device")}</SortTh>
               <SortTh k="level">{t("Client or group")}</SortTh>
               <SortTh k="queries">{t("Queries")}</SortTh>
               <SortTh k="last">{t("Last seen")}</SortTh>
@@ -422,6 +460,7 @@ export function ClientsPage() {
                     </Badge>
                   )}
                 </Table.Td>
+                <Table.Td>{r.device ? <DeviceBadge device={r.device} /> : <Text c="dimmed" size="sm">—</Text>}</Table.Td>
                 <Table.Td>
                   {r.client ? <Badge variant="filled">{r.client}</Badge> : r.group ? <Badge variant="light">{r.group}</Badge> : <Text c="dimmed" size="sm">{t("global settings")}</Text>}
                 </Table.Td>
@@ -458,8 +497,13 @@ export function ClientsPage() {
                       </Button>
                     )}
                     {modify && !r.client && (
-                      <Button size="compact-xs" variant="light" onClick={() => void edit(fromRuntime(r), true)}>
+                      <Button size="compact-xs" variant="light" onClick={() => void edit(fromRuntime(r), true, undefined, suggestedFrom(r))}>
                         {t("Add as client")}
+                      </Button>
+                    )}
+                    {modify && r.client && r.device?.suggested_group && (
+                      <Button size="compact-xs" variant="subtle" onClick={() => void edit({ name: r.client ?? "", ids: [] }, false, { group: r.device?.suggested_group })}>
+                        {t("Suggest group: {{group}}", { group: r.device.suggested_group })}
                       </Button>
                     )}
                   </Group>
@@ -501,6 +545,11 @@ export function ClientsPage() {
                 })()}
               </Group>
             )}
+            {hinted && !original && (
+              <Text size="sm" c="dimmed" data-testid="guess-hint">
+                {t("Suggested from the device guess")}
+              </Text>
+            )}
             <TextInput label={t("Name")} required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })} />
             <Switch
               label={t("Enabled")}
@@ -524,11 +573,43 @@ export function ClientsPage() {
               onChange={(group) => setDraft({ ...draft, group })}
               clearable
             />
+            <Select
+              label={t("Device type")}
+              description={t("Overrides the guess; a suggestion only, it doesn't change filtering")}
+              data={[
+                { value: "auto", label: t("Guess automatically") },
+                ...classOptions(t),
+                { value: "unknown", label: t(CLASS_LABEL.unknown) },
+              ]}
+              value={draft.kind ?? "auto"}
+              onChange={(kind) => setDraft({ ...draft, kind: kind && kind !== "auto" ? (kind as DeviceClass) : null })}
+              allowDeselect={false}
+            />
+            {(() => {
+              const guess = original
+                ? (runtime.data ?? [])
+                    .filter((r) => r.client === original && r.device)
+                    .sort((a, b) => (b.device?.score ?? 0) - (a.device?.score ?? 0))[0]?.device
+                : undefined;
+              return (
+                guess && (
+                  <Group gap="xs" data-testid="looks-like">
+                    <Text size="sm">{t("Looks like:")}</Text>
+                    <DeviceBadge device={guess} />
+                    {guess.suggested_group && guess.suggested_group !== draft.group && (
+                      <Button size="compact-xs" variant="light" onClick={() => setDraft({ ...draft, group: guess.suggested_group })}>
+                        {t("Use suggested group {{group}}", { group: guess.suggested_group })}
+                      </Button>
+                    )}
+                  </Group>
+                )
+              );
+            })()}
             <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
             <PolicyEditor
               {...clientParents(draft, groups.data ?? [], global.data, t)}
               value={policyOf(draft)}
-              onChange={(p) => setDraft({ name: draft.name, ids: draft.ids, group: draft.group, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
+              onChange={(p) => setDraft({ name: draft.name, ids: draft.ids, group: draft.group, kind: draft.kind, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
             <Group justify="flex-end" mt="md">
               <Button variant="default" onClick={closeEditor}>
                 {t("Cancel")}

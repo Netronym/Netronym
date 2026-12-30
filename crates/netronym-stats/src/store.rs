@@ -442,6 +442,42 @@ pub fn client_activity(
     rows.collect::<Result<Vec<_>, _>>().map_err(err)
 }
 
+/// `+id` keeps SQLite from using its min/max shortcut, which walks the table from the oldest row
+/// until one matches; this reads the `queries_time` index from `since` on, and only that.
+pub(crate) const FIRST_ID_SINCE_SQL: &str = "SELECT MIN(+id) FROM queries WHERE time >= ?1";
+
+/// The lowest row id logged at or after `since` (Unix ms), if any; reads only the part of
+/// `queries_time` from `since` on. Every row below it is older than `since`, so a per-client read
+/// can start there.
+pub fn first_id_since(conn: &Connection, since: i64) -> Result<Option<i64>, String> {
+    conn.query_row(FIRST_ID_SINCE_SQL, params![since], |r| r.get(0))
+        .map_err(err)
+}
+
+pub(crate) const CLIENT_NAMES_SQL: &str = "SELECT qname, COUNT(*) FROM
+       (SELECT qname FROM queries WHERE client = ?1 AND id >= ?4 AND time >= ?2
+        ORDER BY id DESC LIMIT ?3)
+     GROUP BY qname";
+
+/// The names `client` asked for since `since` (Unix ms), counted, from its `max_rows` latest
+/// logged queries. `min_id` is [`first_id_since`] for `since`: it bounds the walk down the
+/// `(client, id)` index to the window, instead of the device's whole history.
+pub fn client_names(
+    conn: &Connection,
+    client: &str,
+    since: i64,
+    min_id: i64,
+    max_rows: u32,
+) -> Result<Vec<(String, u64)>, String> {
+    let mut st = conn.prepare_cached(CLIENT_NAMES_SQL).map_err(err)?;
+    let rows = st
+        .query_map(params![client, since, max_rows, min_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })
+        .map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
 /// The logged queries the filter decided, newest first; see [`crate::Stats::replay`].
 pub fn replay(
     conn: &Connection,

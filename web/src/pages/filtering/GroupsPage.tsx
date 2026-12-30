@@ -1,4 +1,4 @@
-import { Badge, Button, Center, Loader, Card, Drawer, Group, SimpleGrid, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
+import { Badge, Button, Center, Loader, Card, Drawer, Group, MultiSelect, SimpleGrid, Stack, Switch, Text, Textarea, TextInput } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -15,12 +15,13 @@ import { PreviewButton } from "../../components/PreviewButton";
 import { queryLogLink } from "../../components/querylinks";
 import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
 import { ListInput } from "../../components/ListInput";
+import { classOptions, type DeviceClass } from "../../components/device";
 
 type GroupConfig = Schemas["GroupConfig"];
 
 /** The policy fields of a group or client (everything but its own identity fields). */
 export function policyOf<T extends Policy>(c: T): Policy {
-  const { name: _n, networks: _w, ids: _i, group: _g, tags: _t, enabled: _e, comment: _c, paused_until: _p, ...rest } = c as T & Record<string, unknown>;
+  const { name: _n, networks: _w, ids: _i, group: _g, tags: _t, enabled: _e, comment: _c, paused_until: _p, kind: _k, device_classes: _d, ...rest } = c as T & Record<string, unknown>;
   return rest as Policy;
 }
 
@@ -31,6 +32,7 @@ export function groupBody(g: GroupConfig): Record<string, unknown> {
     name: g.name.trim(),
     networks: g.networks?.length ? g.networks : undefined,
     tags: g.tags?.length ? g.tags : undefined,
+    device_classes: g.device_classes?.length ? g.device_classes : undefined,
     enabled: g.enabled !== false,
     comment: g.comment?.trim() || undefined,
   };
@@ -261,10 +263,19 @@ export function GroupsPage() {
               onChange={(networks) => setDraft({ ...draft, networks })}
             />
             <ListInput sort label={t("Tags")} description={t("For $ctag rules")} value={draft.tags ?? []} onChange={(tags) => setDraft({ ...draft, tags })} />
+            <MultiSelect
+              label={t("Suggest for device types")}
+              description={t("Devices recognised as these kinds get this group suggested. Nothing is moved automatically.")}
+              data={classOptions(t)}
+              value={draft.device_classes ?? []}
+              onChange={(device_classes) => setDraft({ ...draft, device_classes: device_classes as DeviceClass[] })}
+              searchable
+              clearable
+            />
             <PolicyEditor
               parents={global.data ? [{ policy: global.data, source: t("global") }] : []}
               value={policyOf(draft)}
-              onChange={(p) => setDraft({ name: draft.name, networks: draft.networks, tags: draft.tags, enabled: draft.enabled, comment: draft.comment, ...p })} />
+              onChange={(p) => setDraft({ name: draft.name, networks: draft.networks, tags: draft.tags, device_classes: draft.device_classes, enabled: draft.enabled, comment: draft.comment, ...p })} />
             <Group justify="flex-end" mt="md">
               <Button variant="default" onClick={closeEditor}>
                 {t("Cancel")}

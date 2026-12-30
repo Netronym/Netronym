@@ -543,6 +543,31 @@ impl Stats {
         store::client_activity(&conn, since, limit.clamp(1, 10_000))
     }
 
+    /// The names each of `clients` asked for since `since` (Unix ms), counted, from its
+    /// `max_rows` latest logged queries; one connection of its own for the batch (searches aren't
+    /// held up); blocking, for `spawn_blocking`.
+    pub fn client_names(
+        &self,
+        clients: &[String],
+        since: i64,
+        max_rows: u32,
+    ) -> Result<HashMap<String, Vec<(String, u64)>>, String> {
+        self.flush();
+        let conn = store::open_read_only(&self.path)?;
+        let Some(min_id) = store::first_id_since(&conn, since)? else {
+            return Ok(clients.iter().map(|c| (c.clone(), Vec::new())).collect());
+        };
+        clients
+            .iter()
+            .map(|c| {
+                Ok((
+                    c.clone(),
+                    store::client_names(&conn, c, since, min_id, max_rows)?,
+                ))
+            })
+            .collect()
+    }
+
     /// The queries each filter list decided since `since` (Unix ms, from the start of its hour);
     /// blocking, for `spawn_blocking`.
     pub fn list_hits(&self, since_ms: i64) -> Result<ListHits, String> {

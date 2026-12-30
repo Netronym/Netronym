@@ -499,6 +499,16 @@ impl Reloader {
                     .map_err(|e| EditError::Invalid(e.to_string()))?;
                 crate::PipelineSettings::from_config(&cfg)
                     .map_err(|e| EditError::Invalid(e.to_string()))?;
+                // A signatures file that was already named is only logged when it breaks (a
+                // reload keeps the previous signatures); one this edit names must load, so the
+                // person saving gets the error.
+                let signatures = &cfg.runtime_clients.identify_signatures;
+                if signatures.is_some()
+                    && *signatures != current.runtime_clients.identify_signatures
+                {
+                    crate::identify::catalog::Catalog::load(signatures.as_deref())
+                        .map_err(EditError::Invalid)?;
+                }
                 write_atomic(&self.path, new_text.as_bytes()).map_err(io)?;
                 match self.reload_locked(&mut current) {
                     Ok(r) => r,
@@ -1351,6 +1361,71 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
         let c = pipeline.clients().config();
         assert_eq!(c.sources[0].name, "dns");
         assert_eq!(c.sources[1].api_key.as_deref(), Some("k-123"));
+    }
+
+    #[tokio::test]
+    async fn a_bad_signatures_file_never_stops_the_server_but_a_save_naming_it_is_refused() {
+        const GOOD: &str = "[[device]]\nid = \"our-thing\"\nname = \"Our thing\"\ndomains = [{ name = \"thing.example\", weight = 1.0 }]\n";
+        const BAD: &str = "[[device]]\nid = \"x\"\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let sigs = dir.path().join("sigs.toml");
+        std::fs::write(&sigs, BAD).unwrap();
+        std::fs::write(
+            &path,
+            format!("{BASE}\n[runtime_clients]\nidentify_signatures = \"sigs.toml\"\n"),
+        )
+        .unwrap();
+        // Startup with a bad file: the configuration loads and the shipped signatures are used.
+        let config = Config::from_file(&path).unwrap();
+        let pipeline = Arc::new(Pipeline::new(
+            AuthZones::new(),
+            PipelineSettings::from_config(&config).unwrap(),
+        ));
+        let filters = Arc::new(
+            FilterService::new(&config.data_dir, config.filtering.clone(), Name::root()).unwrap(),
+        );
+        pipeline.set_filters(filters.clone());
+        let reloader = Reloader::new(&path, config, pipeline.clone(), filters, None);
+        let id = pipeline.identifier();
+        let has = |d: &str| !id.catalog().domains_of(d).is_empty();
+        assert!(!has("thing.example") && has("roku.com"));
+        assert!(id.load_error().is_some_and(|e| e.contains("sigs.toml")));
+
+        // Fixing it and reloading uses it; breaking it again keeps the good one.
+        std::fs::write(&sigs, GOOD).unwrap();
+        reloader.reload().unwrap();
+        assert!(has("thing.example") && id.load_error().is_none());
+        std::fs::write(&sigs, BAD).unwrap();
+        let report = reloader.reload().unwrap();
+        assert!(report.restart_needed.is_empty());
+        assert!(has("thing.example"), "the previous good catalog stays");
+        assert!(id.load_error().is_some());
+
+        // A save that names a file that doesn't load is refused and changes nothing.
+        let before = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(dir.path().join("bad.toml"), BAD).unwrap();
+        for file in ["bad.toml", "missing.toml"] {
+            let e = reloader
+                .edit_settings(
+                    &serde_json::json!({"runtime_clients": {"identify_signatures": file}}),
+                )
+                .unwrap_err();
+            assert!(
+                matches!(&e, EditError::Invalid(m) if m.contains(file)),
+                "{e:?}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // One that loads is accepted.
+        let other = dir.path().join("other.toml");
+        std::fs::write(&other, GOOD.replace("thing.example", "other.example")).unwrap();
+        reloader
+            .edit_settings(
+                &serde_json::json!({"runtime_clients": {"identify_signatures": "other.toml"}}),
+            )
+            .unwrap();
+        assert!(has("other.example") && !has("thing.example") && id.load_error().is_none());
     }
 
     #[tokio::test]

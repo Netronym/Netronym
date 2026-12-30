@@ -1127,6 +1127,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/filtering/runtime-clients/identify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Runs device type recognition over the addresses now (it also runs every 10 minutes), on this
+         *     node.
+         */
+        post: operations["identify_devices"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filtering/services": {
         parameters: {
             query?: never;
@@ -2551,6 +2571,7 @@ export interface components {
              *     ClientIDs (`kids-tablet`).
              */
             ids: string[];
+            kind?: null | components["schemas"]["DeviceClass"];
             /** @description Unique name; also what `$client` rules can name. */
             name: string;
             /**
@@ -2618,6 +2639,8 @@ export interface components {
             /** @description This node's new web service URL. */
             url?: string | null;
         };
+        /** @enum {string} */
+        Confidence: "likely" | "possibly" | "set";
         ConvertZoneRequest: {
             /**
              * @description The new kind: `primary` or `forwarder` (from a secondary, secondary forwarder, primary
@@ -2655,6 +2678,43 @@ export interface components {
         DeletedLogs: {
             /** @description Files deleted; today's file is emptied instead, as the server is writing it. */
             deleted: number;
+        };
+        /**
+         * @description What kind of device something is (the guess of device recognition, or a client's `kind`).
+         * @enum {string}
+         */
+        DeviceClass: "phone" | "tablet" | "laptop" | "desktop" | "tv" | "streaming" | "speaker" | "console" | "camera" | "doorbell" | "plug" | "bulb" | "thermostat" | "hub" | "vacuum" | "printer" | "nas" | "network" | "appliance" | "wearable" | "car" | "other" | "unknown";
+        /** @description A guess of what a device is. */
+        DeviceGuess: {
+            class: components["schemas"]["DeviceClass"];
+            /**
+             * Format: int64
+             * @description When the guess was computed (Unix milliseconds); none for an override.
+             */
+            computed_ms?: number | null;
+            confidence: components["schemas"]["Confidence"];
+            /** @description The client whose `kind` set it. */
+            override_client?: string | null;
+            /** @description What to show ("Roku player"); none for an override. */
+            product?: string | null;
+            /** @description The catalog's stable id; none for an override. */
+            product_id?: string | null;
+            /** @description Empty for an override. */
+            reasons: components["schemas"]["Reason"][];
+            runner_up?: null | components["schemas"]["RunnerUp"];
+            /**
+             * Format: float
+             * @description 0..1; 1 for `set`.
+             */
+            score: number;
+            source: components["schemas"]["GuessSource"];
+            /**
+             * @description The enabled group that claims the class, when the device isn't in it. Only pre-fills an
+             *     editor.
+             */
+            suggested_group?: string | null;
+            /** @description A name for the device, for an address that is not a client yet. Only pre-fills an editor. */
+            suggested_name?: string | null;
         };
         /** @description DHCP settings and state. */
         DhcpStatus: {
@@ -2938,6 +2998,8 @@ export interface components {
         GroupConfig: components["schemas"]["Policy"] & {
             /** @description A note for people. */
             comment?: string | null;
+            /** @description Device kinds this group is suggested for (a suggestion only; nothing is moved). */
+            device_classes?: components["schemas"]["DeviceClass"][];
             /** @description A disabled group is ignored: its networks and members get the defaults. */
             enabled?: boolean;
             /** @description Unique name. */
@@ -2953,6 +3015,8 @@ export interface components {
             /** @description Tags for `$ctag` rules, given to every member. */
             tags?: string[];
         };
+        /** @enum {string} */
+        GuessSource: "inferred" | "override";
         HealthCheckName: {
             name: string;
             type: components["schemas"]["HealthCheckType"];
@@ -2985,6 +3049,23 @@ export interface components {
              * @description The server's resident memory.
              */
             process_memory_bytes?: number | null;
+        };
+        /** @description What one pass found. */
+        IdentifyReport: {
+            /** @description Addresses looked at. */
+            devices: number;
+            /** @description Of those, the ones with a guess. */
+            identified: number;
+            /**
+             * @description Why the local signatures file (`identify_signatures`) is not in use: only the shipped
+             *     signatures, or the previous good ones, are.
+             */
+            signatures_error?: string | null;
+            /**
+             * Format: int64
+             * @description How long the pass took, milliseconds.
+             */
+            took_ms: number;
         };
         ImportKey: {
             /** @description `rsa`, `ecdsa` or `eddsa`, with `hash` (RSA) or `curve` as for generated keys. */
@@ -3991,6 +4072,24 @@ export interface components {
             /** @description The rules of the changed level, after the change. */
             rules: string[];
         };
+        /** @description One piece of evidence. */
+        Reason: {
+            kind: components["schemas"]["ReasonKind"];
+            /**
+             * Format: float
+             * @description What it adds to the score.
+             */
+            points: number;
+            /**
+             * Format: int32
+             * @description For a domain: the queries in the last 24 hours.
+             */
+            queries?: number | null;
+            /** @description The domain, the vendor (with its MAC prefix) or the name. */
+            value: string;
+        };
+        /** @enum {string} */
+        ReasonKind: "domain" | "vendor" | "name" | "vendor_mismatch";
         /**
          * @description DNS rebinding protection: private addresses are removed from the answers of names resolved
          *     on the internet, so a web page cannot reach the local network through its own domain.
@@ -4251,10 +4350,18 @@ export interface components {
              */
             rules: string[];
         };
+        /** @description The next best product, when it is close. */
+        RunnerUp: {
+            product: string;
+            product_id: string;
+            /** Format: float */
+            score: number;
+        };
         /** @description An address the server has learned about at run time (AdGuard Home's runtime clients). */
         RuntimeClientInfo: {
             /** @description The persistent client its requests match, if any. */
             client?: string | null;
+            device?: null | components["schemas"]["DeviceGuess"];
             /**
              * Format: int64
              * @description When it first queried, in the same period.
@@ -9398,6 +9505,49 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    identify_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentifyReport"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

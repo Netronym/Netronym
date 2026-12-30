@@ -1012,3 +1012,42 @@ fn rules_owner_and_unalias() {
     assert_eq!(unalias(SERVICES_LIST), SERVICES_LIST);
     assert_eq!(unalias(PREVIEW_ALIAS | 7), 7);
 }
+
+#[test]
+fn device_classes_are_claimed_once_by_enabled_groups() {
+    let build = |extra: &str| {
+        let text =
+            format!("[[group]]\nname = \"iot\"\ndevice_classes = [\"camera\", \"plug\"]\n{extra}");
+        let config: FilteringConfig = toml::from_str(&text).unwrap();
+        Filtering::new(&config, &[], HostsTable::default()).map(|_| ())
+    };
+    assert!(build("").is_ok());
+    let err = build("[[group]]\nname = \"cams\"\ndevice_classes = [\"camera\"]\n").unwrap_err();
+    assert_eq!(
+        err,
+        "device class \"camera\" is claimed by groups \"iot\" and \"cams\""
+    );
+    // A disabled group claims nothing.
+    assert!(
+        build("[[group]]\nname = \"cams\"\nenabled = false\ndevice_classes = [\"camera\"]\n")
+            .is_ok()
+    );
+    let err = build("[[group]]\nname = \"x\"\ndevice_classes = [\"unknown\"]\n").unwrap_err();
+    assert!(err.contains("`unknown`"), "{err}");
+}
+
+#[test]
+fn client_kind_round_trips() {
+    let text = "[[client]]\nname = \"tv\"\nids = [\"192.168.1.9\"]\nkind = \"streaming\"\n\n[[group]]\nname = \"g\"\ndevice_classes = [\"tv\"]\n";
+    let config: FilteringConfig = toml::from_str(text).unwrap();
+    assert_eq!(config.clients[0].kind, Some(DeviceClass::Streaming));
+    let back: FilteringConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+    assert_eq!(back.clients[0].kind, Some(DeviceClass::Streaming));
+    assert_eq!(back.groups[0].device_classes, vec![DeviceClass::Tv]);
+    assert!(
+        toml::from_str::<FilteringConfig>(
+            "[[client]]\nname = \"a\"\nids = [\"1.1.1.1\"]\nkind = \"toaster\"\n"
+        )
+        .is_err()
+    );
+}

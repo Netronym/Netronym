@@ -194,6 +194,7 @@ pub struct Pipeline {
     special: crate::special::SpecialZones,
     live: RwLock<Arc<LiveSettings>>,
     clients: Arc<crate::clients::ClientDirectory>,
+    identifier: Arc<crate::identify::Identifier>,
     metrics: crate::metrics::Metrics,
 }
 
@@ -256,6 +257,7 @@ impl Pipeline {
         let clients = Arc::new(crate::clients::ClientDirectory::new(
             settings.runtime_clients.clone(),
         ));
+        let identifier = Arc::new(crate::identify::Identifier::new(&settings.runtime_clients));
         let special = crate::special::SpecialZones::with_ddr(&settings.ddr);
         Pipeline {
             zones,
@@ -274,6 +276,7 @@ impl Pipeline {
             special,
             live: RwLock::new(Arc::new(live)),
             clients,
+            identifier,
             metrics: crate::metrics::Metrics::default(),
         }
     }
@@ -511,6 +514,11 @@ impl Pipeline {
         &self.metrics
     }
 
+    /// Device type recognition (`identify.rs`).
+    pub fn identifier(&self) -> &Arc<crate::identify::Identifier> {
+        &self.identifier
+    }
+
     /// What is learned about clients at run time.
     pub fn clients(&self) -> &Arc<crate::clients::ClientDirectory> {
         &self.clients
@@ -667,7 +675,11 @@ impl Pipeline {
         if self.keyring.set(settings.tsig_keys.clone()) {
             changed.push("tsig_keys");
         }
-        if self.clients.reconfigure(&settings.runtime_clients) {
+        // Nothing below can fail (a bad signatures file is logged and the previous one kept),
+        // so a reload never stops with the settings half applied.
+        let clients_changed = self.clients.reconfigure(&settings.runtime_clients);
+        let identify_changed = self.identifier.reconfigure(&settings.runtime_clients);
+        if clients_changed || identify_changed {
             changed.push("runtime_clients");
         }
         *self.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(LiveSettings {

@@ -356,7 +356,7 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "list_clients",
         title: "Clients",
-        description: "Persistent clients (with their identifiers, group and own settings) and the devices seen on the network (address, MAC, vendor, name, the client and group their queries get).",
+        description: "Persistent clients (with their identifiers, group and own settings) and the devices seen on the network (address, MAC, vendor, name, the client and group their queries get). Each address also carries `device`: a guess of what it is (class, product, confidence, the reasons, and a suggested client name and group); it never changes anything.",
         section: Section::Filtering,
         access: Access::View,
         read_only: true,

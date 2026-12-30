@@ -66,6 +66,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(get_client, put_client, patch_client, delete_client))
         .routes(routes!(pause_client))
         .routes(routes!(runtime_clients))
+        .routes(routes!(identify_devices))
         .routes(routes!(services))
         .routes(routes!(check))
         .routes(routes!(effective_settings))
@@ -1852,6 +1853,10 @@ pub struct RuntimeClientInfo {
     first_seen_ms: Option<u64>,
     /// Its queries in the same period.
     queries: u64,
+    /// What it seems to be (device type recognition, `[runtime_clients] identify`), or the
+    /// `kind` of the client it matches; none when there is no guess. Only a guess from local
+    /// data: it never changes anything.
+    device: Option<netronym_server::identify::DeviceGuess>,
 }
 
 /// The addresses the server has learned about: every address that queried it (since the
@@ -1905,6 +1910,8 @@ async fn runtime_clients(
             list.sort_by_key(|c| c.ip);
         }
     }
+    let config = written(server).await?.config;
+    let guesses = server.pipeline.identifier().snapshot();
     let out = list
         .into_iter()
         .map(|c| {
@@ -1915,6 +1922,17 @@ async fn runtime_clients(
                 mac: mac.as_deref(),
                 name: c.name.as_deref(),
             });
+            let device = netronym_server::identify::device_for(
+                guesses
+                    .guesses
+                    .get(&netronym_proto::net::canonical_ip(c.ip))
+                    .map(|g| (g, guesses.at_ms)),
+                &config.clients,
+                &config.groups,
+                eff.client.as_deref(),
+                eff.group.as_deref(),
+                c.name.as_deref(),
+            );
             RuntimeClientInfo {
                 ip: c.ip.to_string(),
                 vendor: mac
@@ -1931,10 +1949,42 @@ async fn runtime_clients(
                 last_seen_ms: c.last_seen_ms,
                 first_seen_ms: c.first_seen_ms,
                 queries: c.queries,
+                device,
             }
         })
         .collect();
     Ok(Json(out))
+}
+
+/// The longest a pass is waited for.
+const IDENTIFY_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs device type recognition over the addresses now (it also runs every 10 minutes), on this
+/// node.
+#[utoipa::path(post, path = "/filtering/runtime-clients/identify", tag = "filtering",
+    responses((status = 200, body = netronym_server::identify::IdentifyReport),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 409, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn identify_devices(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+) -> ApiResult<Json<netronym_server::identify::IdentifyReport>> {
+    auth.require(Section::Filtering, Access::View)?;
+    let server = s.server()?;
+    let identifier = server.pipeline.identifier();
+    if !identifier.enabled() {
+        return Err(ApiError::conflict(
+            "device recognition is off ([runtime_clients] identify)",
+        ));
+    }
+    // The pass runs on its own and concurrent or repeated requests share it, so a client that
+    // gives up and asks again doesn't start another scan.
+    tokio::time::timeout(IDENTIFY_WAIT, identifier.pass_now(&server.pipeline))
+        .await
+        .map_err(|_| ApiError::internal("device recognition took too long"))?
+        .map(Json)
+        .map_err(ApiError::internal)
 }
 
 /// Adds a persistent client.

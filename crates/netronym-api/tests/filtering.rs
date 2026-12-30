@@ -509,6 +509,246 @@ async fn read_only_users_and_no_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn device_recognition() {
+    use netronym_server::clients::Mac;
+    use netronym_stats::Kind;
+    let e = Env::new(CONFIG).await;
+    let mac = Mac::new(&netronym_filter::parse_mac("08:05:81:aa:bb:01").unwrap()).unwrap();
+    e.pipeline.clients().set_tables(
+        Vec::new(),
+        vec![(
+            "192.168.1.40".parse().unwrap(),
+            mac,
+            Some("Roku-Ultra".into()),
+        )],
+    );
+    let stats = e.pipeline.stats().unwrap().clone();
+    let now = netronym_stats::now_ms();
+    for _ in 0..3 {
+        stats.record(logged(
+            now - 1000,
+            "192.168.1.40",
+            "api.roku.com.",
+            Kind::Recursive,
+        ));
+    }
+    stats.record(logged(
+        now - 1000,
+        "192.168.1.40",
+        "time.rokutime.com.",
+        Kind::Recursive,
+    ));
+    stats.record(logged(
+        now - 1000,
+        "192.168.1.40",
+        "example.org.",
+        Kind::Recursive,
+    ));
+    stats.flush();
+    let row = |body: &Value| {
+        body.as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["ip"] == "192.168.1.40")
+            .unwrap_or_else(|| panic!("{body}"))
+            .clone()
+    };
+
+    // Nothing is guessed before a pass.
+    let (_, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    assert_eq!(row(&body)["device"], Value::Null);
+    let (status, r) = e
+        .call("POST", "/filtering/runtime-clients/identify", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert!(r["identified"].as_u64().unwrap() >= 1, "{r}");
+    assert!(r["devices"].as_u64().unwrap() >= r["identified"].as_u64().unwrap());
+
+    let (_, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    let d = row(&body)["device"].clone();
+    assert_eq!(d["product_id"], "roku-player", "{d}");
+    assert_eq!(
+        (&d["confidence"], &d["source"], &d["class"]),
+        (&json!("likely"), &json!("inferred"), &json!("streaming"))
+    );
+    let kinds: std::collections::BTreeSet<&str> = d["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["domain", "name", "vendor"].into_iter().collect());
+    let domain = &d["reasons"][0];
+    assert_eq!(
+        (&domain["value"], &domain["queries"]),
+        (&json!("roku.com"), &json!(3))
+    );
+    assert_eq!(d["suggested_name"], "Roku-Ultra");
+    assert_eq!(d["suggested_group"], Value::Null);
+    assert!(d["computed_ms"].as_i64().unwrap() > 0);
+
+    // A group that claims the class is suggested; a second one is refused.
+    let (status, r) = e
+        .call(
+            "POST",
+            "/filtering/groups",
+            Some(json!({"name": "iot", "device_classes": ["streaming"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{r}");
+    assert_eq!(r["device_classes"], json!(["streaming"]));
+    let (_, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    assert_eq!(row(&body)["device"]["suggested_group"], "iot");
+    let (status, r) = e
+        .call(
+            "POST",
+            "/filtering/groups",
+            Some(json!({"name": "media", "device_classes": ["streaming"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{r}");
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("device class \"streaming\" is claimed by groups \"iot\" and \"media\""),
+        "{r}"
+    );
+    let (status, _) = e
+        .call(
+            "POST",
+            "/filtering/groups",
+            Some(json!({"name": "bad", "device_classes": ["unknown"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A client with a kind overrides the guess; the name is not suggested for a client.
+    let (status, r) = e
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "Den", "ids": ["192.168.1.40"], "kind": "tv"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{r}");
+    assert_eq!(r["kind"], "tv");
+    let (_, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    let d = row(&body)["device"].clone();
+    assert_eq!(
+        (
+            &d["source"],
+            &d["confidence"],
+            &d["class"],
+            &d["override_client"]
+        ),
+        (
+            &json!("override"),
+            &json!("set"),
+            &json!("tv"),
+            &json!("Den")
+        )
+    );
+    assert_eq!(
+        (&d["suggested_name"], &d["product_id"], &d["score"]),
+        (&Value::Null, &Value::Null, &json!(1.0))
+    );
+    assert_eq!(d["reasons"], json!([]));
+
+    // Switched off: no passes, no guesses (an override still shows).
+    let (status, r) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"runtime_clients": {"identify": false}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let (status, r) = e
+        .call("POST", "/filtering/runtime-clients/identify", None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{r}");
+    assert!(
+        r["error"]["message"].as_str().unwrap().contains("identify"),
+        "{r}"
+    );
+    let (status, _) = e.call("DELETE", "/filtering/clients/Den", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    assert_eq!(row(&body)["device"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signatures_file_that_does_not_load_is_refused_and_reported() {
+    const GOOD: &str = "[[device]]\nid = \"our-thing\"\nname = \"Our thing\"\ndomains = [{ name = \"thing.example\", weight = 1.0 }]\n";
+    let e = Env::with_files(
+        CONFIG,
+        &[
+            ("good.toml", GOOD),
+            ("bad.toml", "[[device]]\nid = \"x\"\n"),
+        ],
+    )
+    .await;
+    let save = |file: &str| {
+        e.call(
+            "PATCH",
+            "/settings",
+            Some(json!({"runtime_clients": {"identify_signatures": file}})),
+        )
+    };
+    for file in ["bad.toml", "missing.toml"] {
+        let (status, r) = save(file).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{r}");
+        assert!(
+            r["error"]["message"].as_str().unwrap().contains(file),
+            "{r}"
+        );
+    }
+    assert!(!e.file().contains("identify_signatures"));
+    let (status, r) = save("good.toml").await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let (status, r) = e
+        .call("POST", "/filtering/runtime-clients/identify", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert!(r.get("signatures_error").is_none(), "{r}");
+
+    // The file breaks later: a later save still works, the previous signatures stay, and the
+    // report says why the file isn't in use.
+    std::fs::write(
+        e.client.dir.path().join("good.toml"),
+        "[[device]]\nid = \"x\"\n",
+    )
+    .unwrap();
+    let (status, r) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"runtime_clients": {"mdns": false}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert!(
+        !e.pipeline
+            .identifier()
+            .catalog()
+            .domains_of("thing.example")
+            .is_empty()
+    );
+    let (status, r) = e
+        .call("POST", "/filtering/runtime-clients/identify", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert!(
+        r["signatures_error"]
+            .as_str()
+            .unwrap()
+            .contains("good.toml"),
+        "{r}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn runtime_clients_and_mac_checks() {
     use netronym_server::clients::Mac;
     let e = Env::new(CONFIG).await;
@@ -539,11 +779,11 @@ async fn runtime_clients_and_mac_checks() {
             {"ip": "192.168.1.20", "mac": "aa:bb:cc:dd:ee:01", "vendor": "private address",
              "name": null, "source": null, "source_name": null, "source_type": null,
              "client": "Phone", "group": null,
-             "last_seen_ms": null, "first_seen_ms": null, "queries": 0},
+             "last_seen_ms": null, "first_seen_ms": null, "queries": 0, "device": null},
             {"ip": "192.168.1.30", "mac": "00:00:0c:dd:ee:02", "vendor": "Cisco Systems, Inc",
              "name": "laptop.home.arpa", "source": "dhcp", "source_name": null,
              "source_type": null, "client": null, "group": null,
-             "last_seen_ms": null, "first_seen_ms": null, "queries": 0},
+             "last_seen_ms": null, "first_seen_ms": null, "queries": 0, "device": null},
         ])
     );
     // An address that queries is listed too, with no MAC address or name known.

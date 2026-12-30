@@ -55,7 +55,7 @@ pub mod fuzz {
 
 pub use check::{Filter, MatchedRule, Reason, RewriteAnswer, Verdict};
 pub use clients::{
-    ClientConfig, ClientInfo, GroupConfig, RuntimeClients, RuntimeSource, parse_mac,
+    ClientConfig, ClientInfo, DeviceClass, GroupConfig, RuntimeClients, RuntimeSource, parse_mac,
 };
 pub use engine::{Engine, EngineStats, ListSet, MatchResult, Request, TracedRule};
 pub use filtering::{

@@ -19,6 +19,93 @@ use serde::{Deserialize, Serialize};
 use crate::policy::Policy;
 use crate::rule::{contains, mask};
 
+/// What kind of device something is (the guess of device recognition, or a client's `kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceClass {
+    Phone,
+    Tablet,
+    Laptop,
+    Desktop,
+    Tv,
+    Streaming,
+    Speaker,
+    Console,
+    Camera,
+    Doorbell,
+    Plug,
+    Bulb,
+    Thermostat,
+    Hub,
+    Vacuum,
+    Printer,
+    Nas,
+    Network,
+    Appliance,
+    Wearable,
+    Car,
+    Other,
+    /// Only valid as a client's `kind`: don't guess.
+    Unknown,
+}
+
+impl DeviceClass {
+    pub const ALL: [DeviceClass; 23] = [
+        DeviceClass::Phone,
+        DeviceClass::Tablet,
+        DeviceClass::Laptop,
+        DeviceClass::Desktop,
+        DeviceClass::Tv,
+        DeviceClass::Streaming,
+        DeviceClass::Speaker,
+        DeviceClass::Console,
+        DeviceClass::Camera,
+        DeviceClass::Doorbell,
+        DeviceClass::Plug,
+        DeviceClass::Bulb,
+        DeviceClass::Thermostat,
+        DeviceClass::Hub,
+        DeviceClass::Vacuum,
+        DeviceClass::Printer,
+        DeviceClass::Nas,
+        DeviceClass::Network,
+        DeviceClass::Appliance,
+        DeviceClass::Wearable,
+        DeviceClass::Car,
+        DeviceClass::Other,
+        DeviceClass::Unknown,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeviceClass::Phone => "phone",
+            DeviceClass::Tablet => "tablet",
+            DeviceClass::Laptop => "laptop",
+            DeviceClass::Desktop => "desktop",
+            DeviceClass::Tv => "tv",
+            DeviceClass::Streaming => "streaming",
+            DeviceClass::Speaker => "speaker",
+            DeviceClass::Console => "console",
+            DeviceClass::Camera => "camera",
+            DeviceClass::Doorbell => "doorbell",
+            DeviceClass::Plug => "plug",
+            DeviceClass::Bulb => "bulb",
+            DeviceClass::Thermostat => "thermostat",
+            DeviceClass::Hub => "hub",
+            DeviceClass::Vacuum => "vacuum",
+            DeviceClass::Printer => "printer",
+            DeviceClass::Nas => "nas",
+            DeviceClass::Network => "network",
+            DeviceClass::Appliance => "appliance",
+            DeviceClass::Wearable => "wearable",
+            DeviceClass::Car => "car",
+            DeviceClass::Other => "other",
+            DeviceClass::Unknown => "unknown",
+        }
+    }
+}
+
 /// A persistent client as configured.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -39,6 +126,9 @@ pub struct ClientConfig {
     /// A disabled client is ignored: its devices get their network's group or the defaults.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// What the device is, overriding the guess; `unknown`: don't guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DeviceClass>,
     /// A note for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
@@ -89,6 +179,9 @@ pub struct GroupConfig {
     /// A disabled group is ignored: its networks and members get the defaults.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Device kinds this group is suggested for (a suggestion only; nothing is moved).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_classes: Vec<DeviceClass>,
     /// A note for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,

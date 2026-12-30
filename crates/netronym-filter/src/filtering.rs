@@ -43,7 +43,9 @@ use serde::{Deserialize, Serialize};
 use crate::check::{
     Filter, HOSTS_LIST, MatchedRule, REWRITES_LIST, Reason, SERVICES_LIST, Verdict, check_layered,
 };
-use crate::clients::{ClientConfig, ClientIndex, ClientInfo, GroupConfig, validate_tag};
+use crate::clients::{
+    ClientConfig, ClientIndex, ClientInfo, DeviceClass, GroupConfig, validate_tag,
+};
 use crate::engine::{Engine, ListSet, Request};
 use crate::features::{Dns64, FilterAaaa, NxdomainOverride, Rebinding};
 use crate::hosts::{HostsAnswer, HostsTable};
@@ -955,7 +957,36 @@ fn validate_lists(config: &FilteringConfig, lists: &[ListContent<'_>]) -> Result
         }
     }
     unique("group", config.groups.iter().map(|g| &g.name))?;
-    unique("client", config.clients.iter().map(|c| &c.name))
+    unique("client", config.clients.iter().map(|c| &c.name))?;
+    device_classes(config)
+}
+
+/// `unknown` is not a class a group can claim, and an enabled group has each class alone.
+fn device_classes(config: &FilteringConfig) -> Result<(), String> {
+    let mut claimed: HashMap<DeviceClass, &str> = HashMap::new();
+    for g in &config.groups {
+        if g.device_classes.contains(&DeviceClass::Unknown) {
+            return Err(format!(
+                "group {:?}: `unknown` is not a device class a group can claim",
+                g.name
+            ));
+        }
+        if !g.enabled {
+            continue;
+        }
+        for c in &g.device_classes {
+            if let Some(other) = claimed.insert(*c, &g.name)
+                && other != g.name
+            {
+                return Err(format!(
+                    "device class {:?} is claimed by groups {other:?} and {:?}",
+                    c.as_str(),
+                    g.name
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The custom rules of every level, by list id.

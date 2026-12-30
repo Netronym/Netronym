@@ -1006,6 +1006,7 @@ hold the request's address most specifically; failing that, only the global sett
 | `networks` | list of strings | `[]` | Networks whose clients without a group of their own belong to the group. A network may belong to one group only. |
 | `tags` | list of strings | `[]` | Tags for `$ctag` rules, given to every member (lowercase letters, digits, `_`). |
 | `enabled` | boolean | `true` | A disabled group is ignored: its networks use the global settings and its clients keep only their own. |
+| `device_classes` | list of strings | `[]` | Device kinds this group is suggested for (see [Device recognition](#device-recognition)): `phone`, `tablet`, `laptop`, `desktop`, `tv`, `streaming`, `speaker`, `console`, `camera`, `doorbell`, `plug`, `bulb`, `thermostat`, `hub`, `vacuum`, `printer`, `nas`, `network`, `appliance`, `wearable`, `car`, `other`. A suggestion only; nothing is moved, and it does not affect filtering. Among enabled groups a kind may be claimed by one group only. |
 | `comment` | string | none | A note for administrators. |
 | *policy keys* | | inherited | Any of the policy settings above, over the global ones. |
 
@@ -1018,6 +1019,7 @@ hold the request's address most specifically; failing that, only the global sett
 | `group` | string | none | The group whose policy the client inherits; it must exist. |
 | `tags` | list of strings | `[]` | Tags for `$ctag` rules, besides the group's. |
 | `enabled` | boolean | `true` | A disabled client is ignored: its devices are unknown clients (they take the group of their network). |
+| `kind` | string | none | What the device is, overriding the guess of [device recognition](#device-recognition): `phone`, `tablet`, `laptop`, `desktop`, `tv`, `streaming`, `speaker`, `console`, `camera`, `doorbell`, `plug`, `bulb`, `thermostat`, `hub`, `vacuum`, `printer`, `nas`, `network`, `appliance`, `wearable`, `car`, `other`; `unknown` means "don't guess". It does not affect filtering. |
 | `comment` | string | none | A note for administrators. |
 | *policy keys* | | inherited | Any of the policy settings above, over its group's. |
 
@@ -1146,6 +1148,8 @@ lookup after 10 minutes, and names from reverse lookups are kept for an hour.
 | `neighbours` | boolean | `true` | Read the neighbour table for MAC addresses. |
 | `rdns` | boolean | `true` | Look up the names of private addresses. |
 | `mdns` | boolean | `true` | Use the names devices announce over mDNS (below). |
+| `identify` | boolean | `true` | Guess what each device is (below). Local data only. |
+| `identify_signatures` | path | none | A TOML file of device signatures added to the shipped ones (below); relative to the configuration file's directory. Empty: none. |
 | `refresh_seconds` | integer | `60` | How often the neighbour table and DHCP leases are read (at least 5). |
 | `[[runtime_clients.source]]` | list | none | Routers, DHCP servers and lease files that name devices (below). |
 
@@ -1169,6 +1173,78 @@ it names the address the packet was sent from (a device can't name another devic
 Anything on the network can still claim its own name, so mDNS names are for display (the query
 log, statistics and Clients page): they are not matched by `host:` client identifiers, and they
 don't identify a client by MAC address.
+
+### Device recognition
+
+With `identify = true` the server makes a scored guess of what each address on the network is
+("Roku player, likely"). It uses three things: the MAC address vendor (the IEEE table), the names
+the device announces (DHCP, router sources, mDNS, reverse DNS) and the catalog domains it asks for
+(from the query log), and scores them against a catalog of signatures shipped in the program
+(`crates/netronym-server/data/devices.toml`, 45 signatures). The score is
+`0.60 × matched domain weight / total weight + 0.25 × vendor + 0.15 × name`; a known vendor that is not the
+product's maker halves it, and a signature marked `vendor_required` scores 0 without a vendor
+match. From 0.60 the guess is **likely**, from 0.35 **possibly**, below that there is none. A tie
+with a signature of another kind is reported as possibly, and a runner-up within 0.10 is named.
+Without a query log the best possible score is 0.40 ("possibly"): the vendor and the name are all
+there is.
+
+The guess is shown on the Clients page (a **Device** column, with a "Why?" popover that lists the
+evidence) and in `GET /api/v1/filtering/runtime-clients`. **It never acts by itself.** It suggests
+a client name and a group, which only pre-fill an editor until you save.
+
+- **Bounds.** It runs on each node, in the background, off the query path: a first pass 30 seconds
+  after the start, then every 10 minutes, and on demand with
+  `POST /api/v1/filtering/runtime-clients/identify` (answers `{devices, identified, took_ms}`, and
+  `signatures_error` when the signatures file is not in use; 409 when `identify = false`; a pass
+  runs on its own, and requests that come while it runs or within 5 seconds of its end share its
+  report, so a retry never starts a second scan). A pass looks at the 1024 most recently seen addresses. A device's
+  domains are read from the query log of the last 24 hours (at most its 5000 latest queries) when
+  they are older than an hour, for at most 128 devices per pass (the oldest first), on a
+  read-only connection of their own; only catalog domains are kept (at most 32 per device), matched
+  as domain suffixes (`a.b.roku.com` is `roku.com`; a query counts for every catalog domain it is
+  under when the catalog has nested ones). A name pattern is tried on each announced name and on
+  its first label, so `*Watch` matches `Pauls-Watch.local`. Results are kept in memory only: the query log
+  is persisted, so the first pass after a restart rebuilds them.
+- **Privacy.** Only local data is used and nothing is ever sent. With `[query_log]
+  anonymize_client_ip = true` the log holds networks, not devices, so domains are not read and the
+  guess uses the vendor and names only; clients that are kept out of the query log have no domains
+  either. With `identify = false` no pass runs and no guess is made (a client's `kind` still
+  shows).
+- **Per node.** Each node guesses from its own tables and query log; the pass endpoint is not
+  forwarded in a cluster. `kind` and `device_classes` are filtering configuration and are shared
+  like the rest of it.
+- **Your own signatures.** `identify_signatures` names a TOML file read on load and on reload,
+  with the same `[[device]]` entries as the shipped catalog (see
+  `crates/netronym-server/data/README.md`). An entry whose `id` matches a shipped one replaces it;
+  `enabled = false` removes it; any other `id` is added. A file that is missing or does not
+  parse never stops the server or a reload: the error is logged, the shipped signatures are used
+  at the start and the previous ones stay after a reload, and the pass endpoint reports
+  `signatures_error`. A settings save through the API that names a file that does not load is
+  refused with a 400 that says why.
+
+  ```toml
+  [[device]]
+  id = "our-roku"            # a new signature; reuse a shipped id to replace it
+  name = "Roku player"
+  class = "streaming"        # one of the classes listed under [[filtering.client]] `kind`
+  vendors = ["Roku"]         # whole words in the MAC vendor
+  hostname_patterns = ["Roku*", "*-Roku*"]    # globs on the names it announces
+  domains = [{ name = "roku.com", weight = 1.0 }, { name = "rokutime.com", weight = 0.6 }]
+
+  [[device]]
+  id = "sonos-speaker"
+  enabled = false            # removes the shipped signature
+  ```
+- **The `device` object.** Each row of `GET /api/v1/filtering/runtime-clients` has `device` (null
+  when there is no guess): `class`, `product_id`, `product`, `confidence` (`likely`, `possibly` or
+  `set` for a client's `kind`), `score` (0 to 1), `source` (`inferred` or `override`), `reasons`
+  (`kind` domain, vendor, name or vendor_mismatch, with `value`, `points` and for a domain the
+  `queries`), `runner_up`, `override_client`, `suggested_name`, `suggested_group` and
+  `computed_ms`. `class`, `product_id`, `confidence` and `source` are stable identifiers for
+  integrations such as Home Assistant; `product` and the text of the reasons may change between
+  releases. `suggested_name` is set for addresses that are not clients (the first label of the
+  name, else the product's, made unique); `suggested_group` is the enabled group whose
+  `device_classes` contain the class, when the device is not in it already.
 
 ### [[runtime_clients.source]]
 

@@ -6435,6 +6435,65 @@
         ]
       }
     },
+    "/filtering/runtime-clients/identify": {
+      "post": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Runs device type recognition over the addresses now (it also runs every 10 minutes), on this\nnode.",
+        "operationId": "identify_devices",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentifyReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/filtering/services": {
       "get": {
         "tags": [
@@ -13321,6 +13380,17 @@
                 },
                 "description": "IP addresses, networks (`192.168.1.0/24`), MAC addresses (`aa:bb:cc:dd:ee:ff`) and\nClientIDs (`kids-tablet`)."
               },
+              "kind": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DeviceClass",
+                    "description": "What the device is, overriding the guess; `unknown`: don't guess."
+                  }
+                ]
+              },
               "name": {
                 "type": "string",
                 "description": "Unique name; also what `$client` rules can name."
@@ -13551,6 +13621,14 @@
         },
         "additionalProperties": false
       },
+      "Confidence": {
+        "type": "string",
+        "enum": [
+          "likely",
+          "possibly",
+          "set"
+        ]
+      },
       "ConvertZoneRequest": {
         "type": "object",
         "required": [
@@ -13639,6 +13717,122 @@
             "type": "integer",
             "description": "Files deleted; today's file is emptied instead, as the server is writing it.",
             "minimum": 0
+          }
+        }
+      },
+      "DeviceClass": {
+        "type": "string",
+        "description": "What kind of device something is (the guess of device recognition, or a client's `kind`).",
+        "enum": [
+          "phone",
+          "tablet",
+          "laptop",
+          "desktop",
+          "tv",
+          "streaming",
+          "speaker",
+          "console",
+          "camera",
+          "doorbell",
+          "plug",
+          "bulb",
+          "thermostat",
+          "hub",
+          "vacuum",
+          "printer",
+          "nas",
+          "network",
+          "appliance",
+          "wearable",
+          "car",
+          "other",
+          "unknown"
+        ]
+      },
+      "DeviceGuess": {
+        "type": "object",
+        "description": "A guess of what a device is.",
+        "required": [
+          "class",
+          "confidence",
+          "score",
+          "source",
+          "reasons"
+        ],
+        "properties": {
+          "class": {
+            "$ref": "#/components/schemas/DeviceClass"
+          },
+          "computed_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the guess was computed (Unix milliseconds); none for an override."
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/Confidence"
+          },
+          "override_client": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client whose `kind` set it."
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to show (\"Roku player\"); none for an override."
+          },
+          "product_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The catalog's stable id; none for an override."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            },
+            "description": "Empty for an override."
+          },
+          "runner_up": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunnerUp"
+              }
+            ]
+          },
+          "score": {
+            "type": "number",
+            "format": "float",
+            "description": "0..1; 1 for `set`."
+          },
+          "source": {
+            "$ref": "#/components/schemas/GuessSource"
+          },
+          "suggested_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The enabled group that claims the class, when the device isn't in it. Only pre-fills an\neditor."
+          },
+          "suggested_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A name for the device, for an address that is not a client yet. Only pre-fills an editor."
           }
         }
       },
@@ -14452,6 +14646,13 @@
                 ],
                 "description": "A note for people."
               },
+              "device_classes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DeviceClass"
+                },
+                "description": "Device kinds this group is suggested for (a suggestion only; nothing is moved)."
+              },
               "enabled": {
                 "type": "boolean",
                 "description": "A disabled group is ignored: its networks and members get the defaults."
@@ -14487,6 +14688,13 @@
           }
         ],
         "description": "A group as configured."
+      },
+      "GuessSource": {
+        "type": "string",
+        "enum": [
+          "inferred",
+          "override"
+        ]
       },
       "HealthCheckName": {
         "type": "object",
@@ -14596,6 +14804,40 @@
             ],
             "format": "int64",
             "description": "The server's resident memory.",
+            "minimum": 0
+          }
+        }
+      },
+      "IdentifyReport": {
+        "type": "object",
+        "description": "What one pass found.",
+        "required": [
+          "devices",
+          "identified",
+          "took_ms"
+        ],
+        "properties": {
+          "devices": {
+            "type": "integer",
+            "description": "Addresses looked at.",
+            "minimum": 0
+          },
+          "identified": {
+            "type": "integer",
+            "description": "Of those, the ones with a guess.",
+            "minimum": 0
+          },
+          "signatures_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the local signatures file (`identify_signatures`) is not in use: only the shipped\nsignatures, or the previous good ones, are."
+          },
+          "took_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the pass took, milliseconds.",
             "minimum": 0
           }
         }
@@ -17551,6 +17793,47 @@
           }
         }
       },
+      "Reason": {
+        "type": "object",
+        "description": "One piece of evidence.",
+        "required": [
+          "kind",
+          "value",
+          "points"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ReasonKind"
+          },
+          "points": {
+            "type": "number",
+            "format": "float",
+            "description": "What it adds to the score."
+          },
+          "queries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For a domain: the queries in the last 24 hours.",
+            "minimum": 0
+          },
+          "value": {
+            "type": "string",
+            "description": "The domain, the vendor (with its MAC prefix) or the name."
+          }
+        }
+      },
+      "ReasonKind": {
+        "type": "string",
+        "enum": [
+          "domain",
+          "vendor",
+          "name",
+          "vendor_mismatch"
+        ]
+      },
       "RebindingConfig": {
         "type": "object",
         "description": "DNS rebinding protection: private addresses are removed from the answers of names resolved\non the internet, so a web page cannot reach the local network through its own domain.",
@@ -18224,6 +18507,27 @@
           }
         }
       },
+      "RunnerUp": {
+        "type": "object",
+        "description": "The next best product, when it is close.",
+        "required": [
+          "product_id",
+          "product",
+          "score"
+        ],
+        "properties": {
+          "product": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
       "RuntimeClientInfo": {
         "type": "object",
         "description": "An address the server has learned about at run time (AdGuard Home's runtime clients).",
@@ -18238,6 +18542,17 @@
               "null"
             ],
             "description": "The persistent client its requests match, if any."
+          },
+          "device": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceGuess",
+                "description": "What it seems to be (device type recognition, `[runtime_clients] identify`), or the\n`kind` of the client it matches; none when there is no guess. Only a guess from local\ndata: it never changes anything."
+              }
+            ]
           },
           "first_seen_ms": {
             "type": [
