@@ -564,3 +564,82 @@ fn searches_by_group() {
     assert_eq!(groups("").len(), 4, "empty is ignored");
     assert_eq!(groups("  ").len(), 4);
 }
+
+#[test]
+fn replay_reads_the_decided_kinds_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    for (i, kind) in [
+        Kind::Authoritative,
+        Kind::Recursive,
+        Kind::Cached,
+        Kind::Blocked,
+        Kind::Rewritten,
+        Kind::Refused,
+        Kind::Dropped,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.record(entry(
+            now - 5000 + i as i64 * 100,
+            "192.0.2.1",
+            &format!("{}.test", kind.as_str()),
+            kind,
+        ));
+    }
+    s.record(entry(
+        now - 90_000,
+        "192.0.2.1",
+        "old.test",
+        Kind::Recursive,
+    ));
+    s.record(Entry {
+        client_name: Some("Tablet".into()),
+        ..entry(now - 4000, "192.0.2.2", "named.test", Kind::Recursive)
+    });
+    s.flush();
+
+    let mut names = Vec::new();
+    let read = s
+        .replay(now - 10_000, now, 100, |r| {
+            names.push((r.qname, r.client_name));
+            true
+        })
+        .unwrap();
+    let expected = [
+        "named.test",
+        "rewritten.test",
+        "blocked.test",
+        "cached.test",
+        "recursive.test",
+    ];
+    assert_eq!(read, 5);
+    assert_eq!(
+        names.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(names[0].1.as_deref(), Some("Tablet"));
+
+    let mut n = 0;
+    assert_eq!(
+        s.replay(now - 10_000, now, 2, |_| {
+            n += 1;
+            true
+        })
+        .unwrap(),
+        2
+    );
+    assert_eq!(n, 2);
+    let mut n = 0;
+    assert_eq!(
+        s.replay(now - 10_000, now, 100, |_| {
+            n += 1;
+            n < 3
+        })
+        .unwrap(),
+        3
+    );
+    assert_eq!(n, 3);
+}

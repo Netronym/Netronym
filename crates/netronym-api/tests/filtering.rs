@@ -1416,3 +1416,329 @@ mode = \"trial\"
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+const PREVIEW_CONFIG: &str = r#"
+listen = ["127.0.0.1:5300"]
+data_dir = "data"
+locally_served_zones = false
+
+[recursion]
+mode = "allow"
+client_timeout_ms = 300
+
+[forwarding]
+forwarders = ["127.0.0.1:9"]
+
+[filtering]
+hosts_files = []
+
+[[filtering.filter_list]]
+id = 1
+url = "lists/local.txt"
+
+[[filtering.filter_list]]
+id = 2
+url = "lists/second.txt"
+enabled = false
+
+[[filtering.group]]
+name = "kids"
+networks = ["192.0.2.128/25"]
+"#;
+
+fn logged(
+    at_ms: i64,
+    client: &str,
+    qname: &str,
+    kind: netronym_stats::Kind,
+) -> netronym_stats::Entry {
+    netronym_stats::Entry {
+        time_ms: at_ms,
+        client: client.parse().unwrap(),
+        client_name: None,
+        group: None,
+        protocol: "udp".into(),
+        qname: qname.into(),
+        qtype: "A".into(),
+        rcode: "NOERROR".into(),
+        kind,
+        reason: None,
+        rule: None,
+        list: None,
+        upstream: None,
+        dnssec: None,
+        service: None,
+        answer: None,
+        elapsed_us: 1000,
+        log: true,
+        count: true,
+    }
+}
+
+async fn preview(e: &Env, change: Value) -> (StatusCode, Value) {
+    e.call(
+        "POST",
+        "/filtering/preview",
+        Some(json!({"change": change})),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn filtering_preview() {
+    use netronym_stats::Kind;
+    let e = Env::with_files(PREVIEW_CONFIG, &[("lists/extra.txt", "||new.test^\n")]).await;
+    let stats = e.pipeline.stats().unwrap().clone();
+    let now = netronym_stats::now_ms();
+    let hour = now - 3_600_000;
+    for _ in 0..3 {
+        stats.record(logged(hour, "192.0.2.10", "new.test", Kind::Recursive));
+    }
+    stats.record(logged(hour, "192.0.2.200", "new.test", Kind::Recursive));
+    for _ in 0..2 {
+        stats.record(logged(hour, "192.0.2.10", "local-list.test", Kind::Blocked));
+    }
+    stats.record(logged(hour, "192.0.2.10", "second.test", Kind::Recursive));
+    stats.record(logged(
+        now - 30 * 3_600_000,
+        "192.0.2.10",
+        "old.test",
+        Kind::Recursive,
+    ));
+    stats.record(logged(hour, "192.0.2.10", "new.test", Kind::Authoritative));
+    stats.flush();
+    let file_before = e.file();
+    let rules_before = e.call("GET", "/filtering/rules", None).await.1;
+
+    // A new custom rule.
+    let (status, r) = preview(
+        &e,
+        json!({"op": "put_rules", "body": {"rules": ["||new.test^"]}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(
+        r["queries"], 7,
+        "recursive, cached, blocked and rewritten rows in the window"
+    );
+    assert_eq!(r["newly_blocked"]["queries"], 4, "{r}");
+    assert_eq!(r["unchanged"], 3);
+    assert_eq!(r["no_change"], false);
+    let top = &r["newly_blocked"]["top_names"][0];
+    assert_eq!(
+        (
+            top["name"].clone(),
+            top["queries"].clone(),
+            top["clients"].clone()
+        ),
+        (json!("new.test"), json!(4), json!(2))
+    );
+    assert!(
+        top["after"].as_str().unwrap().contains("||new.test^"),
+        "{top}"
+    );
+    assert_eq!(r["newly_blocked"]["samples"][0]["qname"], "new.test");
+
+    // A longer window reads the older row too.
+    let (_, r) = e
+        .call(
+            "POST",
+            "/filtering/preview",
+            Some(json!({"change": {"op": "put_rules", "body": {"rules": ["||new.test^"]}}, "hours": 48})),
+        )
+        .await;
+    assert_eq!(r["queries"], 8);
+
+    // Deleting the list allows what it blocked.
+    let (status, r) = preview(&e, json!({"op": "delete_list", "id": 1})).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["newly_allowed"]["queries"], 2, "{r}");
+    assert!(
+        r["newly_allowed"]["top_names"][0]["before"]
+            .as_str()
+            .unwrap()
+            .contains("local.txt"),
+        "{r}"
+    );
+
+    // Enabling a list reads its file without storing anything.
+    let (status, r) = preview(
+        &e,
+        json!({"op": "put_list", "id": 2, "body": {"url": "lists/second.txt", "enabled": true}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["newly_blocked"]["queries"], 1, "{r}");
+    assert_eq!(r["newly_blocked"]["top_names"][0]["name"], "second.test");
+    assert!(!e.data_dir.join("filters/2.txt").exists());
+
+    // A new list.
+    let (status, r) = preview(
+        &e,
+        json!({"op": "add_list", "body": {"url": "lists/extra.txt"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["newly_blocked"]["queries"], 4, "{r}");
+    let (_, lists) = e.call("GET", "/filtering/lists", None).await;
+    assert_eq!(lists.as_array().unwrap().len(), 2);
+    assert!(!e.data_dir.join("filters/3.txt").exists());
+
+    // A rewrite changes the answer.
+    let (_, r) = preview(
+        &e,
+        json!({"op": "add_rewrite", "body": {"domain": "new.test", "answer": "10.0.0.5"}}),
+    )
+    .await;
+    assert_eq!(r["changed_answer"]["queries"], 4, "{r}");
+    assert!(
+        r["changed_answer"]["top_names"][0]["after"]
+            .as_str()
+            .unwrap()
+            .contains("10.0.0.5"),
+        "{r}"
+    );
+
+    // A group's own rule reaches only its members.
+    let (_, r) = preview(
+        &e,
+        json!({"op": "patch_group", "name": "kids", "patch": {"rules": ["||new.test^"]}}),
+    )
+    .await;
+    assert_eq!(r["newly_blocked"]["queries"], 1, "{r}");
+    assert_eq!(
+        r["newly_blocked"]["top_clients"][0]["client"],
+        "192.0.2.200"
+    );
+    assert!(
+        r["newly_blocked"]["top_names"][0]["after"]
+            .as_str()
+            .unwrap()
+            .contains("rules of group kids"),
+        "{r}"
+    );
+
+    // A change that changes nothing is not replayed.
+    let (_, r) = preview(&e, json!({"op": "put_rules", "body": {"rules": []}})).await;
+    assert_eq!(
+        (r["no_change"].clone(), r["queries"].clone()),
+        (json!(true), json!(0))
+    );
+
+    // The edit endpoints' own errors.
+    let (status, _) = preview(
+        &e,
+        json!({"op": "put_rules", "body": {"rules": ["||bad^$unknownmod"]}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = preview(&e, json!({"op": "delete_group", "name": "nope"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = preview(&e, json!({"op": "delete_everything"})).await;
+    assert!(
+        status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+        "{status}"
+    );
+
+    // Nothing was saved.
+    assert_eq!(e.file(), file_before);
+    assert_eq!(
+        e.call("GET", "/filtering/rules", None).await.1,
+        rules_before
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn filtering_preview_waits_for_a_cancelled_one_to_let_go() {
+    let e = Env::new(PREVIEW_CONFIG).await;
+    let change = json!({"op": "put_rules", "body": {"rules": ["||new.test^"]}});
+
+    // A preview that is still wanted keeps the slot: busy at once.
+    let held = e.filters.try_preview().unwrap();
+    let started = std::time::Instant::now();
+    let (status, r) = preview(&e, change.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["error"]["code"], "preview_busy");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+    // One whose request is gone is stopping: the next waits for it.
+    held.cancel_flag()
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        drop(held);
+    });
+    let started = std::time::Instant::now();
+    let (status, r) = preview(&e, change).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(300));
+    release.join().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn filtering_preview_refuses_an_unsupported_list_url_like_save() {
+    let e = Env::new(PREVIEW_CONFIG).await;
+    let body = json!({"url": "ftp://lists.example/x.txt"});
+    let (status, r) = preview(&e, json!({"op": "add_list", "body": body})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{r}");
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported URL"),
+        "{r}"
+    );
+    let (status, _) = e.call("POST", "/filtering/lists", Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn filtering_preview_reads_the_query_log_so_it_needs_that_permission() {
+    let e = Env::new(PREVIEW_CONFIG).await;
+    let (s, r) = e
+        .call(
+            "POST",
+            "/admin/roles",
+            Some(json!({"name": "Editors", "permissions": {"filtering": ["view", "modify"]}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let (s, r) = e
+        .call(
+            "POST",
+            "/admin/users",
+            Some(json!({"username": "edith", "password": "edith password", "groups": ["Editors"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let login = e
+        .client
+        .send(
+            common::ADDR,
+            "POST",
+            "/session",
+            None,
+            Some(json!({"username": "edith", "password": "edith password", "cookie": false})),
+        )
+        .await;
+    let token = login.body["token"].as_str().unwrap().to_string();
+    let r = e
+        .client
+        .send(
+            common::ADDR,
+            "POST",
+            "/filtering/preview",
+            Some(&token),
+            Some(json!({"change": {"op": "put_rules", "body": {"rules": ["||x.test^"]}}})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+    let (s, _) = e
+        .call(
+            "POST",
+            "/filtering/preview",
+            Some(json!({"change": {"op": "put_rules", "body": {"rules": ["||x.test^"]}}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}

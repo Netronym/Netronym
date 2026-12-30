@@ -35,6 +35,8 @@ use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::etag::{self, IfMatch};
 use crate::{ApiState, Body, Server, jsonpatch};
 
+mod preview;
+
 pub fn router() -> OpenApiRouter<Arc<ApiState>> {
     OpenApiRouter::new()
         .routes(routes!(status, update_options))
@@ -64,6 +66,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(services))
         .routes(routes!(check))
         .routes(routes!(effective_settings))
+        .routes(routes!(preview::preview))
 }
 
 impl From<EditError> for ApiError {
@@ -252,34 +255,35 @@ async fn update_options(
     for h in req.hosts_files.iter().flatten() {
         check_local_file(server, h, true)?;
     }
-    let (section, ()) = edit(server, move |f| {
-        if let Some(p) = req.protection {
-            f.config.protection = p;
-        }
-        if let Some(h) = req.update_interval_hours {
-            f.update_interval_hours = h;
-        }
-        if let Some(m) = req.max_list_size_mb {
-            if m == 0 {
-                return Err(EditError::Invalid(
-                    "max_list_size_mb must be at least 1".into(),
-                ));
-            }
-            f.max_list_size_mb = m;
-        }
-        if let Some(h) = req.hosts_files {
-            f.hosts_files = Some(h.into_iter().map(Into::into).collect());
-        }
-        if let Some(b) = req.block_firefox_doh {
-            f.block_firefox_doh = b;
-        }
-        if let Some(b) = req.block_icloud_private_relay {
-            f.block_icloud_private_relay = b;
-        }
-        Ok(())
-    })
-    .await?;
+    let (section, ()) = edit(server, move |f| apply_options(f, req)).await?;
     Ok(Json(status_of(server, &section)))
+}
+
+fn apply_options(f: &mut FilteringSection, req: FilteringOptions) -> Result<(), EditError> {
+    if let Some(p) = req.protection {
+        f.config.protection = p;
+    }
+    if let Some(h) = req.update_interval_hours {
+        f.update_interval_hours = h;
+    }
+    if let Some(m) = req.max_list_size_mb {
+        if m == 0 {
+            return Err(EditError::Invalid(
+                "max_list_size_mb must be at least 1".into(),
+            ));
+        }
+        f.max_list_size_mb = m;
+    }
+    if let Some(h) = req.hosts_files {
+        f.hosts_files = Some(h.into_iter().map(Into::into).collect());
+    }
+    if let Some(b) = req.block_firefox_doh {
+        f.block_firefox_doh = b;
+    }
+    if let Some(b) = req.block_icloud_private_relay {
+        f.block_icloud_private_relay = b;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -353,8 +357,14 @@ fn precondition<T: Serialize>(
 
 /// A merge patch body: a JSON object, without the read-only `paused_until`.
 fn parse_patch(body: &Bytes) -> ApiResult<serde_json::Value> {
-    let mut patch: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|e| ApiError::bad_request(format!("invalid JSON: {e}")))?;
+    clean_patch(
+        serde_json::from_slice(body)
+            .map_err(|e| ApiError::bad_request(format!("invalid JSON: {e}")))?,
+    )
+}
+
+/// [`parse_patch`] for a patch already parsed.
+fn clean_patch(mut patch: serde_json::Value) -> ApiResult<serde_json::Value> {
     let Some(map) = patch.as_object_mut() else {
         return Err(ApiError::bad_request("a merge patch is a JSON object"));
     };
@@ -390,12 +400,16 @@ async fn put_global(
     let if_match = etag::if_match(&headers);
     let (section, ()) = edit(s.server()?, move |f| {
         precondition(&if_match, "the global settings", &f.config.global)?;
-        f.config.global = policy;
+        apply_put_global(f, policy);
         Ok(())
     })
     .await?;
     let global = section.config.global;
     Ok(etag::tagged(StatusCode::OK, &etag::of(&global), global))
+}
+
+fn apply_put_global(f: &mut FilteringSection, policy: Policy) {
+    f.config.global = policy;
 }
 
 /// Changes some of the global settings with a JSON merge patch (RFC 7386): objects merge, `null`
@@ -420,16 +434,23 @@ async fn patch_global(
     let if_match = etag::if_match(&headers);
     let (section, ()) = edit(s.server()?, move |f| {
         precondition(&if_match, "the global settings", &f.config.global)?;
-        let new: Policy = patched(&f.config.global, &patch)?;
-        if let Some(m) = rules_error(&new.rules) {
-            return Err(EditError::Invalid(m));
-        }
-        f.config.global = new;
-        Ok(())
+        apply_patch_global(f, &patch)
     })
     .await?;
     let global = section.config.global;
     Ok(etag::tagged(StatusCode::OK, &etag::of(&global), global))
+}
+
+fn apply_patch_global(
+    f: &mut FilteringSection,
+    patch: &serde_json::Value,
+) -> Result<(), EditError> {
+    let new: Policy = patched(&f.config.global, patch)?;
+    if let Some(m) = rules_error(&new.rules) {
+        return Err(EditError::Invalid(m));
+    }
+    f.config.global = new;
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -488,21 +509,29 @@ async fn put_rules(
     Body(req): Body<Rules>,
 ) -> ApiResult<Json<Rules>> {
     auth.require(Section::Filtering, Access::Modify)?;
-    let rules: Vec<String> = req
-        .rules
-        .into_iter()
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty())
-        .collect();
+    let rules = clean_rules(req.rules);
     check_rules(&rules)?;
     let (section, ()) = edit(s.server()?, move |f| {
-        f.config.global.rules = rules;
+        apply_put_rules(f, rules);
         Ok(())
     })
     .await?;
     Ok(Json(Rules {
         rules: section.config.global.rules,
     }))
+}
+
+/// The rules trimmed, without the empty ones.
+fn clean_rules(rules: Vec<String>) -> Vec<String> {
+    rules
+        .into_iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
+fn apply_put_rules(f: &mut FilteringSection, rules: Vec<String>) {
+    f.config.global.rules = rules;
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -542,6 +571,18 @@ async fn quick_rule(
     Body(req): Body<QuickRule>,
 ) -> ApiResult<Json<QuickRuleResult>> {
     auth.require(Section::Filtering, Access::Modify)?;
+    let (domain, block) = quick_rule_input(&req)?;
+    let client = req.client.filter(|c| !c.is_empty());
+    let group = req.group.filter(|g| !g.is_empty());
+    let (_, result) = edit(s.server()?, move |f| {
+        apply_quick_rule(f, &domain, block, client.as_deref(), group.as_deref())
+    })
+    .await?;
+    Ok(Json(result))
+}
+
+/// The checked domain (lowercase, without a final dot) and whether the action blocks.
+fn quick_rule_input(req: &QuickRule) -> ApiResult<(String, bool)> {
     let domain = req.domain.trim().trim_end_matches('.').to_ascii_lowercase();
     let valid = !domain.is_empty()
         && domain.len() <= 253
@@ -566,6 +607,16 @@ async fn quick_rule(
             )));
         }
     };
+    Ok((domain, block))
+}
+
+fn apply_quick_rule(
+    f: &mut FilteringSection,
+    domain: &str,
+    block: bool,
+    client: Option<&str>,
+    group: Option<&str>,
+) -> Result<QuickRuleResult, EditError> {
     let block_rule = format!("||{domain}^");
     let allow_rule = format!("@@||{domain}^");
     let (wanted, opposite) = if block {
@@ -573,47 +624,41 @@ async fn quick_rule(
     } else {
         (allow_rule, block_rule)
     };
-    let client = req.client.filter(|c| !c.is_empty());
-    let group = req.group.filter(|g| !g.is_empty());
-    let (_, result) = edit(s.server()?, move |f| {
-        let rules = if let Some(name) = &client {
-            &mut f
-                .config
-                .clients
-                .iter_mut()
-                .find(|c| c.name == *name)
-                .ok_or_else(|| EditError::NotFound(format!("no client {name:?}")))?
-                .policy
-                .rules
-        } else if let Some(name) = &group {
-            &mut f
-                .config
-                .groups
-                .iter_mut()
-                .find(|g| g.name == *name)
-                .ok_or_else(|| EditError::NotFound(format!("no group {name:?}")))?
-                .policy
-                .rules
-        } else {
-            &mut f.config.global.rules
-        };
-        let mut out = QuickRuleResult {
-            added: None,
-            removed: None,
-            rules: Vec::new(),
-        };
-        if let Some(i) = rules.iter().position(|r| r.trim() == opposite) {
-            rules.remove(i);
-            out.removed = Some(opposite);
-        } else if !rules.iter().any(|r| r.trim() == wanted) {
-            rules.push(wanted.clone());
-            out.added = Some(wanted);
-        }
-        out.rules = rules.clone();
-        Ok(out)
-    })
-    .await?;
-    Ok(Json(result))
+    let rules = if let Some(name) = client {
+        &mut f
+            .config
+            .clients
+            .iter_mut()
+            .find(|c| c.name == name)
+            .ok_or_else(|| EditError::NotFound(format!("no client {name:?}")))?
+            .policy
+            .rules
+    } else if let Some(name) = group {
+        &mut f
+            .config
+            .groups
+            .iter_mut()
+            .find(|g| g.name == name)
+            .ok_or_else(|| EditError::NotFound(format!("no group {name:?}")))?
+            .policy
+            .rules
+    } else {
+        &mut f.config.global.rules
+    };
+    let mut out = QuickRuleResult {
+        added: None,
+        removed: None,
+        rules: Vec::new(),
+    };
+    if let Some(i) = rules.iter().position(|r| r.trim() == opposite) {
+        rules.remove(i);
+        out.removed = Some(opposite);
+    } else if !rules.iter().any(|r| r.trim() == wanted) {
+        rules.push(wanted.clone());
+        out.added = Some(wanted);
+    }
+    out.rules = rules.clone();
+    Ok(out)
 }
 
 /// The global DNS rewrites.
@@ -640,11 +685,15 @@ async fn put_rewrites(
 ) -> ApiResult<Json<Vec<Rewrite>>> {
     auth.require(Section::Filtering, Access::Modify)?;
     let (section, ()) = edit(s.server()?, move |f| {
-        f.config.global.rewrites = list;
+        apply_put_rewrites(f, list);
         Ok(())
     })
     .await?;
     Ok(Json(section.config.global.rewrites))
+}
+
+fn apply_put_rewrites(f: &mut FilteringSection, list: Vec<Rewrite>) {
+    f.config.global.rewrites = list;
 }
 
 fn same_rewrite(a: &Rewrite, b: &Rewrite) -> bool {
@@ -664,23 +713,24 @@ async fn add_rewrite(
 ) -> ApiResult<(StatusCode, Json<Rewrite>)> {
     auth.require(Section::Filtering, Access::Modify)?;
     let added = rw.clone();
-    edit(s.server()?, move |f| {
-        if f.config
-            .global
-            .rewrites
-            .iter()
-            .any(|r| same_rewrite(r, &rw))
-        {
-            return Err(EditError::Conflict(format!(
-                "a rewrite of {} to {} exists",
-                rw.domain, rw.answer
-            )));
-        }
-        f.config.global.rewrites.push(rw);
-        Ok(())
-    })
-    .await?;
+    edit(s.server()?, move |f| apply_add_rewrite(f, rw)).await?;
     Ok((StatusCode::CREATED, Json(added)))
+}
+
+fn apply_add_rewrite(f: &mut FilteringSection, rw: Rewrite) -> Result<(), EditError> {
+    if f.config
+        .global
+        .rewrites
+        .iter()
+        .any(|r| same_rewrite(r, &rw))
+    {
+        return Err(EditError::Conflict(format!(
+            "a rewrite of {} to {} exists",
+            rw.domain, rw.answer
+        )));
+    }
+    f.config.global.rewrites.push(rw);
+    Ok(())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -700,27 +750,28 @@ async fn delete_rewrite(
     Body(key): Body<RewriteKey>,
 ) -> ApiResult<StatusCode> {
     auth.require(Section::Filtering, Access::Delete)?;
+    edit(s.server()?, move |f| apply_delete_rewrite(f, key)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn apply_delete_rewrite(f: &mut FilteringSection, key: RewriteKey) -> Result<(), EditError> {
     let target = Rewrite {
         domain: key.domain,
         answer: key.answer,
         enabled: true,
     };
-    edit(s.server()?, move |f| {
-        let before = f.config.global.rewrites.len();
-        f.config
-            .global
-            .rewrites
-            .retain(|r| !same_rewrite(r, &target));
-        if f.config.global.rewrites.len() == before {
-            return Err(EditError::NotFound(format!(
-                "no rewrite of {} to {}",
-                target.domain, target.answer
-            )));
-        }
-        Ok(())
-    })
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
+    let before = f.config.global.rewrites.len();
+    f.config
+        .global
+        .rewrites
+        .retain(|r| !same_rewrite(r, &target));
+    if f.config.global.rewrites.len() == before {
+        return Err(EditError::NotFound(format!(
+            "no rewrite of {} to {}",
+            target.domain, target.answer
+        )));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -855,44 +906,45 @@ async fn add_list(
     let server = s.server()?;
     check_local_file(server, &req.url, false)?;
     check_mode(req.kind, req.mode)?;
-    let (_, config) = edit(server, move |f| {
-        if let Some(l) = f.lists.iter().find(|l| {
-            l.mode == req.mode && netronym_server::filterlists::same_list_url(&l.url, &req.url)
-        }) {
-            return Err(EditError::Conflict(format!(
-                "{} is already list {} ({}) in this mode",
-                req.url,
-                l.id,
-                l.name.as_deref().unwrap_or(&l.url)
-            )));
-        }
-        let id = match req.id {
-            Some(id) if f.lists.iter().any(|l| l.id == id) => {
-                return Err(EditError::Conflict(format!("list id {id} is in use")));
-            }
-            Some(id) => id,
-            None => f.lists.iter().map(|l| l.id).max().unwrap_or(0) + 1,
-        };
-        if id == 0 || id >= MAX_LIST_ID {
-            return Err(EditError::Invalid(format!("list id {id} is out of range")));
-        }
-        let config = FilterListConfig {
-            id,
-            name: req.name.filter(|n| !n.trim().is_empty()),
-            url: req.url,
-            kind: req.kind,
-            mode: req.mode,
-            enabled: req.enabled,
-            comment: req.comment.filter(|c| !c.trim().is_empty()),
-        };
-        f.lists.push(config.clone());
-        Ok(config)
-    })
-    .await?;
+    let (_, config) = edit(server, move |f| apply_add_list(f, req)).await?;
     if config.enabled {
         refresh_one(server, config.id).await;
     }
     Ok((StatusCode::CREATED, Json(list_info(server, config))))
+}
+
+fn apply_add_list(f: &mut FilteringSection, req: NewList) -> Result<FilterListConfig, EditError> {
+    if let Some(l) = f.lists.iter().find(|l| {
+        l.mode == req.mode && netronym_server::filterlists::same_list_url(&l.url, &req.url)
+    }) {
+        return Err(EditError::Conflict(format!(
+            "{} is already list {} ({}) in this mode",
+            req.url,
+            l.id,
+            l.name.as_deref().unwrap_or(&l.url)
+        )));
+    }
+    let id = match req.id {
+        Some(id) if f.lists.iter().any(|l| l.id == id) => {
+            return Err(EditError::Conflict(format!("list id {id} is in use")));
+        }
+        Some(id) => id,
+        None => f.lists.iter().map(|l| l.id).max().unwrap_or(0) + 1,
+    };
+    if id == 0 || id >= MAX_LIST_ID {
+        return Err(EditError::Invalid(format!("list id {id} is out of range")));
+    }
+    let config = FilterListConfig {
+        id,
+        name: req.name.filter(|n| !n.trim().is_empty()),
+        url: req.url,
+        kind: req.kind,
+        mode: req.mode,
+        enabled: req.enabled,
+        comment: req.comment.filter(|c| !c.trim().is_empty()),
+    };
+    f.lists.push(config.clone());
+    Ok(config)
 }
 
 async fn find_list(server: &Server, id: u32) -> ApiResult<FilterListConfig> {
@@ -954,36 +1006,42 @@ async fn put_list(
     let server = s.server()?;
     check_local_file(server, &req.url, false)?;
     check_mode(req.kind, req.mode)?;
-    let (_, (config, refetch)) = edit(server, move |f| {
-        if f.lists.iter().any(|l| {
-            l.id != id
-                && l.mode == req.mode
-                && netronym_server::filterlists::same_list_url(&l.url, &req.url)
-        }) {
-            return Err(EditError::Conflict(format!(
-                "{} is already a list in this mode",
-                req.url
-            )));
-        }
-        let l = f
-            .lists
-            .iter_mut()
-            .find(|l| l.id == id)
-            .ok_or_else(|| EditError::NotFound(format!("no filter list with id {id}")))?;
-        let refetch = req.enabled && (l.url != req.url || !l.enabled);
-        l.name = req.name.filter(|n| !n.trim().is_empty());
-        l.url = req.url;
-        l.kind = req.kind;
-        l.mode = req.mode;
-        l.enabled = req.enabled;
-        l.comment = req.comment.filter(|c| !c.trim().is_empty());
-        Ok((l.clone(), refetch))
-    })
-    .await?;
+    let (_, (config, refetch)) = edit(server, move |f| apply_put_list(f, id, req)).await?;
     if refetch {
         refresh_one(server, id).await;
     }
     Ok(Json(list_info(server, config)))
+}
+
+/// Changes list `id`; returns it as stored and whether it is to be downloaded again.
+fn apply_put_list(
+    f: &mut FilteringSection,
+    id: u32,
+    req: ListUpdate,
+) -> Result<(FilterListConfig, bool), EditError> {
+    if f.lists.iter().any(|l| {
+        l.id != id
+            && l.mode == req.mode
+            && netronym_server::filterlists::same_list_url(&l.url, &req.url)
+    }) {
+        return Err(EditError::Conflict(format!(
+            "{} is already a list in this mode",
+            req.url
+        )));
+    }
+    let l = f
+        .lists
+        .iter_mut()
+        .find(|l| l.id == id)
+        .ok_or_else(|| EditError::NotFound(format!("no filter list with id {id}")))?;
+    let refetch = req.enabled && (l.url != req.url || !l.enabled);
+    l.name = req.name.filter(|n| !n.trim().is_empty());
+    l.url = req.url;
+    l.kind = req.kind;
+    l.mode = req.mode;
+    l.enabled = req.enabled;
+    l.comment = req.comment.filter(|c| !c.trim().is_empty());
+    Ok((l.clone(), refetch))
 }
 
 /// Removes a filter list, and its id from every group's and client's `lists`.
@@ -998,24 +1056,25 @@ async fn delete_list(
     Path(id): Path<u32>,
 ) -> ApiResult<StatusCode> {
     auth.require(Section::Filtering, Access::Delete)?;
-    edit(s.server()?, move |f| {
-        let before = f.lists.len();
-        f.lists.retain(|l| l.id != id);
-        if f.lists.len() == before {
-            return Err(EditError::NotFound(format!("no filter list with id {id}")));
-        }
-        let policies = std::iter::once(&mut f.config.global)
-            .chain(f.config.groups.iter_mut().map(|g| &mut g.policy))
-            .chain(f.config.clients.iter_mut().map(|c| &mut c.policy));
-        for p in policies {
-            if let Some(lists) = &mut p.lists {
-                lists.retain(|l| *l != id);
-            }
-        }
-        Ok(())
-    })
-    .await?;
+    edit(s.server()?, move |f| apply_delete_list(f, id)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn apply_delete_list(f: &mut FilteringSection, id: u32) -> Result<(), EditError> {
+    let before = f.lists.len();
+    f.lists.retain(|l| l.id != id);
+    if f.lists.len() == before {
+        return Err(EditError::NotFound(format!("no filter list with id {id}")));
+    }
+    let policies = std::iter::once(&mut f.config.global)
+        .chain(f.config.groups.iter_mut().map(|g| &mut g.policy))
+        .chain(f.config.clients.iter_mut().map(|c| &mut c.policy));
+    for p in policies {
+        if let Some(lists) = &mut p.lists {
+            lists.retain(|l| *l != id);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1366,27 +1425,12 @@ async fn list_groups(
 async fn add_group(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
-    Body(mut group): Body<GroupConfig>,
+    Body(group): Body<GroupConfig>,
 ) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::Modify)?;
     check_rules(&group.policy.rules)?;
     let server = s.server()?;
-    let (_, g) = edit(server, move |f| {
-        group.name = check_name("group", &group.name)?;
-        if f.config
-            .groups
-            .iter()
-            .any(|g| g.name.eq_ignore_ascii_case(&group.name))
-        {
-            return Err(EditError::Conflict(format!(
-                "group {:?} exists",
-                group.name
-            )));
-        }
-        f.config.groups.push(group.clone());
-        Ok(group)
-    })
-    .await?;
+    let (_, g) = edit(server, move |f| apply_add_group(f, group)).await?;
     // A new group starts unpaused.
     server
         .filters
@@ -1397,6 +1441,25 @@ async fn add_group(
         &etag::of(&g),
         show_group(&server.filters.pauses(), g, Timestamp::now()),
     ))
+}
+
+fn apply_add_group(
+    f: &mut FilteringSection,
+    mut group: GroupConfig,
+) -> Result<GroupConfig, EditError> {
+    group.name = check_name("group", &group.name)?;
+    if f.config
+        .groups
+        .iter()
+        .any(|g| g.name.eq_ignore_ascii_case(&group.name))
+    {
+        return Err(EditError::Conflict(format!(
+            "group {:?} exists",
+            group.name
+        )));
+    }
+    f.config.groups.push(group.clone());
+    Ok(group)
 }
 
 /// One group.
@@ -1467,6 +1530,51 @@ fn replace_group(
         }
     }
     Ok((old, group))
+}
+
+fn apply_put_group(
+    f: &mut FilteringSection,
+    name: &str,
+    group: GroupConfig,
+) -> Result<(String, GroupConfig), EditError> {
+    let i = group_index(f, name)?;
+    replace_group(f, i, group)
+}
+
+fn apply_patch_group(
+    f: &mut FilteringSection,
+    name: &str,
+    patch: &serde_json::Value,
+) -> Result<(String, GroupConfig), EditError> {
+    let i = group_index(f, name)?;
+    let new: GroupConfig = patched(&f.config.groups[i], patch)?;
+    if let Some(m) = rules_error(&new.policy.rules) {
+        return Err(EditError::Invalid(m));
+    }
+    replace_group(f, i, new)
+}
+
+/// Removes a group, refused while clients are assigned to it; returns its name.
+fn apply_delete_group(f: &mut FilteringSection, name: &str) -> Result<String, EditError> {
+    let members: Vec<&str> = f
+        .config
+        .clients
+        .iter()
+        .filter(|c| {
+            c.group
+                .as_deref()
+                .is_some_and(|g| g.eq_ignore_ascii_case(name))
+        })
+        .map(|c| c.name.as_str())
+        .collect();
+    if !members.is_empty() {
+        return Err(EditError::Conflict(format!(
+            "clients are assigned to group {name:?}: {}",
+            members.join(", ")
+        )));
+    }
+    let i = group_index(f, name)?;
+    Ok(f.config.groups.remove(i).name)
 }
 
 #[derive(Clone, Copy)]
@@ -1560,7 +1668,7 @@ async fn put_group(
         move |f| {
             let i = group_index(f, &name)?;
             precondition(&if_match, &format!("group {name:?}"), &f.config.groups[i])?;
-            replace_group(f, i, group)
+            apply_put_group(f, &name, group)
         },
         pause_follows(server, PauseKind::Group),
     )
@@ -1596,11 +1704,7 @@ async fn patch_group(
         move |f| {
             let i = group_index(f, &name)?;
             precondition(&if_match, &format!("group {name:?}"), &f.config.groups[i])?;
-            let new: GroupConfig = patched(&f.config.groups[i], &patch)?;
-            if let Some(m) = rules_error(&new.policy.rules) {
-                return Err(EditError::Invalid(m));
-            }
-            replace_group(f, i, new)
+            apply_patch_group(f, &name, &patch)
         },
         pause_follows(server, PauseKind::Group),
     )
@@ -1659,27 +1763,7 @@ async fn delete_group(
     let server = s.server()?;
     edit_then(
         server,
-        move |f| {
-            let members: Vec<&str> = f
-                .config
-                .clients
-                .iter()
-                .filter(|c| {
-                    c.group
-                        .as_deref()
-                        .is_some_and(|g| g.eq_ignore_ascii_case(&name))
-                })
-                .map(|c| c.name.as_str())
-                .collect();
-            if !members.is_empty() {
-                return Err(EditError::Conflict(format!(
-                    "clients are assigned to group {name:?}: {}",
-                    members.join(", ")
-                )));
-            }
-            let i = group_index(f, &name)?;
-            Ok(f.config.groups.remove(i).name)
-        },
+        move |f| apply_delete_group(f, &name),
         pause_ends_with(server, PauseKind::Group),
     )
     .await?;
@@ -1827,27 +1911,12 @@ async fn runtime_clients(
 async fn add_client(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
-    Body(mut client): Body<ClientConfig>,
+    Body(client): Body<ClientConfig>,
 ) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::Modify)?;
     check_rules(&client.policy.rules)?;
     let server = s.server()?;
-    let (_, c) = edit(server, move |f| {
-        client.name = check_name("client", &client.name)?;
-        if f.config
-            .clients
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case(&client.name))
-        {
-            return Err(EditError::Conflict(format!(
-                "client {:?} exists",
-                client.name
-            )));
-        }
-        f.config.clients.push(client.clone());
-        Ok(client)
-    })
-    .await?;
+    let (_, c) = edit(server, move |f| apply_add_client(f, client)).await?;
     // A new client starts unpaused.
     server
         .filters
@@ -1858,6 +1927,25 @@ async fn add_client(
         &etag::of(&c),
         show_client(&server.filters.pauses(), c, Timestamp::now()),
     ))
+}
+
+fn apply_add_client(
+    f: &mut FilteringSection,
+    mut client: ClientConfig,
+) -> Result<ClientConfig, EditError> {
+    client.name = check_name("client", &client.name)?;
+    if f.config
+        .clients
+        .iter()
+        .any(|c| c.name.eq_ignore_ascii_case(&client.name))
+    {
+        return Err(EditError::Conflict(format!(
+            "client {:?} exists",
+            client.name
+        )));
+    }
+    f.config.clients.push(client.clone());
+    Ok(client)
 }
 
 async fn find_client(server: &Server, name: &str) -> ApiResult<ClientConfig> {
@@ -1898,6 +1986,34 @@ fn replace_client(
     }
     let old = std::mem::replace(&mut f.config.clients[i], client.clone()).name;
     Ok((old, client))
+}
+
+fn apply_put_client(
+    f: &mut FilteringSection,
+    name: &str,
+    client: ClientConfig,
+) -> Result<(String, ClientConfig), EditError> {
+    let i = client_index(f, name)?;
+    replace_client(f, i, client)
+}
+
+fn apply_patch_client(
+    f: &mut FilteringSection,
+    name: &str,
+    patch: &serde_json::Value,
+) -> Result<(String, ClientConfig), EditError> {
+    let i = client_index(f, name)?;
+    let new: ClientConfig = patched(&f.config.clients[i], patch)?;
+    if let Some(m) = rules_error(&new.policy.rules) {
+        return Err(EditError::Invalid(m));
+    }
+    replace_client(f, i, new)
+}
+
+/// Removes a client; returns its name.
+fn apply_delete_client(f: &mut FilteringSection, name: &str) -> Result<String, EditError> {
+    let i = client_index(f, name)?;
+    Ok(f.config.clients.remove(i).name)
 }
 
 /// The answer to a change of a client: its tag and `paused_until`.
@@ -1955,7 +2071,7 @@ async fn put_client(
         move |f| {
             let i = client_index(f, &name)?;
             precondition(&if_match, &format!("client {name:?}"), &f.config.clients[i])?;
-            replace_client(f, i, client)
+            apply_put_client(f, &name, client)
         },
         pause_follows(server, PauseKind::Client),
     )
@@ -1991,11 +2107,7 @@ async fn patch_client(
         move |f| {
             let i = client_index(f, &name)?;
             precondition(&if_match, &format!("client {name:?}"), &f.config.clients[i])?;
-            let new: ClientConfig = patched(&f.config.clients[i], &patch)?;
-            if let Some(m) = rules_error(&new.policy.rules) {
-                return Err(EditError::Invalid(m));
-            }
-            replace_client(f, i, new)
+            apply_patch_client(f, &name, &patch)
         },
         pause_follows(server, PauseKind::Client),
     )
@@ -2053,10 +2165,7 @@ async fn delete_client(
     let server = s.server()?;
     edit_then(
         server,
-        move |f| {
-            let i = client_index(f, &name)?;
-            Ok(f.config.clients.remove(i).name)
-        },
+        move |f| apply_delete_client(f, &name),
         pause_ends_with(server, PauseKind::Client),
     )
     .await?;

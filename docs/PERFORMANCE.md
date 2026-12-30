@@ -1,5 +1,18 @@
 # Performance
 
+## Previewing a filtering change (2026-12-30)
+
+A preview (`POST /filtering/preview`) reuses the serving block and allow engines and compiles
+only the custom rules and the lists that changed into a small engine beside them, so it costs
+memory for the changed lists only. Decisions are remembered in a table of 100 000 pairs and the
+tallies are bounded (20 000 names and 4 096 clients per class, 16 clients per name), so the
+memory left is small whatever the traffic. The default window is 24 hours, at most 500 000 logged
+queries read newest first, within 20 seconds. Measured on a development workstation (release
+build, in-process, no network; the Pi-class numbers are not measured yet): replaying 500 000 logged
+queries from 199 clients for 20 000 names against a rule change took 0.35 s when the pairs repeat
+(20 000 distinct decisions) and 0.94 s when every query is a distinct pair (500 000 decisions),
+reading the query log's SQLite database included.
+
 ## On virtual machines (2026-12-26)
 
 Rocky Linux 10 VM with 4 vCPUs (host CPU type, Xeon E5-2630 v3 host shared with other VMs) and

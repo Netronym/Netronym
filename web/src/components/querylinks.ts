@@ -1,10 +1,11 @@
 import type { Schemas } from "../api/client";
 
-/** The query log filtered to a client (address or name) or a group. */
-export function queryLogLink(f: { client?: string; group?: string }): string {
+/** The query log filtered to a client (address or name), a group or a name. */
+export function queryLogLink(f: { client?: string; group?: string; name?: string }): string {
   const q = new URLSearchParams();
   if (f.client) q.set("client", f.client);
   if (f.group) q.set("group", f.group);
+  if (f.name) q.set("name", f.name);
   return `/querylog?${q.toString()}`;
 }
 

@@ -182,6 +182,7 @@ pub const ADDR: &str = "192.0.2.10";
 pub struct Env {
     pub client: Client,
     pub pipeline: Arc<netronym_server::Pipeline>,
+    pub filters: Arc<netronym_server::filterlists::FilterService>,
     pub zones: Arc<netronym_server::zones::ZoneManager>,
     pub token: String,
     /// The server's data folder.
@@ -278,7 +279,7 @@ impl Env {
         let state = Arc::new(ApiState::open(&config.data_dir).unwrap().with_server(
             netronym_api::Server {
                 pipeline: pipeline.clone(),
-                filters,
+                filters: filters.clone(),
                 reloader,
                 zones: manager.clone(),
                 zone_defaults: config.primary_zone_defaults(),
@@ -294,6 +295,7 @@ impl Env {
         Env {
             client,
             pipeline,
+            filters,
             zones: manager,
             token,
             data_dir: config.data_dir.clone(),

@@ -851,6 +851,70 @@ any other, but its rules never block.
   suspects. `DELETE /filtering/suspects` (modify) clears this node's suspects; it is not
   forwarded to the cluster primary. Switch a list with `PUT /filtering/lists/{id}` (`mode`).
 
+#### Previewing a change
+
+Every filtering edit in the web UI has a **Preview** button next to Save (custom rules, the
+list dialog and, for a trial list, "Preview enforcing", groups, clients, a new rewrite, blocked
+services and the global settings). A preview, also called a dry run or a simulation, shows what
+the change would have done to recent real queries, without saving or applying anything.
+
+- **What it does.** It reads the logged queries the filter decided (kind `recursive`, `cached`,
+  `blocked` or `rewritten`) from the last 1 hour to 7 days, newest first, and decides each one
+  twice at the time it was asked: under the configuration the server runs now, and under the
+  changed one. The recorded decision is never compared, so lists refreshed since, CNAME-cloaking
+  blocks, blocked record types and pauses add no noise, and a change that changes nothing
+  reports zeros. Pauses are left out (a pause is not a configuration change); the blocked
+  services' schedule is evaluated at the time of each query.
+- **What it reports.** Only the differences: *newly blocked* (not blocked before, blocked now),
+  *newly allowed* (blocked before, not now) and *changed answer* (neither blocked, but resolved
+  became answered by a rewrite, hosts file or safe search, or the answer differs). Being blocked
+  by another list or rule is not a difference. For each class: queries, distinct names and
+  clients (counted up to 20 000 names and 4 096 clients; `names_capped` and `clients_capped`
+  say when more exist), the 20 most queried names with how they were decided before and after,
+  the 20 busiest clients and the 20 newest example queries (with their query log entry id).
+  The totals give the queries read, the distinct questions decided, queries decided alike, rows
+  skipped, the time taken and `partial` when a limit stopped it.
+- **Clients.** Both sides identify the client again from the logged address, plus the MAC address
+  and host name the server knows for that address now (when a client uses them). When that finds
+  no persistent client, the client the query was logged with (by name, so ClientIDs and stale MAC
+  addresses still work) is used if it exists in that configuration; a client renamed by the
+  change is followed. A client that did not exist when the query was logged is identified like
+  any other. With `[query_log] anonymize_client_ip` the log holds networks: the preview still
+  runs, tells clients apart by network and says so in `notes` (`anonymized_clients`).
+- **Reuse.** The candidate shares the serving block and allow engines and compiles only what
+  changed into a small engine beside them: the custom rules of every level, and the lists that
+  are new, have a new URL or kind, or were disabled. Their text comes from the stored copy (when
+  it came from the same URL) or is fetched into memory with the usual download settings and size
+  limit; nothing is written to the data directory. A mode change, disabling, removing or renaming
+  a list needs no compiling. `$badfilter`, `$important`, exceptions and hosts rules work across
+  both engines. Known difference from a full build: between equally ranked rules from different
+  engines the rule named in the report may differ, and two conflicting `$dnsrewrite` rules from
+  different engines may pick the other one; the decisions are otherwise equal. Memory is the
+  serving engine, shared, plus the changed lists. A Save made during a preview keeps the old
+  state alive until the preview ends.
+- **Limits.** `hours` (default 24, 1 to 168), `max_rows` (default 500 000, 1 000 to 2 000 000)
+  logged rows read, and `time_budget_secs` (default 20, 1 to 60) for the replay; what was read
+  when a limit is hit is reported with `partial` set to `rows` or `time` (`cancelled` when the
+  request was dropped). Fetching and compiling lists is bounded by the download timeouts instead.
+  Decisions are remembered in a table of 100 000 pairs (cleared when full: only speed suffers).
+  One preview runs at a time on a node: another gets `409 preview_busy`. Closing the dialog (or
+  dropping the request) stops the replay within about a thousand rows.
+- **Node-local.** A preview replays this node's query log against this node's serving state. In a
+  cluster it is not forwarded to the primary, and the cluster's logs are not merged.
+- **Permissions.** Filtering Modify (Filtering Delete for the `delete_*` changes, as their own
+  endpoints) and Logs View. Nothing is audited or written. With the query log off it answers
+  `409 query_log_off`.
+- **API.** `POST /filtering/preview` takes `change`, one edit in the body its own endpoint takes
+  and checked the same way (`options` for `PATCH /filtering`, `put_global`, `patch_global`,
+  `put_rules`, `quick_rule`, `put_rewrites`, `add_rewrite`, `delete_rewrite`, `add_list`,
+  `put_list` and `delete_list` with the list `id`, `add_group`, `put_group`, `patch_group` and
+  `delete_group` with the group `name`, and the same four for clients), and optionally `hours`,
+  `max_rows` and `time_budget_secs`. `If-Match` is not used.
+- **What it cannot see.** Access lists, rate limiting, local zones, blocked record types, the
+  CNAME-cloaking check of answers, trial counting, rebinding protection, AAAA filtering and DNS64
+  are not replayed, and queries the log never held (clients with `query_log = false`, names in
+  `[query_log] ignored`) cannot be previewed.
+
 ### Policy settings (global, group and client)
 
 These keys can be set directly in `[filtering]` (the global policy), in each

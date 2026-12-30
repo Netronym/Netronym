@@ -20,6 +20,7 @@ pub mod nameservers;
 pub mod notifications;
 pub mod notify;
 pub mod pipeline;
+pub mod preview;
 pub mod proxyproto;
 pub mod quic;
 pub mod ratelimit;

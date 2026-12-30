@@ -20,8 +20,19 @@
 //! by an enforced list blocks and isn't counted; a rule held by several trial lists counts for
 //! each. A trial list's own `$dnsrewrite` and exception rules are ignored, and CNAME cloaking
 //! checks never use trial lists.
+//!
+//! [`Filtering::preview`] builds the state a changed configuration would have without compiling
+//! the lists again: the candidate shares the serving [`Filter`] and adds a small *side* filter
+//! with the custom rules of the candidate and the lists that changed. Ids compiled into the side
+//! filter carry [`PREVIEW_ALIAS`], and the candidate's list sets use the aliased ids, so the
+//! serving engines' rules under the old ids are simply not selected. The two filters are searched
+//! as one (`Engine::matches_in`): `$badfilter`, `$important`, exceptions and hosts rules work
+//! across them. Known difference from a full build: between equally ranked rules from different
+//! engines the reported rule may differ, and two conflicting `$dnsrewrite` rules from different
+//! engines may pick the other one; the decisions are otherwise equal. A preview `Filtering` is
+//! for `identify*` and `decide*` only.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -30,7 +41,7 @@ use netronym_proto::Rtype;
 use serde::{Deserialize, Serialize};
 
 use crate::check::{
-    Filter, HOSTS_LIST, MatchedRule, REWRITES_LIST, Reason, SERVICES_LIST, Verdict,
+    Filter, HOSTS_LIST, MatchedRule, REWRITES_LIST, Reason, SERVICES_LIST, Verdict, check_layered,
 };
 use crate::clients::{ClientConfig, ClientIndex, ClientInfo, GroupConfig, validate_tag};
 use crate::engine::{Engine, ListSet, Request};
@@ -52,6 +63,17 @@ pub const GROUP_RULES: ListId = 0x4000_0000;
 pub const CLIENT_RULES: ListId = 0x6000_0000;
 /// Filter list ids must lie in `1..MAX_LIST_ID`.
 pub const MAX_LIST_ID: ListId = GROUP_RULES;
+/// Ids compiled into a preview's side engine carry this bit (see [`Filtering::preview`]).
+pub const PREVIEW_ALIAS: ListId = 0x8000_0000;
+
+/// `id` without the preview alias (the special ids SERVICES/HOSTS/REWRITES_LIST unchanged).
+pub fn unalias(id: ListId) -> ListId {
+    if id >= REWRITES_LIST {
+        id
+    } else {
+        id & !PREVIEW_ALIAS
+    }
+}
 
 /// Whether a filter list allows or blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +104,22 @@ pub struct ListContent<'a> {
     /// Disabled lists keep their id valid in settings but are not loaded.
     pub enabled: bool,
     pub text: &'a str,
+}
+
+/// Where a preview gets a list's rules: the serving engine (same id, kind and content), or text
+/// compiled beside it.
+pub enum PreviewSource<'a> {
+    Base,
+    Text(&'a str),
+}
+
+/// A list of a preview's candidate configuration.
+pub struct PreviewList<'a> {
+    pub id: ListId,
+    pub kind: ListKind,
+    pub mode: ListMode,
+    pub enabled: bool,
+    pub source: PreviewSource<'a>,
 }
 
 /// Clients, groups and the global settings.
@@ -189,8 +227,12 @@ impl Effective {
 /// The loaded filtering state; rebuilt when the configuration or a list changes.
 #[derive(Debug)]
 pub struct Filtering {
-    filter: Filter,
-    hosts: HostsTable,
+    filter: Arc<Filter>,
+    /// A preview's own rules, searched together with `filter`.
+    side: Option<Filter>,
+    hosts: Arc<HostsTable>,
+    /// The enabled lists and their kinds.
+    loaded: HashMap<ListId, ListKind>,
     index: ClientIndex,
     global: Effective,
     groups: Vec<Effective>,
@@ -212,53 +254,136 @@ impl Filtering {
         lists: &[ListContent<'_>],
         hosts: HostsTable,
     ) -> Result<Filtering, String> {
-        let mut known = HashSet::new();
-        for l in lists {
-            if l.id == GLOBAL_RULES || l.id >= MAX_LIST_ID {
-                return Err(format!("list id {} is out of range 1..{MAX_LIST_ID}", l.id));
-            }
-            if !known.insert(l.id) {
-                return Err(format!("list id {} is used twice", l.id));
-            }
-            if l.kind == ListKind::Allow && l.mode == ListMode::Trial {
-                return Err(format!(
-                    "list {}: an allowlist cannot be a trial list",
-                    l.id
-                ));
-            }
-        }
-        unique("group", config.groups.iter().map(|g| &g.name))?;
-        unique("client", config.clients.iter().map(|c| &c.name))?;
+        validate_lists(config, lists)?;
         let active = Self::without_disabled(config);
         let config = &active;
         let index = ClientIndex::new(&config.clients, &config.groups)?;
 
-        let mut block: Vec<(ListId, String)> = vec![(GLOBAL_RULES, config.global.rules.join("\n"))];
-        for (i, g) in config.groups.iter().enumerate() {
-            block.push((GROUP_RULES + i as u32, g.policy.rules.join("\n")));
-        }
-        for (i, c) in config.clients.iter().enumerate() {
-            block.push((CLIENT_RULES + i as u32, c.policy.rules.join("\n")));
-        }
+        let ids = IdMap::default();
         let enabled = |kind| lists.iter().filter(move |l| l.enabled && l.kind == kind);
+        let block = custom_rules(config, &ids);
         let block_engine = Engine::new(
             block
                 .iter()
                 .map(|(id, t)| (*id, t.as_str()))
                 .chain(enabled(ListKind::Block).map(|l| (l.id, l.text))),
         );
-        for (id, stats) in &block_engine.stats().lists {
-            if (*id == GLOBAL_RULES || *id >= MAX_LIST_ID)
-                && let Some((line, err)) = stats.errors.first()
-            {
-                return Err(format!("custom rule {line:?}: {err}"));
-            }
-        }
+        check_custom_rules(&block_engine)?;
         let filter = Filter {
             allow: Engine::new(enabled(ListKind::Allow).map(|l| (l.id, l.text))),
             block: block_engine,
         };
+        Filtering::assemble(
+            config,
+            index,
+            lists,
+            &ids,
+            Arc::new(filter),
+            None,
+            Arc::new(hosts),
+        )
+    }
 
+    /// The state `config` would have, reusing `base`'s engines (decision 6 of the preview). Custom
+    /// rules and the `Text` lists are compiled into a side engine under aliased ids; `Base` lists
+    /// must be enabled lists of `base` with the same kind. `hosts`: `None` shares `base`'s. No
+    /// pauses apply.
+    pub fn preview(
+        base: &Filtering,
+        config: &FilteringConfig,
+        lists: &[PreviewList<'_>],
+        hosts: Option<HostsTable>,
+    ) -> Result<Filtering, String> {
+        if base.side.is_some() {
+            return Err("a preview cannot build on a preview".into());
+        }
+        let contents: Vec<ListContent<'_>> = lists
+            .iter()
+            .map(|l| ListContent {
+                id: l.id,
+                kind: l.kind,
+                mode: l.mode,
+                enabled: l.enabled,
+                text: "",
+            })
+            .collect();
+        validate_lists(config, &contents)?;
+        let active = Self::without_disabled(config);
+        let config = &active;
+        let index = ClientIndex::new(&config.clients, &config.groups)?;
+
+        let mut ids = IdMap {
+            side_lists: HashSet::new(),
+            alias_custom: true,
+        };
+        let mut texts: Vec<(ListId, &str, ListKind)> = Vec::new();
+        for l in lists.iter().filter(|l| l.enabled) {
+            match l.source {
+                PreviewSource::Base => {
+                    if base.loaded.get(&l.id) != Some(&l.kind) {
+                        return Err(format!(
+                            "list {} is not loaded as a {:?} list",
+                            l.id, l.kind
+                        ));
+                    }
+                }
+                PreviewSource::Text(t) => {
+                    ids.side_lists.insert(l.id);
+                    texts.push((l.id | PREVIEW_ALIAS, t, l.kind));
+                }
+            }
+        }
+        let block = custom_rules(config, &ids);
+        let side_of = |kind| {
+            texts
+                .iter()
+                .filter(move |t| t.2 == kind)
+                .map(|&(id, t, _)| (id, t))
+        };
+        let block_engine = Engine::new(
+            block
+                .iter()
+                .map(|(id, t)| (*id, t.as_str()))
+                .chain(side_of(ListKind::Block)),
+        );
+        check_custom_rules(&block_engine)?;
+        let side = Filter {
+            allow: Engine::new(side_of(ListKind::Allow)),
+            block: block_engine,
+        };
+        let hosts = match hosts {
+            Some(h) => Arc::new(h),
+            None => Arc::clone(&base.hosts),
+        };
+        Filtering::assemble(
+            config,
+            index,
+            &contents,
+            &ids,
+            Arc::clone(&base.filter),
+            Some(side),
+            hosts,
+        )
+    }
+
+    /// Resolves the clients and groups of `config` (already without disabled ones) over the
+    /// engines. `lists` supplies ids, kinds, modes and whether they are enabled, not text.
+    fn assemble(
+        config: &FilteringConfig,
+        index: ClientIndex,
+        lists: &[ListContent<'_>],
+        ids: &IdMap,
+        filter: Arc<Filter>,
+        side: Option<Filter>,
+        hosts: Arc<HostsTable>,
+    ) -> Result<Filtering, String> {
+        let known: HashSet<ListId> = lists.iter().map(|l| l.id).collect();
+        let enabled = |kind| lists.iter().filter(move |l| l.enabled && l.kind == kind);
+        let loaded: HashMap<ListId, ListKind> = lists
+            .iter()
+            .filter(|l| l.enabled)
+            .map(|l| (l.id, l.kind))
+            .collect();
         let all_enabled: Vec<ListId> = lists.iter().filter(|l| l.enabled).map(|l| l.id).collect();
         let trial_ids: HashSet<ListId> = enabled(ListKind::Block)
             .filter(|l| l.mode == ListMode::Trial)
@@ -273,18 +398,22 @@ impl Filtering {
                 client,
                 group,
                 tags,
-                &known,
-                &all_enabled,
-                &trial_ids,
+                &ListSetup {
+                    known: &known,
+                    all_enabled: &all_enabled,
+                    trial_ids: &trial_ids,
+                    map_list: &|id| ids.list(id),
+                },
             )
         };
-        let global = resolve(&[(&config.global, GLOBAL_RULES)], None, None, Vec::new())?;
+        let global_id = ids.custom(GLOBAL_RULES);
+        let global = resolve(&[(&config.global, global_id)], None, None, Vec::new())?;
         let mut groups = Vec::new();
         for (i, g) in config.groups.iter().enumerate() {
             let tags = merged_tags(&[&g.tags])?;
             let levels = [
-                (&g.policy, GROUP_RULES + i as u32),
-                (&config.global, GLOBAL_RULES),
+                (&g.policy, ids.custom(GROUP_RULES + i as u32)),
+                (&config.global, global_id),
             ];
             groups.push(
                 resolve(&levels, None, Some(&g.name), tags)
@@ -294,13 +423,13 @@ impl Filtering {
         let mut clients = Vec::new();
         let mut client_in_group = Vec::new();
         for (i, c) in config.clients.iter().enumerate() {
-            let own = (&c.policy, CLIENT_RULES + i as u32);
+            let own = (&c.policy, ids.custom(CLIENT_RULES + i as u32));
             let in_group = |gi: usize| -> Result<Effective, String> {
                 let g = &config.groups[gi];
                 let levels = [
                     own,
-                    (&g.policy, GROUP_RULES + gi as u32),
-                    (&config.global, GLOBAL_RULES),
+                    (&g.policy, ids.custom(GROUP_RULES + gi as u32)),
+                    (&config.global, global_id),
                 ];
                 resolve(
                     &levels,
@@ -320,7 +449,7 @@ impl Filtering {
                 }
                 None => (
                     resolve(
-                        &[own, (&config.global, GLOBAL_RULES)],
+                        &[own, (&config.global, global_id)],
                         Some(&c.name),
                         None,
                         merged_tags(&[&c.tags])?,
@@ -336,7 +465,9 @@ impl Filtering {
         }
         Ok(Filtering {
             filter,
+            side,
             hosts,
+            loaded,
             index,
             global,
             groups,
@@ -523,9 +654,56 @@ impl Filtering {
         hits
     }
 
-    /// The rule engines (for statistics and checks).
+    /// The rule engines (for statistics and checks); for a preview, the serving ones it shares.
     pub fn filter(&self) -> &Filter {
         &self.filter
+    }
+
+    fn check(&self, req: &Request<'_>, protection: bool) -> Verdict {
+        match &self.side {
+            Some(side) => check_layered(&self.filter, side, req, protection),
+            None => self.filter.check(req, protection),
+        }
+    }
+
+    /// [`Filtering::identify`] for a logged query (decision 5 of the preview): when the request
+    /// identifies no persistent client, the enabled client named `logged` (any case), in the
+    /// group of the request's network when it has no group of its own.
+    pub fn identify_logged(&self, info: &ClientInfo<'_>, logged: Option<&str>) -> &Effective {
+        if self.index.client(info).is_none()
+            && let Some(name) = logged
+            && let Some(ci) = self.clients.iter().position(|e| {
+                e.client
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })
+        {
+            let group = info.ip.and_then(|ip| self.index.group_by_ip(ip));
+            return group
+                .and_then(|g| self.client_in_group[ci].get(g))
+                .unwrap_or(&self.clients[ci]);
+        }
+        self.identify(info)
+    }
+
+    /// Whether the blocked services of `eff` are paused by their schedule at `at`.
+    pub fn services_paused_at(&self, eff: &Effective, at: Timestamp) -> bool {
+        eff.services_pause.as_ref().is_some_and(|p| p.contains(at))
+    }
+
+    /// The group or client whose custom rules have id `id` (aliased or not): ("group", name) or
+    /// ("client", name); `None` for other ids.
+    pub fn rules_owner(&self, id: ListId) -> Option<(&'static str, &str)> {
+        let id = unalias(id);
+        if (GROUP_RULES..CLIENT_RULES).contains(&id) {
+            let e = self.groups.get((id - GROUP_RULES) as usize)?;
+            Some(("group", e.group.as_deref()?))
+        } else if (CLIENT_RULES..REWRITES_LIST).contains(&id) {
+            let e = self.clients.get((id - CLIENT_RULES) as usize)?;
+            Some(("client", e.client.as_deref()?))
+        } else {
+            None
+        }
     }
 
     /// Decides a query from `client` (with settings `eff`) for `host`.
@@ -580,7 +758,7 @@ impl Filtering {
                 client_tags: &eff.tags,
                 lists: Some(&eff.lists),
             };
-            let v = self.filter.check(&req, protection);
+            let v = self.check(&req, protection);
             if v.reason != Reason::NotFiltered {
                 return v;
             }
@@ -588,7 +766,7 @@ impl Filtering {
         if !protection {
             return Verdict::default();
         }
-        if eff.services_pause.as_ref().is_none_or(|p| !p.contains(now)) {
+        if !self.services_paused_at(eff, now) {
             let req = Request {
                 client_ip: client.ip,
                 client_name: eff.client.as_deref(),
@@ -662,7 +840,7 @@ impl Filtering {
             client_tags: &eff.tags,
             lists: Some(&eff.lists),
         };
-        self.filter.check(&req, true)
+        self.check(&req, true)
     }
 
     fn hosts_file(&self, host: &str, qtype: Rtype) -> Option<Verdict> {
@@ -732,6 +910,85 @@ fn rdata_ip(d: &netronym_proto::Rdata) -> Option<IpAddr> {
     }
 }
 
+/// Which ids a build uses for list ids and custom-rule ids (identity outside previews).
+#[derive(Default)]
+struct IdMap {
+    /// Lists compiled into the side engine.
+    side_lists: HashSet<ListId>,
+    /// Custom rules live in the side engine.
+    alias_custom: bool,
+}
+
+impl IdMap {
+    fn list(&self, id: ListId) -> ListId {
+        if self.side_lists.contains(&id) {
+            id | PREVIEW_ALIAS
+        } else {
+            id
+        }
+    }
+
+    fn custom(&self, id: ListId) -> ListId {
+        if self.alias_custom {
+            id | PREVIEW_ALIAS
+        } else {
+            id
+        }
+    }
+}
+
+/// The ids, kinds and modes of `lists` and the names of `config`.
+fn validate_lists(config: &FilteringConfig, lists: &[ListContent<'_>]) -> Result<(), String> {
+    let mut known = HashSet::new();
+    for l in lists {
+        if l.id == GLOBAL_RULES || l.id >= MAX_LIST_ID {
+            return Err(format!("list id {} is out of range 1..{MAX_LIST_ID}", l.id));
+        }
+        if !known.insert(l.id) {
+            return Err(format!("list id {} is used twice", l.id));
+        }
+        if l.kind == ListKind::Allow && l.mode == ListMode::Trial {
+            return Err(format!(
+                "list {}: an allowlist cannot be a trial list",
+                l.id
+            ));
+        }
+    }
+    unique("group", config.groups.iter().map(|g| &g.name))?;
+    unique("client", config.clients.iter().map(|c| &c.name))
+}
+
+/// The custom rules of every level, by list id.
+fn custom_rules(config: &FilteringConfig, ids: &IdMap) -> Vec<(ListId, String)> {
+    let mut rules = vec![(ids.custom(GLOBAL_RULES), config.global.rules.join("\n"))];
+    for (i, g) in config.groups.iter().enumerate() {
+        rules.push((
+            ids.custom(GROUP_RULES + i as u32),
+            g.policy.rules.join("\n"),
+        ));
+    }
+    for (i, c) in config.clients.iter().enumerate() {
+        rules.push((
+            ids.custom(CLIENT_RULES + i as u32),
+            c.policy.rules.join("\n"),
+        ));
+    }
+    rules
+}
+
+/// An error in a custom rule (the lists' errors are only counted).
+fn check_custom_rules(engine: &Engine) -> Result<(), String> {
+    for (id, stats) in &engine.stats().lists {
+        let id = unalias(*id);
+        if (id == GLOBAL_RULES || id >= MAX_LIST_ID)
+            && let Some((line, err)) = stats.errors.first()
+        {
+            return Err(format!("custom rule {line:?}: {err}"));
+        }
+    }
+    Ok(())
+}
+
 fn unique<'a>(what: &str, names: impl Iterator<Item = &'a String>) -> Result<(), String> {
     let mut seen = HashSet::new();
     for n in names {
@@ -757,16 +1014,31 @@ fn merged_tags(sets: &[&Vec<String>]) -> Result<Vec<String>, String> {
     Ok(tags)
 }
 
+/// What `resolve` needs to know about the lists.
+struct ListSetup<'a> {
+    /// Every configured list id.
+    known: &'a HashSet<ListId>,
+    /// The enabled lists, for levels that don't choose.
+    all_enabled: &'a [ListId],
+    trial_ids: &'a HashSet<ListId>,
+    /// The id a list has in the engines (see [`IdMap`]).
+    map_list: &'a dyn Fn(ListId) -> ListId,
+}
+
 /// Resolves `levels` (most specific first, each with its custom rules' list id).
 fn resolve(
     levels: &[(&Policy, ListId)],
     client: Option<&str>,
     group: Option<&str>,
     tags: Vec<String>,
-    known: &HashSet<ListId>,
-    all_enabled: &[ListId],
-    trial_ids: &HashSet<ListId>,
+    set: &ListSetup<'_>,
 ) -> Result<Effective, String> {
+    let ListSetup {
+        known,
+        all_enabled,
+        trial_ids,
+        map_list,
+    } = set;
     fn first<T: Clone>(
         levels: &[(&Policy, ListId)],
         f: impl Fn(&Policy) -> Option<&T>,
@@ -782,8 +1054,10 @@ fn resolve(
         lists.into_iter().partition(|id| trial_ids.contains(id));
     let lists: ListSet = enforced
         .into_iter()
+        .map(map_list)
         .chain(levels.iter().map(|(_, id)| *id))
         .collect();
+    let trial: Vec<ListId> = trial.into_iter().map(map_list).collect();
     let with_trial = (!trial.is_empty()).then(|| {
         lists
             .ids()

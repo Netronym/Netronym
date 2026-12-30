@@ -6,6 +6,7 @@ import { api, unwrap } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy, type Policy } from "../../components/PolicyEditor";
+import { PreviewButton } from "../../components/PreviewButton";
 import { mergePatch } from "../../components/patch";
 import { showError, showSaved } from "../../components/util";
 import { ProtectionCard } from "../DashboardPage";
@@ -36,15 +37,27 @@ export function FilterSettingsPage() {
       });
     }
   }, [status.data]);
+  // Only what changed goes to the server: rules, rewrites and blocked services have their own
+  // pages and stay as they are there.
+  const policyPatch = () => {
+    const current = global.data ?? {};
+    return mergePatch(
+      cleanPolicy(current),
+      cleanPolicy({ ...policy, rules: current.rules, rewrites: current.rewrites, blocked_services: current.blocked_services }),
+    );
+  };
+  const optionsBody = () => ({
+    protection: opts.protection,
+    update_interval_hours: opts.update_interval_hours,
+    max_list_size_mb: opts.max_list_size_mb,
+    hosts_files: opts.systemHosts ? null : opts.hosts,
+    block_firefox_doh: opts.firefox,
+    block_icloud_private_relay: opts.icloud,
+  });
   const savePolicy = useMutation({
-    // Only what changed goes to the server: rules, rewrites and blocked services have their own
-    // pages and stay as they are there.
     mutationFn: async () => {
       const current = global.data ?? {};
-      const patch = mergePatch(
-        cleanPolicy(current),
-        cleanPolicy({ ...policy, rules: current.rules, rewrites: current.rewrites, blocked_services: current.blocked_services }),
-      );
+      const patch = policyPatch();
       if (Object.keys(patch).length === 0) return current;
       return unwrap(api.PATCH("/filtering/global", { body: patch as never }));
     },
@@ -55,19 +68,7 @@ export function FilterSettingsPage() {
     onError: showError,
   });
   const saveOpts = useMutation({
-    mutationFn: () =>
-      unwrap(
-        api.PATCH("/filtering", {
-          body: {
-            protection: opts.protection,
-            update_interval_hours: opts.update_interval_hours,
-            max_list_size_mb: opts.max_list_size_mb,
-            hosts_files: opts.systemHosts ? null : opts.hosts,
-            block_firefox_doh: opts.firefox,
-            block_icloud_private_relay: opts.icloud,
-          },
-        }),
-      ),
+    mutationFn: () => unwrap(api.PATCH("/filtering", { body: optionsBody() })),
     onSuccess: (data) => {
       qc.setQueryData(["filtering"], data);
       showSaved();
@@ -108,6 +109,7 @@ export function FilterSettingsPage() {
             />
             {modify && (
               <Group justify="flex-end">
+                <PreviewButton change={() => ({ op: "options", body: optionsBody() })} />
                 <Button onClick={() => saveOpts.mutate()} loading={saveOpts.isPending}>
                   {t("Save")}
                 </Button>
@@ -123,6 +125,7 @@ export function FilterSettingsPage() {
           <PolicyEditor value={policy} onChange={setPolicy} inherits={false} />
           {modify && (
             <Group justify="flex-end" mt="md">
+              <PreviewButton change={() => (Object.keys(policyPatch()).length ? { op: "patch_global", patch: policyPatch() as never } : null)} />
               <Button onClick={() => savePolicy.mutate()} loading={savePolicy.isPending}>
                 {t("Save")}
               </Button>

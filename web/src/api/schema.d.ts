@@ -979,6 +979,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/filtering/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Previews a filtering change against this node's query log: the last `hours` of logged
+         *     queries are decided under the current configuration and under the changed one, and only the
+         *     differences are reported. Nothing is saved or applied. One preview at a time.
+         */
+        post: operations["preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filtering/rewrites": {
         parameters: {
             query?: never;
@@ -3455,6 +3476,11 @@ export interface components {
          * @enum {string}
          */
         Part: "server" | "resolving" | "filtering" | "zones" | "dhcp" | "web" | "logging" | "users" | "history";
+        /**
+         * @description Why a preview stopped before the window was read.
+         * @enum {string}
+         */
+        Partial: "rows" | "time" | "cancelled";
         PasswordChange: {
             current_password: string;
             new_password: string;
@@ -3537,6 +3563,208 @@ export interface components {
             statistics?: boolean | null;
             /** @description Upstream servers used instead of the server's own resolution. */
             upstreams?: string[] | null;
+        };
+        /** @description One filtering edit, as its endpoint takes it. */
+        PreviewChange: {
+            body: components["schemas"]["FilteringOptions"];
+            /** @enum {string} */
+            op: "options";
+        } | {
+            body: components["schemas"]["Policy"];
+            /** @enum {string} */
+            op: "put_global";
+        } | {
+            /** @enum {string} */
+            op: "patch_global";
+            patch: Record<string, never>;
+        } | {
+            body: components["schemas"]["Rules"];
+            /** @enum {string} */
+            op: "put_rules";
+        } | {
+            body: components["schemas"]["QuickRule"];
+            /** @enum {string} */
+            op: "quick_rule";
+        } | {
+            body: components["schemas"]["Rewrite"][];
+            /** @enum {string} */
+            op: "put_rewrites";
+        } | {
+            body: components["schemas"]["Rewrite"];
+            /** @enum {string} */
+            op: "add_rewrite";
+        } | {
+            body: components["schemas"]["RewriteKey"];
+            /** @enum {string} */
+            op: "delete_rewrite";
+        } | {
+            body: components["schemas"]["NewList"];
+            /** @enum {string} */
+            op: "add_list";
+        } | {
+            body: components["schemas"]["ListUpdate"];
+            /** Format: int32 */
+            id: number;
+            /** @enum {string} */
+            op: "put_list";
+        } | {
+            /** Format: int32 */
+            id: number;
+            /** @enum {string} */
+            op: "delete_list";
+        } | {
+            body: components["schemas"]["GroupConfig"];
+            /** @enum {string} */
+            op: "add_group";
+        } | {
+            body: components["schemas"]["GroupConfig"];
+            name: string;
+            /** @enum {string} */
+            op: "put_group";
+        } | {
+            name: string;
+            /** @enum {string} */
+            op: "patch_group";
+            patch: Record<string, never>;
+        } | {
+            name: string;
+            /** @enum {string} */
+            op: "delete_group";
+        } | {
+            body: components["schemas"]["ClientConfig"];
+            /** @enum {string} */
+            op: "add_client";
+        } | {
+            body: components["schemas"]["ClientConfig"];
+            name: string;
+            /** @enum {string} */
+            op: "put_client";
+        } | {
+            name: string;
+            /** @enum {string} */
+            op: "patch_client";
+            patch: Record<string, never>;
+        } | {
+            name: string;
+            /** @enum {string} */
+            op: "delete_client";
+        };
+        /** @description The queries one kind of difference touches. */
+        PreviewClass: {
+            /**
+             * Format: int64
+             * @description Distinct clients (at most 4 096 are counted).
+             */
+            clients: number;
+            clients_capped: boolean;
+            /**
+             * Format: int64
+             * @description Distinct names (at most 20 000 are counted).
+             */
+            names: number;
+            names_capped: boolean;
+            /** Format: int64 */
+            queries: number;
+            /** @description The newest queries. */
+            samples: components["schemas"]["PreviewSample"][];
+            top_clients: components["schemas"]["PreviewClient"][];
+            /** @description Most queried first. */
+            top_names: components["schemas"]["PreviewName"][];
+        };
+        /** @description A client a change affects. */
+        PreviewClient: {
+            /** @description The address as logged. */
+            client: string;
+            client_name?: string | null;
+            /** Format: int64 */
+            queries: number;
+        };
+        /** @description A name a change affects. */
+        PreviewName: {
+            /** @description And with the change. */
+            after: string;
+            /** @description How the first affected query was decided now. */
+            before: string;
+            /**
+             * Format: int64
+             * @description Distinct clients (at most 16 are told apart).
+             */
+            clients: number;
+            name: string;
+            /** Format: int64 */
+            queries: number;
+        };
+        /** @description What a change would have done to the queries of a window. */
+        PreviewReport: {
+            changed_answer: components["schemas"]["PreviewClass"];
+            /**
+             * Format: int64
+             * @description Distinct questions decided (client, logged client, name, type, schedule states).
+             */
+            decided: number;
+            /** Format: int64 */
+            elapsed_ms: number;
+            newly_allowed: components["schemas"]["PreviewClass"];
+            newly_blocked: components["schemas"]["PreviewClass"];
+            /** @description The change leaves the filtering configuration as it is: nothing was replayed. */
+            no_change: boolean;
+            /** @description `anonymized_clients`. */
+            notes: string[];
+            partial?: null | components["schemas"]["Partial"];
+            /**
+             * Format: int64
+             * @description Logged queries read (resolved, cached, blocked or rewritten ones).
+             */
+            queries: number;
+            /** Format: date-time */
+            since: string;
+            /**
+             * Format: int64
+             * @description Rows with an address or type that can't be read.
+             */
+            skipped: number;
+            /**
+             * Format: int64
+             * @description Queries decided alike.
+             */
+            unchanged: number;
+            /** Format: date-time */
+            until: string;
+        };
+        PreviewRequest: {
+            /** @description The change, in the body its edit endpoint takes. */
+            change: components["schemas"]["PreviewChange"];
+            /**
+             * Format: int32
+             * @description Hours of the query log to replay (default 24, 1 to 168).
+             */
+            hours?: number | null;
+            /**
+             * Format: int64
+             * @description At most this many logged queries, newest first (default 500000, 1000 to 2000000).
+             */
+            max_rows?: number | null;
+            /**
+             * Format: int32
+             * @description Seconds the replay may take (default 20, 1 to 60); what was read by then is reported.
+             */
+            time_budget_secs?: number | null;
+        };
+        /** @description One affected query. */
+        PreviewSample: {
+            after: string;
+            before: string;
+            client: string;
+            client_name?: string | null;
+            /**
+             * Format: int64
+             * @description The query log entry.
+             */
+            id: number;
+            qname: string;
+            qtype: string;
+            /** Format: date-time */
+            time: string;
         };
         ProbeResult: {
             /** @description Other DHCP servers that answered, with the address each offered. */
@@ -8471,6 +8699,79 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Another preview is running, or the query log is off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A list couldn't be downloaded */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -388,6 +388,14 @@ impl ClientDirectory {
         }
     }
 
+    /// Reads what [`ask`](Self::ask) queues (tests).
+    #[cfg(test)]
+    pub(crate) fn watch_asks(&self) -> Box<dyn FnMut() -> usize> {
+        let (tx, mut rx) = mpsc::channel(1024);
+        *self.asks.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        Box::new(move || std::iter::from_fn(|| rx.try_recv().ok()).count())
+    }
+
     /// The MAC address of `ip`, when known; an unknown address is looked up in the background.
     pub fn mac(&self, ip: IpAddr) -> Option<Mac> {
         let ip = netronym_proto::net::canonical_ip(ip);
@@ -406,6 +414,15 @@ impl ClientDirectory {
         None
     }
 
+    /// The MAC address of `ip` when known: [`mac`](Self::mac) without the background lookup.
+    pub fn known_mac(&self, ip: IpAddr) -> Option<Mac> {
+        let ip = netronym_proto::net::canonical_ip(ip);
+        self.tables
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .mac(ip)
+    }
+
     /// The name of `ip` and where it came from: the hosts files, then DHCP leases, the sources
     /// and mDNS, then a reverse lookup (started in the background when there is none yet or it
     /// is old).
@@ -414,13 +431,19 @@ impl ClientDirectory {
         ip: IpAddr,
         filtering: Option<&Filtering>,
     ) -> Option<(String, RuntimeSource)> {
-        self.name_from(ip, filtering, true)
+        self.name_from(ip, filtering, true, true)
     }
 
     /// The name `host:<name>` client identifiers match: [`name`](Self::name) without mDNS, whose
     /// names any device on the network can claim for any address.
     pub fn host_name(&self, ip: IpAddr, filtering: Option<&Filtering>) -> Option<String> {
-        self.name_from(ip, filtering, false).map(|n| n.0)
+        self.name_from(ip, filtering, false, true).map(|n| n.0)
+    }
+
+    /// [`host_name`](Self::host_name) without the reverse lookup it starts for an unknown
+    /// address.
+    pub fn known_host_name(&self, ip: IpAddr, filtering: Option<&Filtering>) -> Option<String> {
+        self.name_from(ip, filtering, false, false).map(|n| n.0)
     }
 
     fn name_from(
@@ -428,6 +451,7 @@ impl ClientDirectory {
         ip: IpAddr,
         filtering: Option<&Filtering>,
         mdns: bool,
+        lookup: bool,
     ) -> Option<(String, RuntimeSource)> {
         let ip = netronym_proto::net::canonical_ip(ip);
         if let Some(n) = filtering.and_then(|f| f.hosts_name(ip)) {
@@ -443,7 +467,7 @@ impl ClientDirectory {
                 None => (None, true),
             }
         };
-        if ask && is_private(ip) && !ip.is_unspecified() && self.config().rdns {
+        if lookup && ask && is_private(ip) && !ip.is_unspecified() && self.config().rdns {
             self.ask(Ask::Rdns(ip));
         }
         found.map(|n| (n, RuntimeSource::Rdns))
@@ -897,6 +921,17 @@ mod tests {
         let later = unix_ms() + SEEN_FOR.as_millis() as u64 + 1;
         prune_seen(&mut dir.seen.write().unwrap(), later);
         assert!(dir.seen.read().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_known_readers_queue_no_lookups() {
+        let dir = ClientDirectory::default();
+        let mut queued = dir.watch_asks();
+        let ip: IpAddr = "10.35.70.20".parse().unwrap();
+        assert!(dir.known_mac(ip).is_none() && dir.known_host_name(ip, None).is_none());
+        assert_eq!(queued(), 0);
+        assert!(dir.mac(ip).is_none() && dir.host_name(ip, None).is_none());
+        assert_eq!(queued(), 2, "the asking readers do queue them");
     }
 
     fn mac(s: &str) -> Mac {

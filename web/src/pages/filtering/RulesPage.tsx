@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
+import { PreviewButton } from "../../components/PreviewButton";
 import { showError, showSaved } from "../../components/util";
 
 export function RulesPage() {
@@ -33,9 +34,12 @@ export function RulesPage() {
         description={t("Rules for every client, in AdGuard syntax. Groups and clients can add their own.")}
         actions={
           can("filtering", "modify") && (
-            <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!dirty}>
-              {t("Save")}
-            </Button>
+            <>
+              <PreviewButton disabled={!dirty} change={() => ({ op: "put_rules", body: { rules: text.split("\n") } })} />
+              <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!dirty}>
+                {t("Save")}
+              </Button>
+            </>
           )
         }
       />

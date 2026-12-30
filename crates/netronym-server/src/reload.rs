@@ -63,6 +63,14 @@ impl std::fmt::Display for EditError {
     }
 }
 
+/// A `[filtering]` edit being worked out: the file, the section as written and as changed.
+struct FilteringEdit<T> {
+    doc: toml_edit::DocumentMut,
+    written: crate::filterlists::FilteringSection,
+    section: crate::filterlists::FilteringSection,
+    out: T,
+}
+
 /// The running server's reloadable parts.
 pub struct Reloader {
     path: PathBuf,
@@ -291,17 +299,14 @@ impl Reloader {
         self.edit_filtering_then(change, |_| ())
     }
 
-    /// Like [`Reloader::edit_filtering`]; `committed` runs with the result of `change` once the
-    /// change is in effect, still holding the lock that serialises configuration edits.
-    pub fn edit_filtering_then<T>(
+    /// Reads the file, parses the section as written and applies `change` to it.
+    fn read_filtering<T>(
         &self,
         change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
-        committed: impl FnOnce(&T),
-    ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
-        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        let io = |e: std::io::Error| EditError::Io(format!("{}: {e}", self.path.display()));
-        let text = std::fs::read_to_string(&self.path).map_err(io)?;
-        let mut doc: toml_edit::DocumentMut = text
+    ) -> Result<FilteringEdit<T>, EditError> {
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|e| EditError::Io(format!("{}: {e}", self.path.display())))?;
+        let doc: toml_edit::DocumentMut = text
             .parse()
             .map_err(|e| EditError::Io(format!("{}: {e}", self.path.display())))?;
         // The section as written, from the file itself (unresolved paths).
@@ -319,6 +324,54 @@ impl Reloader {
         };
         let mut section = written.clone();
         let out = change(&mut section)?;
+        Ok(FilteringEdit {
+            doc,
+            written,
+            section,
+            out,
+        })
+    }
+
+    /// The resolved `[filtering]` section `change` would produce (as
+    /// [`Reloader::edit_filtering`] would apply it), without writing or applying anything. A
+    /// change that leaves the section as written returns the current resolved section.
+    pub fn preview_filtering<T>(
+        &self,
+        change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
+    ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
+        let _current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let FilteringEdit {
+            mut doc,
+            written,
+            section,
+            out,
+        } = self.read_filtering(change)?;
+        if section == written {
+            return Ok((self.filters.section(), out));
+        }
+        let mut table = crate::tomledit::to_table(&section).map_err(EditError::Invalid)?;
+        crate::tomledit::as_array_of_tables(&mut table, &["filter_list", "group", "client"]);
+        crate::tomledit::merge_section(&mut doc, "filtering", table);
+        let new = Config::from_toml(&doc.to_string(), &self.path)
+            .map_err(|e| EditError::Invalid(e.to_string()))?;
+        Ok((new.filtering, out))
+    }
+
+    /// Like [`Reloader::edit_filtering`]; `committed` runs with the result of `change` once the
+    /// change is in effect, still holding the lock that serialises configuration edits.
+    pub fn edit_filtering_then<T>(
+        &self,
+        change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
+        committed: impl FnOnce(&T),
+    ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let io = |e: std::io::Error| EditError::Io(format!("{}: {e}", self.path.display()));
+        let FilteringEdit {
+            mut doc,
+            written,
+            section,
+            out,
+        } = self.read_filtering(change)?;
         if section == written {
             committed(&out);
             return Ok((section, out));
@@ -1009,6 +1062,30 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
             .unwrap_err();
         assert_eq!(err, EditError::Invalid("refused".into()));
         assert_eq!(rw(&pipeline).await, "10.0.0.9");
+    }
+
+    #[tokio::test]
+    async fn previewing_a_filtering_edit_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, pipeline) = setup(dir.path());
+        let before = std::fs::read_to_string(&path).unwrap();
+        let current = reloader.filters.section();
+
+        let (section, out) = reloader
+            .preview_filtering(|s| {
+                s.config.global.rules.push("||preview.test^".into());
+                Ok(7)
+            })
+            .unwrap();
+        assert_eq!(out, 7);
+        assert_eq!(section.config.global.rules, ["||preview.test^"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(reloader.filters.section(), current);
+        assert_eq!(rw(&pipeline).await, "10.0.0.1");
+
+        let (same, ()) = reloader.preview_filtering(|_| Ok(())).unwrap();
+        assert_eq!(same, current);
     }
 
     #[tokio::test]

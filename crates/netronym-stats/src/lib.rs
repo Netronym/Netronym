@@ -43,6 +43,17 @@ use serde::{Deserialize, Serialize};
 pub use counts::{Counts, Top, UpstreamTop};
 pub use store::{ClientActivity, LogRow, Page, Search};
 
+/// One logged query, as a preview replays it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayRow {
+    pub id: i64,
+    pub time_ms: i64,
+    pub client: String,
+    pub client_name: Option<String>,
+    pub qname: String,
+    pub qtype: String,
+}
+
 /// How a query was answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -500,6 +511,21 @@ impl Stats {
     pub fn client_activity(&self, since: i64, limit: u32) -> Result<Vec<ClientActivity>, String> {
         let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
         store::client_activity(&conn, since, limit.clamp(1, 10_000))
+    }
+
+    /// The logged queries the filter decided (kind recursive, cached, blocked or rewritten) from
+    /// `since` to `until` (Unix ms), newest first, at most `max`, read on a connection of its own
+    /// (searches aren't held up); `each` returns false to stop. Returns the rows read.
+    pub fn replay(
+        &self,
+        since: i64,
+        until: i64,
+        max: u64,
+        each: impl FnMut(ReplayRow) -> bool,
+    ) -> Result<u64, String> {
+        self.flush();
+        let conn = store::open_read_only(&self.path)?;
+        store::replay(&conn, since, until, max, each)
     }
 
     /// Every entry matching `q` (ignoring `before` and `limit`), newest first, at most `max`.

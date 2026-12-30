@@ -5663,6 +5663,105 @@
         ]
       }
     },
+    "/filtering/preview": {
+      "post": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Previews a filtering change against this node's query log: the last `hours` of logged\nqueries are decided under the current configuration and under the changed one, and only the\ndifferences are reported. Nothing is saved or applied. One preview at a time.",
+        "operationId": "preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another preview is running, or the query log is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "A list couldn't be downloaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/filtering/rewrites": {
       "get": {
         "tags": [
@@ -15866,6 +15965,15 @@
           "history"
         ]
       },
+      "Partial": {
+        "type": "string",
+        "description": "Why a preview stopped before the window was read.",
+        "enum": [
+          "rows",
+          "time",
+          "cancelled"
+        ]
+      },
       "PasswordChange": {
         "type": "object",
         "required": [
@@ -16150,6 +16258,691 @@
           }
         },
         "additionalProperties": false
+      },
+      "PreviewChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "`PATCH /filtering`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/FilteringOptions"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "options"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PUT /filtering/global`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/Policy"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "put_global"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PATCH /filtering/global`.",
+            "required": [
+              "patch",
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "patch_global"
+                ]
+              },
+              "patch": {
+                "type": "object"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PUT /filtering/rules`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/Rules"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "put_rules"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`POST /filtering/rules/quick`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/QuickRule"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "quick_rule"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PUT /filtering/rewrites`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Rewrite"
+                }
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "put_rewrites"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`POST /filtering/rewrites`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/Rewrite"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "add_rewrite"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`DELETE /filtering/rewrites`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/RewriteKey"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_rewrite"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`POST /filtering/lists`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/NewList"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "add_list"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PUT /filtering/lists/{id}`.",
+            "required": [
+              "id",
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/ListUpdate"
+              },
+              "id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "put_list"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`DELETE /filtering/lists/{id}`.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_list"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`POST /filtering/groups`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/GroupConfig"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "add_group"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PUT /filtering/groups/{name}`.",
+            "required": [
+              "name",
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/GroupConfig"
+              },
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "put_group"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PATCH /filtering/groups/{name}`.",
+            "required": [
+              "name",
+              "patch",
+              "op"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "patch_group"
+                ]
+              },
+              "patch": {
+                "type": "object"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`DELETE /filtering/groups/{name}`.",
+            "required": [
+              "name",
+              "op"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_group"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`POST /filtering/clients`.",
+            "required": [
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/ClientConfig"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "add_client"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PUT /filtering/clients/{name}`.",
+            "required": [
+              "name",
+              "body",
+              "op"
+            ],
+            "properties": {
+              "body": {
+                "$ref": "#/components/schemas/ClientConfig"
+              },
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "put_client"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`PATCH /filtering/clients/{name}`.",
+            "required": [
+              "name",
+              "patch",
+              "op"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "patch_client"
+                ]
+              },
+              "patch": {
+                "type": "object"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`DELETE /filtering/clients/{name}`.",
+            "required": [
+              "name",
+              "op"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_client"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One filtering edit, as its endpoint takes it."
+      },
+      "PreviewClass": {
+        "type": "object",
+        "description": "The queries one kind of difference touches.",
+        "required": [
+          "queries",
+          "names",
+          "names_capped",
+          "clients",
+          "clients_capped",
+          "top_names",
+          "top_clients",
+          "samples"
+        ],
+        "properties": {
+          "clients": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct clients (at most 4 096 are counted).",
+            "minimum": 0
+          },
+          "clients_capped": {
+            "type": "boolean"
+          },
+          "names": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct names (at most 20 000 are counted).",
+            "minimum": 0
+          },
+          "names_capped": {
+            "type": "boolean"
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewSample"
+            },
+            "description": "The newest queries."
+          },
+          "top_clients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewClient"
+            }
+          },
+          "top_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewName"
+            },
+            "description": "Most queried first."
+          }
+        }
+      },
+      "PreviewClient": {
+        "type": "object",
+        "description": "A client a change affects.",
+        "required": [
+          "client",
+          "queries"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "description": "The address as logged."
+          },
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PreviewName": {
+        "type": "object",
+        "description": "A name a change affects.",
+        "required": [
+          "name",
+          "queries",
+          "clients",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "after": {
+            "type": "string",
+            "description": "And with the change."
+          },
+          "before": {
+            "type": "string",
+            "description": "How the first affected query was decided now."
+          },
+          "clients": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct clients (at most 16 are told apart).",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PreviewReport": {
+        "type": "object",
+        "description": "What a change would have done to the queries of a window.",
+        "required": [
+          "since",
+          "until",
+          "no_change",
+          "queries",
+          "decided",
+          "skipped",
+          "unchanged",
+          "elapsed_ms",
+          "newly_blocked",
+          "newly_allowed",
+          "changed_answer",
+          "notes"
+        ],
+        "properties": {
+          "changed_answer": {
+            "$ref": "#/components/schemas/PreviewClass"
+          },
+          "decided": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct questions decided (client, logged client, name, type, schedule states).",
+            "minimum": 0
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "newly_allowed": {
+            "$ref": "#/components/schemas/PreviewClass"
+          },
+          "newly_blocked": {
+            "$ref": "#/components/schemas/PreviewClass"
+          },
+          "no_change": {
+            "type": "boolean",
+            "description": "The change leaves the filtering configuration as it is: nothing was replayed."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`anonymized_clients`."
+          },
+          "partial": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Partial",
+                "description": "Set when the window wasn't read to its start."
+              }
+            ]
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Logged queries read (resolved, cached, blocked or rewritten ones).",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows with an address or type that can't be read.",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries decided alike.",
+            "minimum": 0
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "required": [
+          "change"
+        ],
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/PreviewChange",
+            "description": "The change, in the body its edit endpoint takes."
+          },
+          "hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hours of the query log to replay (default 24, 1 to 168).",
+            "minimum": 0
+          },
+          "max_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "At most this many logged queries, newest first (default 500000, 1000 to 2000000).",
+            "minimum": 0
+          },
+          "time_budget_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds the replay may take (default 20, 1 to 60); what was read by then is reported.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "PreviewSample": {
+        "type": "object",
+        "description": "One affected query.",
+        "required": [
+          "id",
+          "time",
+          "client",
+          "qname",
+          "qtype",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "after": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The query log entry."
+          },
+          "qname": {
+            "type": "string"
+          },
+          "qtype": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "ProbeResult": {
         "type": "object",

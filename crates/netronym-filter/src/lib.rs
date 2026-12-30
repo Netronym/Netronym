@@ -58,7 +58,10 @@ pub use clients::{
     ClientConfig, ClientInfo, GroupConfig, RuntimeClients, RuntimeSource, parse_mac,
 };
 pub use engine::{Engine, EngineStats, ListSet, MatchResult, Request, TracedRule};
-pub use filtering::{Effective, Filtering, FilteringConfig, ListContent, ListKind, ListMode};
+pub use filtering::{
+    Effective, Filtering, FilteringConfig, ListContent, ListKind, ListMode, PreviewList,
+    PreviewSource,
+};
 pub use hosts::HostsTable;
 pub use pause::{Pause, PauseTable, PauseTarget, PausedBy, Pauses};
 pub use policy::{BlockedServices, BlockingMode, Policy};

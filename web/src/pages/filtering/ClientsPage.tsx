@@ -6,11 +6,12 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
-import { EditConflict, applyPatch, etagOf, patchWithRetry } from "../../components/patch";
+import { EditConflict, applyPatch, etagOf, mergePatch, patchWithRetry } from "../../components/patch";
 import { PauseControl, useNow } from "../../components/pause";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy } from "../../components/PolicyEditor";
+import { PreviewButton } from "../../components/PreviewButton";
 import { checkLink, queryLogLink } from "../../components/querylinks";
 import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
 import { policyOf, policySummary } from "./GroupsPage";
@@ -532,6 +533,14 @@ export function ClientsPage() {
               <Button variant="default" onClick={closeEditor}>
                 {t("Cancel")}
               </Button>
+              <PreviewButton
+                disabled={!draft.name.trim() || draft.ids.length === 0}
+                change={() => {
+                  if (!original) return { op: "add_client", body: clientBody(draft) as Client };
+                  const patch = mergePatch(base ?? {}, clientBody(draft));
+                  return Object.keys(patch).length ? { op: "patch_client", name: original, patch: patch as never } : null;
+                }}
+              />
               <Button
                 loading={save.isPending}
                 disabled={!draft.name.trim() || draft.ids.length === 0}

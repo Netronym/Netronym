@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
+import { PreviewButton } from "../../components/PreviewButton";
 import { listLabel } from "../../components/FilterListPicker";
 import { listUpdateBody } from "../../components/lists";
 import { SuspectsCard } from "../../components/SuspectsCard";
@@ -48,7 +49,7 @@ export function duplicateCount(lists: { url: string; kind?: string | null; mode?
 type Trial = Schemas["TrialListStats"];
 
 /** What a trial list would have blocked on this node, with its most frequent names. */
-function TrialStats({ stats, onEnforce, enforcing }: { stats?: Trial; onEnforce?: () => void; enforcing: boolean }) {
+function TrialStats({ stats, onEnforce, previewEnforce, enforcing }: { stats?: Trial; onEnforce?: () => void; previewEnforce?: () => Schemas["PreviewChange"]; enforcing: boolean }) {
   const { t } = useTranslation();
   return (
     <Group gap="xs" mt={2} data-testid="trial-stats">
@@ -93,6 +94,7 @@ function TrialStats({ stats, onEnforce, enforcing }: { stats?: Trial; onEnforce?
           {t("Enforce now")}
         </Button>
       )}
+      {previewEnforce && <PreviewButton label={t("Preview enforcing")} change={previewEnforce} />}
     </Group>
   );
 }
@@ -123,9 +125,17 @@ export function ListsPage() {
     void qc.invalidateQueries({ queryKey: ["lists-trial"] });
     void qc.invalidateQueries({ queryKey: ["filtering"] });
   };
+  const formBody = (v: typeof form.values) => ({
+    name: v.name.trim() || null,
+    url: v.url.trim(),
+    kind: v.kind,
+    mode: v.kind === "allow" ? ("enforce" as const) : v.mode,
+    enabled: v.enabled,
+    comment: v.comment.trim() || null,
+  });
   const save = useMutation({
     mutationFn: async (v: typeof form.values) => {
-      const body = { name: v.name.trim() || null, url: v.url.trim(), kind: v.kind, mode: v.kind === "allow" ? ("enforce" as const) : v.mode, enabled: v.enabled, comment: v.comment.trim() || null };
+      const body = formBody(v);
       return editing
         ? unwrap(api.PUT("/filtering/lists/{id}", { params: { path: { id: editing.id } }, body }))
         : unwrap(api.POST("/filtering/lists", { body }));
@@ -252,7 +262,11 @@ export function ListsPage() {
                     {l.url}
                   </Text>
                   {l.comment && <Text size="xs">{l.comment}</Text>}
-                  {l.mode === "trial" && <TrialStats stats={stats.get(l.id)} onEnforce={modify ? () => enforce.mutate(l) : undefined} enforcing={enforce.isPending && enforce.variables?.id === l.id} />}
+                  {l.mode === "trial" && <TrialStats
+                      stats={stats.get(l.id)}
+                      onEnforce={modify ? () => enforce.mutate(l) : undefined}
+                      previewEnforce={modify ? () => ({ op: "put_list", id: l.id, body: listUpdateBody(l, { mode: "enforce" }) }) : undefined}
+                      enforcing={enforce.isPending && enforce.variables?.id === l.id} />}
                   {l.error && (
                     <Text size="xs" c="red">
                       {l.error}
@@ -342,6 +356,13 @@ export function ListsPage() {
             <TextInput label={t("Comment")} {...form.getInputProps("comment")} />
             <Switch label={t("Enabled")} {...form.getInputProps("enabled", { type: "checkbox" })} />
             <Group justify="flex-end">
+              <PreviewButton
+                disabled={!form.values.url.trim()}
+                change={() => {
+                  const body = formBody(form.values);
+                  return editing ? { op: "put_list", id: editing.id, body } : { op: "add_list", body };
+                }}
+              />
               <Button type="submit" loading={save.isPending}>
                 {editing ? t("Save") : t("Add and download")}
               </Button>

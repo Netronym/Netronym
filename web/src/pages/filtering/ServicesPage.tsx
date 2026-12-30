@@ -6,6 +6,7 @@ import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { ScheduleEditor } from "../../components/PolicyEditor";
+import { PreviewButton } from "../../components/PreviewButton";
 import { ServicePicker } from "../../components/ServicePicker";
 import { mergePatch } from "../../components/patch";
 import { showError, showSaved } from "../../components/util";
@@ -22,12 +23,12 @@ export function ServicesPage() {
   useEffect(() => {
     if (global.data) setBlocked({ ...global.data.blocked_services, ids: global.data.blocked_services?.ids ?? [] });
   }, [global.data]);
+  const savePatch = () => {
+    const g = global.data ?? {};
+    return mergePatch(g, { ...g, blocked_services: blocked.ids.length ? blocked : null });
+  };
   const save = useMutation({
-    mutationFn: () => {
-      const g = global.data ?? {};
-      const patch = mergePatch(g, { ...g, blocked_services: blocked.ids.length ? blocked : null });
-      return unwrap(api.PATCH("/filtering/global", { body: patch as never }));
-    },
+    mutationFn: () => unwrap(api.PATCH("/filtering/global", { body: savePatch() as never })),
     onSuccess: (data) => {
       qc.setQueryData(["global"], data);
       showSaved();
@@ -44,9 +45,12 @@ export function ServicesPage() {
         description={t("Block whole services for every client. Groups and clients can block others, and pause blocking on a schedule.")}
         actions={
           modify && (
-            <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!dirty}>
-              {t("Save")}
-            </Button>
+            <>
+              <PreviewButton disabled={!dirty} change={() => ({ op: "patch_global", patch: savePatch() as never })} />
+              <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!dirty}>
+                {t("Save")}
+              </Button>
+            </>
           )
         }
       />

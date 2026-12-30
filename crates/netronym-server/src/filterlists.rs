@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,7 +38,7 @@ use netronym_client::http::{Download, HttpSettings, Validators, download};
 use netronym_filter::listfile::parse_list;
 use netronym_filter::{
     Filtering, FilteringConfig, HostsTable, ListContent, ListKind, ListMode, PauseTable,
-    PauseTarget, Pauses,
+    PauseTarget, Pauses, PreviewList, PreviewSource,
 };
 use serde::{Deserialize, Serialize};
 
@@ -282,6 +283,14 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Rejects a list URL that is neither `http(s)://`, `file://` nor a plain path.
+pub fn check_list_url(l: &FilterListConfig) -> Result<(), String> {
+    if l.url.contains("://") && !is_remote(&l.url) && !l.url.starts_with("file://") {
+        return Err(format!("filter list {}: unsupported URL {:?}", l.id, l.url));
+    }
+    Ok(())
+}
+
 impl ListStore {
     pub fn new(data_dir: &Path, section: &FilteringSection) -> Result<ListStore, String> {
         let mut ids = std::collections::HashSet::new();
@@ -292,9 +301,7 @@ impl ListStore {
             if l.id == 0 || l.id >= netronym_filter::filtering::MAX_LIST_ID {
                 return Err(format!("filter list id {} is out of range", l.id));
             }
-            if l.url.contains("://") && !is_remote(&l.url) && !l.url.starts_with("file://") {
-                return Err(format!("filter list {}: unsupported URL {:?}", l.id, l.url));
-            }
+            check_list_url(l)?;
         }
         Ok(ListStore {
             dir: data_dir.join("filters"),
@@ -400,6 +407,60 @@ impl ListStore {
         (l.id, outcome)
     }
 
+    /// The body at `url` (a download, or a local file within the size limit); `None` when the
+    /// server says the copy with `validators` is current.
+    async fn fetch_body(
+        &self,
+        url: &str,
+        validators: &Validators,
+        http: &HttpSettings,
+    ) -> Result<Option<(Vec<u8>, Validators)>, String> {
+        if is_remote(url) {
+            match download(url, validators, http).await {
+                Ok(Download::NotModified) => Ok(None),
+                Ok(Download::Body { body, validators }) => Ok(Some((body, validators))),
+                Err(e) => Err(e.to_string()),
+            }
+        } else {
+            let path = url.strip_prefix("file://").unwrap_or(url).to_string();
+            let max_size = self.max_size;
+            tokio::task::spawn_blocking(move || match std::fs::metadata(&path) {
+                Ok(m) if m.len() as usize > max_size => {
+                    Err(format!("{path} exceeds {max_size} bytes"))
+                }
+                Ok(_) => std::fs::read(&path)
+                    .map(|b| Some((b, Validators::default())))
+                    .map_err(|e| format!("{path}: {e}")),
+                Err(e) => Err(format!("{path}: {e}")),
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+    }
+
+    /// The stored copy of list `id` when it was downloaded from `url`.
+    pub fn stored_text(&self, id: u32, url: &str) -> Option<String> {
+        self.meta(id).filter(|m| m.source == url)?;
+        std::fs::read_to_string(self.text_path(id)).ok()
+    }
+
+    /// List `l` fetched into memory and cleaned, without storing it.
+    pub async fn fetch_text(
+        &self,
+        l: &FilterListConfig,
+        http: &HttpSettings,
+    ) -> Result<String, String> {
+        let (body, _) = self
+            .fetch_body(&l.url, &Validators::default(), http)
+            .await?
+            .ok_or_else(|| "the server sent no content".to_string())?;
+        tokio::task::spawn_blocking(move || {
+            parse_list(&body).map(|p| p.text).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     async fn refresh_one(
         &self,
         l: &FilterListConfig,
@@ -426,32 +487,15 @@ impl ListStore {
             return RefreshOutcome::Skipped;
         }
         meta.checked = now_secs();
-        let fetched = if is_remote(&l.url) {
-            let validators = if have_copy {
-                Validators {
-                    etag: meta.etag.clone(),
-                    last_modified: meta.last_modified.clone(),
-                }
-            } else {
-                Validators::default()
-            };
-            match download(&l.url, &validators, http).await {
-                Ok(Download::NotModified) => Ok(None),
-                Ok(Download::Body { body, validators }) => Ok(Some((body, validators))),
-                Err(e) => Err(e.to_string()),
+        let validators = if have_copy {
+            Validators {
+                etag: meta.etag.clone(),
+                last_modified: meta.last_modified.clone(),
             }
         } else {
-            let path = l.url.strip_prefix("file://").unwrap_or(&l.url);
-            match std::fs::metadata(path) {
-                Ok(m) if m.len() as usize > self.max_size => {
-                    Err(format!("{path} exceeds {} bytes", self.max_size))
-                }
-                Ok(_) => std::fs::read(path)
-                    .map(|b| Some((b, Validators::default())))
-                    .map_err(|e| format!("{path}: {e}")),
-                Err(e) => Err(format!("{path}: {e}")),
-            }
+            Validators::default()
         };
+        let fetched = self.fetch_body(&l.url, &validators, http).await;
         let outcome = match fetched {
             Ok(None) => RefreshOutcome::Unchanged,
             Ok(Some((body, validators))) => match parse_list(&body) {
@@ -490,6 +534,72 @@ impl ListStore {
         };
         self.save_meta(l.id, &meta);
         outcome
+    }
+}
+
+/// Where a preview gets the rules of a list its candidate needs compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListNeed {
+    /// The stored copy (fetching when there is none for the list's URL).
+    Stored,
+    /// A fresh fetch.
+    Fetch,
+}
+
+/// Where the preview of `candidate` gets each list's rules (decision 6): lists the serving
+/// state already holds as needed, and lists that aren't enabled, are not in the map.
+pub fn preview_needs(
+    current: &FilteringSection,
+    candidate: &FilteringSection,
+) -> BTreeMap<u32, ListNeed> {
+    let mut needs = BTreeMap::new();
+    for l in candidate.lists.iter().filter(|l| l.enabled) {
+        match current.lists.iter().find(|c| c.id == l.id) {
+            Some(c) if c.url == l.url && c.enabled && c.kind == l.kind => {}
+            Some(c) if c.url == l.url => {
+                needs.insert(l.id, ListNeed::Stored);
+            }
+            _ => {
+                needs.insert(l.id, ListNeed::Fetch);
+            }
+        }
+    }
+    needs
+}
+
+/// The candidate state for a preview: `base` (the serving state of `current`) reused, the lists
+/// in `texts` compiled beside it, the special-domain rules added as [`build`] does, the hosts
+/// files re-read only when they differ.
+pub fn build_preview(
+    base: &Filtering,
+    current: &FilteringSection,
+    candidate: &FilteringSection,
+    texts: &BTreeMap<u32, String>,
+) -> Result<Filtering, String> {
+    validate_upstreams(&candidate.config)?;
+    let lists: Vec<PreviewList<'_>> = candidate
+        .lists
+        .iter()
+        .map(|l| PreviewList {
+            id: l.id,
+            kind: l.kind,
+            mode: l.mode,
+            enabled: l.enabled,
+            source: match texts.get(&l.id) {
+                Some(t) => PreviewSource::Text(t),
+                None => PreviewSource::Base,
+            },
+        })
+        .collect();
+    let hosts = (candidate.hosts_paths() != current.hosts_paths())
+        .then(|| read_hosts(&candidate.hosts_paths()).0);
+    let special = special_domain_rules(candidate);
+    if special.is_empty() {
+        Filtering::preview(base, &candidate.config, &lists, hosts)
+    } else {
+        let mut config = candidate.config.clone();
+        config.global.rules.extend(special);
+        Filtering::preview(base, &config, &lists, hosts)
     }
 }
 
@@ -661,6 +771,39 @@ pub struct FilterService {
     wake: tokio::sync::Notify,
     /// Trial list counters and over-blocking suspects.
     trial: Arc<crate::trial::TrialTracker>,
+    /// The preview that is running (one at a time).
+    preview: Arc<PreviewState>,
+}
+
+/// Whether a preview runs, and the cancel flag of the one that does.
+#[derive(Debug, Default)]
+struct PreviewState {
+    busy: AtomicBool,
+    cancel: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+/// How long a request waits for a cancelled preview to let go of the slot.
+pub const PREVIEW_HANDOVER: Duration = Duration::from_secs(3);
+
+/// The right to run a preview; the next one can start when it is dropped.
+#[derive(Debug)]
+pub struct PreviewSlot {
+    state: Arc<PreviewState>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl PreviewSlot {
+    /// Set to stop the preview that holds the slot (its request went away).
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+}
+
+impl Drop for PreviewSlot {
+    fn drop(&mut self) {
+        *self.state.cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.state.busy.store(false, Ordering::Release);
+    }
 }
 
 impl FilterService {
@@ -686,7 +829,49 @@ impl FilterService {
             rebuilding: Mutex::new(()),
             wake: tokio::sync::Notify::new(),
             trial: Arc::new(crate::trial::TrialTracker::new(netronym_stats::now_ms())),
+            preview: Arc::new(PreviewState::default()),
         })
+    }
+
+    /// The slot for a preview, or `None` while another one runs.
+    pub fn try_preview(&self) -> Option<PreviewSlot> {
+        self.preview
+            .busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self
+            .preview
+            .cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+        Some(PreviewSlot {
+            state: self.preview.clone(),
+            cancel,
+        })
+    }
+
+    /// Like [`try_preview`](Self::try_preview), but when the slot is held by a preview whose
+    /// request has been cancelled, waits up to `wait` for it to stop. A preview that is still
+    /// wanted is never waited for.
+    pub async fn preview_slot(&self, wait: Duration) -> Option<PreviewSlot> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(slot) = self.try_preview() {
+                return Some(slot);
+            }
+            let cancelled = self
+                .preview
+                .cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed));
+            if !cancelled || tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Trial list counters and over-blocking suspects.
@@ -772,6 +957,14 @@ impl FilterService {
         self.config().0.clone()
     }
 
+    /// The serving section and the state built from it, as one consistent pair: a
+    /// reconfiguration replaces both under both locks.
+    pub fn serving(&self) -> (FilteringSection, Arc<Filtering>) {
+        let config = self.config.read().unwrap_or_else(|e| e.into_inner());
+        let current = self.current.read().unwrap_or_else(|e| e.into_inner());
+        (config.0.clone(), current.clone())
+    }
+
     /// The list store of the current configuration.
     pub fn store(&self) -> StoreRef {
         StoreRef(self.config())
@@ -791,17 +984,15 @@ impl FilterService {
         let f = build_off_thread(&config)?.with_pauses(self.pauses.clone());
         let (section, store) = Arc::try_unwrap(config).map_err(|_| "filtering busy".to_string())?;
         let new_lists = section.lists.clone();
-        let old_lists = std::mem::replace(
-            &mut *self.config.write().unwrap_or_else(|e| e.into_inner()),
-            Arc::new((section, store)),
-        )
-        .0
-        .lists
-        .clone();
-        let old = std::mem::replace(
-            &mut *self.current.write().unwrap_or_else(|e| e.into_inner()),
-            Arc::new(f),
-        );
+        let (old_config, old) = {
+            let mut config = self.config.write().unwrap_or_else(|e| e.into_inner());
+            let mut current = self.current.write().unwrap_or_else(|e| e.into_inner());
+            (
+                std::mem::replace(&mut *config, Arc::new((section, store))),
+                std::mem::replace(&mut *current, Arc::new(f)),
+            )
+        };
+        let old_lists = old_config.0.lists.clone();
         self.trial.config_changed(&old_lists, &new_lists);
         drop(old);
         if let Some(f) = RETURN_FREED_MEMORY.get() {
@@ -834,10 +1025,15 @@ impl FilterService {
         match build_off_thread(&config) {
             Ok(f) => {
                 let f = f.with_pauses(self.pauses.clone());
-                let old = std::mem::replace(
-                    &mut *self.current.write().unwrap_or_else(|e| e.into_inner()),
-                    Arc::new(f),
-                );
+                let old = {
+                    // A reconfiguration in between built its own state: keep it.
+                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                    if !Arc::ptr_eq(&cfg, &config) {
+                        return;
+                    }
+                    let mut current = self.current.write().unwrap_or_else(|e| e.into_inner());
+                    std::mem::replace(&mut *current, Arc::new(f))
+                };
                 drop(old);
                 if let Some(f) = RETURN_FREED_MEMORY.get() {
                     f();

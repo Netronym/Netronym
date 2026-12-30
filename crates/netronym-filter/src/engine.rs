@@ -342,6 +342,13 @@ impl Engine {
 
     /// Finds the rules matching `req` (urlfilter `DNSEngine.MatchRequest`).
     pub fn matches(&self, req: &Request<'_>) -> MatchResult<'_> {
+        Engine::matches_in(&[self], req)
+    }
+
+    /// The rules of several engines matching `req`, as if they were one engine (a preview
+    /// searches the serving engine and a small one beside it). `$badfilter` and precedence work
+    /// across them; ties between engines go to the earlier engine.
+    pub fn matches_in<'e>(engines: &[&'e Engine], req: &Request<'_>) -> MatchResult<'e> {
         let host = req
             .hostname
             .strip_suffix('.')
@@ -351,43 +358,50 @@ impl Engine {
             return MatchResult::default();
         }
         let url = format!("http://{host}");
-        let mut ids: Vec<u32> = Vec::new();
+        let mut network: Vec<&'e NetworkRule> = Vec::new();
         let applies = |r: &NetworkRule| req.uses_any(r.lists()) && r.matches_modifiers(req, &host);
         let mut found: Vec<u32> = Vec::new();
         for key in domain_candidates(&host) {
-            found.clear();
-            found.extend(
-                self.domain_index
-                    .iter_hash(self.hasher.hash(key))
-                    .copied()
-                    .filter(|&i| self.net_rules[i as usize].domain() == Some(key)),
-            );
-            found.sort_unstable();
-            ids.extend(
-                found
-                    .iter()
-                    .filter(|&&i| applies(&self.net_rules[i as usize])),
-            );
-        }
-        let mut others: Vec<u32> = self.other.clone();
-        if let Some(ac) = &self.literals {
-            for m in ac.find_overlapping_iter(&url) {
-                others.extend(&self.by_literal[m.pattern().as_usize()]);
+            for e in engines {
+                found.clear();
+                found.extend(
+                    e.domain_index
+                        .iter_hash(e.hasher.hash(key))
+                        .copied()
+                        .filter(|&i| e.net_rules[i as usize].domain() == Some(key)),
+                );
+                found.sort_unstable();
+                network.extend(
+                    found
+                        .iter()
+                        .map(|&i| &e.net_rules[i as usize])
+                        .filter(|r| applies(r)),
+                );
             }
         }
-        others.sort_unstable();
-        others.dedup();
-        ids.extend(others.into_iter().filter(|&i| {
-            let r = &self.net_rules[i as usize];
-            req.uses_any(r.lists())
-                && r.matcher.matches(&r.text, &host, &url)
-                && r.matches_modifiers(req, &host)
-        }));
+        for e in engines {
+            let mut others: Vec<u32> = e.other.clone();
+            if let Some(ac) = &e.literals {
+                for m in ac.find_overlapping_iter(&url) {
+                    others.extend(&e.by_literal[m.pattern().as_usize()]);
+                }
+            }
+            others.sort_unstable();
+            others.dedup();
+            network.extend(
+                others
+                    .into_iter()
+                    .map(|i| &e.net_rules[i as usize])
+                    .filter(|r| {
+                        req.uses_any(r.lists())
+                            && r.matcher.matches(&r.text, &host, &url)
+                            && r.matches_modifiers(req, &host)
+                    }),
+            );
+        }
         // Ties go to the earlier rule: the longest matching `||domain^`, then list order.
         let mut seen = HashSet::new();
-        ids.retain(|&i| seen.insert(i));
-        let mut network: Vec<&NetworkRule> =
-            ids.iter().map(|&i| &self.net_rules[i as usize]).collect();
+        network.retain(|&r| seen.insert(std::ptr::from_ref(r)));
 
         let badfilters: Vec<&NetworkRule> = network
             .iter()
@@ -410,12 +424,14 @@ impl Engine {
             ..Default::default()
         };
         if res.basic.is_none() {
-            for h in self.host_rules_for(&host) {
-                if req.uses_any(h.lists()) {
-                    if h.ip.is_ipv4() {
-                        res.host_v4.push(h);
-                    } else {
-                        res.host_v6.push(h);
+            for e in engines {
+                for h in e.host_rules_for(&host) {
+                    if req.uses_any(h.lists()) {
+                        if h.ip.is_ipv4() {
+                            res.host_v4.push(h);
+                        } else {
+                            res.host_v6.push(h);
+                        }
                     }
                 }
             }
@@ -667,6 +683,41 @@ mod tests {
                 .is_empty()
         );
         assert!(e.matches(&Request::new("g.example", Rtype::A)).matched());
+    }
+
+    #[test]
+    fn matches_in_equals_one_engine() {
+        let a = "||ads.test^\n0.0.0.0 h.test\n||imp.test^$important\n@@||ok.ads.test^";
+        let b = "||b.test^\n@@||imp.test^\n||ads.test^$badfilter\n||ok.ads.test^$important";
+        let ea = Engine::new([(1, a)]);
+        let eb = Engine::new([(2, b)]);
+        let both = Engine::new([(1, a), (2, b)]);
+        for name in [
+            "ads.test",
+            "x.ads.test",
+            "ok.ads.test",
+            "h.test",
+            "imp.test",
+            "b.test",
+            "none.test",
+        ] {
+            let req = Request::new(name, Rtype::A);
+            let layered = Engine::matches_in(&[&ea, &eb], &req);
+            let one = both.matches(&req);
+            assert_eq!(
+                layered.basic.map(|r| (&*r.text, r.allow)),
+                one.basic.map(|r| (&*r.text, r.allow)),
+                "{name}"
+            );
+            let hosts = |m: &MatchResult<'_>| -> Vec<String> {
+                m.host_v4
+                    .iter()
+                    .chain(&m.host_v6)
+                    .map(|h| h.text.to_string())
+                    .collect()
+            };
+            assert_eq!(hosts(&layered), hosts(&one), "{name}");
+        }
     }
 
     #[test]

@@ -485,3 +485,34 @@ test("a trial list counts what it would block and can be enforced", async ({ pag
   await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
   await expect(row).toHaveCount(0);
 });
+
+test("a rule change can be previewed against the query log", async ({ page }) => {
+  await login(page);
+  // Not under .test: those names are answered locally, not decided by the filter.
+  for (let i = 0; i < 2; i++) {
+    const answer = await page.request.post("/api/v1/tools/dns-query", { data: { server: "this", name: "preview.e2e.example.net" } });
+    expect(answer.status()).toBe(200);
+  }
+  await page.getByRole("link", { name: "Custom rules" }).click();
+  const rules = page.getByLabel("Custom rules");
+  await expect(rules).toBeVisible();
+  await rules.fill(`${await rules.inputValue()}\n||preview.e2e.example.net^`);
+  await page.getByRole("button", { name: "Preview" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "What this change would have done" });
+  await expect(dialog.getByText("Newly blocked")).toBeVisible();
+  // Switching the window straight away cancels the run and starts the next one.
+  await dialog.getByText("Last hour").click();
+  await dialog.getByText("Last 7 days").click();
+  await expect(dialog.getByText("Newly blocked")).toBeVisible();
+  await expect(dialog.getByText("Another preview is running")).toHaveCount(0);
+  const link = dialog.getByRole("link", { name: "preview.e2e.example.net" });
+  await expect(link).toBeVisible();
+  await expect(dialog.getByRole("row").filter({ hasText: "preview.e2e.example.net" })).toContainText("2");
+  await link.click();
+  await expect(page).toHaveURL(/querylog\?name=preview\.e2e\.example\.net/);
+
+  // Nothing was saved.
+  const saved = await page.request.get("/api/v1/filtering/rules");
+  expect(JSON.stringify(await saved.json())).not.toContain("preview.e2e.example.net");
+});

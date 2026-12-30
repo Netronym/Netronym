@@ -146,51 +146,70 @@ pub struct Filter {
 impl Filter {
     /// Decides `req` by rules. With `protection` off only `$dnsrewrite` rules apply.
     pub fn check(&self, req: &Request<'_>, protection: bool) -> Verdict {
-        let host = req
-            .hostname
-            .strip_suffix('.')
-            .unwrap_or(req.hostname)
-            .to_ascii_lowercase();
-        if host.is_empty() {
-            return Verdict::default();
-        }
-        if protection {
-            let m = self.allow.matches(req);
-            if m.matched() {
-                let rules = match (m.basic, m.host_v4.is_empty()) {
-                    (Some(b), _) => vec![MatchedRule::network(b, req.lists)],
-                    (None, false) => m
-                        .host_v4
-                        .iter()
-                        .map(|h| MatchedRule::host(h, false, req.lists))
-                        .collect(),
-                    (None, true) => m
-                        .host_v6
-                        .iter()
-                        .map(|h| MatchedRule::host(h, false, req.lists))
-                        .collect(),
-                };
-                return Verdict {
-                    reason: Reason::AllowList,
-                    rules,
-                    ..Default::default()
-                };
-            }
-        }
-        let m = self.block.matches(req);
-        let rewrites = m.dns_rewrites();
-        if !rewrites.is_empty() {
-            let v = rewrite_verdict(&rewrites, req.lists);
-            // A CNAME rewrite of a name to itself does nothing.
-            if v.cname.as_deref() != Some(host.as_str()) {
-                return v;
-            }
-        }
-        if !m.matched() || !protection {
-            return Verdict::default();
-        }
-        block_verdict(req.qtype, req.lists, &m)
+        check_in(&[&self.allow], &[&self.block], req, protection)
     }
+}
+
+/// [`Filter::check`] over `base` and the `side` filter beside it (a preview).
+pub(crate) fn check_layered(
+    base: &Filter,
+    side: &Filter,
+    req: &Request<'_>,
+    protection: bool,
+) -> Verdict {
+    check_in(
+        &[&base.allow, &side.allow],
+        &[&base.block, &side.block],
+        req,
+        protection,
+    )
+}
+
+fn check_in(allow: &[&Engine], block: &[&Engine], req: &Request<'_>, protection: bool) -> Verdict {
+    let host = req
+        .hostname
+        .strip_suffix('.')
+        .unwrap_or(req.hostname)
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return Verdict::default();
+    }
+    if protection {
+        let m = Engine::matches_in(allow, req);
+        if m.matched() {
+            let rules = match (m.basic, m.host_v4.is_empty()) {
+                (Some(b), _) => vec![MatchedRule::network(b, req.lists)],
+                (None, false) => m
+                    .host_v4
+                    .iter()
+                    .map(|h| MatchedRule::host(h, false, req.lists))
+                    .collect(),
+                (None, true) => m
+                    .host_v6
+                    .iter()
+                    .map(|h| MatchedRule::host(h, false, req.lists))
+                    .collect(),
+            };
+            return Verdict {
+                reason: Reason::AllowList,
+                rules,
+                ..Default::default()
+            };
+        }
+    }
+    let m = Engine::matches_in(block, req);
+    let rewrites = m.dns_rewrites();
+    if !rewrites.is_empty() {
+        let v = rewrite_verdict(&rewrites, req.lists);
+        // A CNAME rewrite of a name to itself does nothing.
+        if v.cname.as_deref() != Some(host.as_str()) {
+            return v;
+        }
+    }
+    if !m.matched() || !protection {
+        return Verdict::default();
+    }
+    block_verdict(req.qtype, req.lists, &m)
 }
 
 impl Filter {

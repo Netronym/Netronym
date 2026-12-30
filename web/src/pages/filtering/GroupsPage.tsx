@@ -6,11 +6,12 @@ import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
-import { EditConflict, applyPatch, etagOf, patchWithRetry } from "../../components/patch";
+import { EditConflict, applyPatch, etagOf, mergePatch, patchWithRetry } from "../../components/patch";
 import { PauseControl } from "../../components/pause";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy, type Policy } from "../../components/PolicyEditor";
+import { PreviewButton } from "../../components/PreviewButton";
 import { queryLogLink } from "../../components/querylinks";
 import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
 import { ListInput } from "../../components/ListInput";
@@ -154,6 +155,12 @@ export function GroupsPage() {
     }
   };
   const modify = can("filtering", "modify");
+  // What Save would send, as a preview change; null when there is nothing to send.
+  const previewChange = (): Schemas["PreviewChange"] | null => {
+    if (!original) return { op: "add_group", body: groupBody(draft) as GroupConfig };
+    const patch = mergePatch(base ?? {}, groupBody(draft));
+    return Object.keys(patch).length ? { op: "patch_group", name: original, patch: patch as never } : null;
+  };
   return (
     <>
       <PageHeader
@@ -262,6 +269,7 @@ export function GroupsPage() {
               <Button variant="default" onClick={closeEditor}>
                 {t("Cancel")}
               </Button>
+              <PreviewButton disabled={!draft.name.trim()} change={previewChange} />
               <Button loading={save.isPending} disabled={!draft.name.trim()} onClick={() => save.mutate(draft)}>
                 {t("Save")}
               </Button>

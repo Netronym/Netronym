@@ -294,6 +294,42 @@ pub fn client_activity(
     rows.collect::<Result<Vec<_>, _>>().map_err(err)
 }
 
+/// The logged queries the filter decided, newest first; see [`crate::Stats::replay`].
+pub fn replay(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+    max: u64,
+    mut each: impl FnMut(crate::ReplayRow) -> bool,
+) -> Result<u64, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT id, time, client, client_name, qname, qtype FROM queries
+             WHERE time >= ?1 AND time <= ?2
+               AND kind IN ('recursive', 'cached', 'blocked', 'rewritten')
+             ORDER BY time DESC, id DESC LIMIT ?3",
+        )
+        .map_err(err)?;
+    let limit = i64::try_from(max).unwrap_or(i64::MAX);
+    let mut rows = st.query(params![since, until, limit]).map_err(err)?;
+    let mut read = 0;
+    while let Some(r) = rows.next().map_err(err)? {
+        read += 1;
+        let row = crate::ReplayRow {
+            id: r.get(0).map_err(err)?,
+            time_ms: r.get(1).map_err(err)?,
+            client: r.get(2).map_err(err)?,
+            client_name: r.get(3).map_err(err)?,
+            qname: r.get(4).map_err(err)?,
+            qtype: r.get(5).map_err(err)?,
+        };
+        if !each(row) {
+            break;
+        }
+    }
+    Ok(read)
+}
+
 /// A page of results.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

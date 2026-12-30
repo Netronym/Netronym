@@ -452,3 +452,177 @@ fn a_reconfiguration_keeps_client_pauses() {
             .is_some()
     );
 }
+
+fn lists_section(extra: &str) -> FilteringSection {
+    section(&format!(
+        r#"[filtering]
+hosts_files = []
+[[filtering.filter_list]]
+id = 1
+name = "one"
+url = "https://lists.example/one.txt"
+[[filtering.filter_list]]
+id = 2
+url = "https://lists.example/two.txt"
+enabled = false
+{extra}"#
+    ))
+}
+
+#[test]
+fn preview_needs_only_changed_lists() {
+    let current = lists_section("");
+    let needs = |edit: &dyn Fn(&mut FilteringSection)| {
+        let mut c = current.clone();
+        edit(&mut c);
+        preview_needs(&current, &c)
+    };
+    assert!(needs(&|_| {}).is_empty());
+    assert!(
+        needs(&|c| {
+            c.lists[0].mode = ListMode::Trial;
+            c.lists[0].name = Some("renamed".into());
+            c.lists[0].comment = Some("note".into());
+        })
+        .is_empty()
+    );
+    assert!(needs(&|c| c.lists[0].enabled = false).is_empty());
+    assert!(needs(&|c| drop(c.lists.remove(0))).is_empty());
+    assert_eq!(
+        needs(&|c| c.lists[0].url = "https://lists.example/other.txt".into()),
+        BTreeMap::from([(1, ListNeed::Fetch)])
+    );
+    assert_eq!(
+        needs(&|c| c.lists[1].enabled = true),
+        BTreeMap::from([(2, ListNeed::Stored)])
+    );
+    assert_eq!(
+        needs(&|c| c.lists[0].kind = ListKind::Allow),
+        BTreeMap::from([(1, ListNeed::Stored)])
+    );
+    let mut added = current.lists[0].clone();
+    added.id = 3;
+    assert_eq!(
+        needs(&|c| c.lists.push(added.clone())),
+        BTreeMap::from([(3, ListNeed::Fetch)])
+    );
+    added.enabled = false;
+    assert!(needs(&|c| c.lists.push(added.clone())).is_empty());
+}
+
+#[test]
+fn only_one_preview_runs_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = plain_service(dir.path());
+    let first = service.try_preview().expect("a free slot");
+    assert!(service.try_preview().is_none());
+    drop(first);
+    assert!(service.try_preview().is_some());
+}
+
+#[tokio::test]
+async fn a_cancelled_preview_is_waited_for_but_a_wanted_one_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = plain_service(dir.path());
+    let held = service.try_preview().unwrap();
+    let wait = Duration::from_secs(3);
+
+    let started = std::time::Instant::now();
+    assert!(service.preview_slot(wait).await.is_none());
+    assert!(started.elapsed() < Duration::from_millis(500));
+
+    held.cancel_flag().store(true, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    let slot = service.preview_slot(wait).await.expect("handed over");
+
+    // Cancelled but never letting go: the wait ends.
+    slot.cancel_flag().store(true, Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    assert!(
+        service
+            .preview_slot(Duration::from_millis(300))
+            .await
+            .is_none()
+    );
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    drop(slot);
+    assert!(service.try_preview().is_some());
+}
+
+#[test]
+fn the_serving_section_and_state_are_read_as_a_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = |name: &str| {
+        section(&format!(
+            "[filtering]\nhosts_files = []\nrules = [\"||{name}.test^\"]"
+        ))
+    };
+    let service =
+        Arc::new(FilterService::new(dir.path(), with("a"), netronym_proto::Name::root()).unwrap());
+    let flipper = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            for i in 0..300 {
+                service
+                    .reconfigure(with(if i % 2 == 0 { "b" } else { "a" }))
+                    .unwrap();
+            }
+        })
+    };
+    let blocks = |f: &Filtering, name: &str| {
+        let info = ClientInfo::default();
+        let eff = f.identify(&info);
+        f.decide_unpaused(eff, &info, name, Rtype::A, Timestamp::now())
+            .reason
+            == Reason::BlockList
+    };
+    while !flipper.is_finished() {
+        let (sec, f) = service.serving();
+        let rule = &sec.config.global.rules[0];
+        assert_eq!(blocks(&f, "a.test"), rule == "||a.test^");
+        assert_eq!(blocks(&f, "b.test"), rule == "||b.test^");
+    }
+    flipper.join().unwrap();
+}
+
+#[test]
+fn a_preview_compiles_beside_the_serving_state_and_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("extra.txt");
+    std::fs::write(&list, "||extra.test^\n").unwrap();
+    let service = plain_service(dir.path());
+    let current = service.section();
+    let mut candidate = current.clone();
+    candidate.lists.push(FilterListConfig {
+        id: 7,
+        name: None,
+        url: list.to_string_lossy().into_owned(),
+        kind: ListKind::Block,
+        mode: ListMode::Enforce,
+        enabled: true,
+        comment: None,
+    });
+    let needs = preview_needs(&current, &candidate);
+    assert_eq!(needs, BTreeMap::from([(7, ListNeed::Fetch)]));
+    let text = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(service.store().fetch_text(&candidate.lists[0], &http()))
+        .unwrap();
+    assert_eq!(text.trim(), "||extra.test^");
+    let texts = BTreeMap::from([(7, text)]);
+    let base = service.current();
+    let f = build_preview(&base, &current, &candidate, &texts).unwrap();
+    let info = ClientInfo::default();
+    let eff = f.identify(&info);
+    let v = f.decide_unpaused(eff, &info, "extra.test", Rtype::A, Timestamp::now());
+    assert_eq!(v.reason, Reason::BlockList);
+    let eff = base.identify(&info);
+    let v = base.decide_unpaused(eff, &info, "extra.test", Rtype::A, Timestamp::now());
+    assert_eq!(v.reason, Reason::NotFiltered);
+    assert!(!dir.path().join("filters").exists());
+}

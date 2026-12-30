@@ -719,3 +719,296 @@ filtering = false
         assert!(err.contains("allowlist"), "{err}");
     }
 }
+
+// The preview tests: `Filtering::preview` must decide like a full build of the candidate.
+
+const PREVIEW_CONFIG: &str = r#"
+rules = ["||g.test^"]
+
+[[group]]
+name = "a"
+networks = ["192.0.2.0/25"]
+rules = ["||ga.test^"]
+
+[[group]]
+name = "b"
+networks = ["192.0.2.128/25"]
+rules = ["||gb.test^"]
+lists = [2]
+"#;
+
+/// A list of a candidate: whether the serving state holds it as is (`base`) or its text is
+/// compiled beside it.
+struct Spec {
+    id: ListId,
+    kind: ListKind,
+    mode: ListMode,
+    enabled: bool,
+    text: &'static str,
+    base: bool,
+}
+
+fn spec(id: ListId, kind: ListKind, enabled: bool, text: &'static str, base: bool) -> Spec {
+    Spec {
+        id,
+        kind,
+        mode: ListMode::Enforce,
+        enabled,
+        text,
+        base,
+    }
+}
+
+fn base_specs() -> Vec<Spec> {
+    vec![
+        spec(
+            1,
+            ListKind::Block,
+            true,
+            "||one.test^\n||shared.test^",
+            true,
+        ),
+        spec(2, ListKind::Block, true, "||two.test^", true),
+        spec(3, ListKind::Allow, true, "||allowed.test^", true),
+        spec(4, ListKind::Block, false, "||four.test^", true),
+    ]
+}
+
+fn preview_base() -> Filtering {
+    let config: FilteringConfig = toml::from_str(PREVIEW_CONFIG).unwrap();
+    let contents: Vec<_> = base_specs()
+        .iter()
+        .map(|s| ListContent {
+            id: s.id,
+            kind: s.kind,
+            mode: s.mode,
+            enabled: s.enabled,
+            text: s.text,
+        })
+        .collect();
+    Filtering::new(&config, &contents, HostsTable::default()).unwrap()
+}
+
+const NAMES: [&str; 10] = [
+    "one.test",
+    "shared.test",
+    "two.test",
+    "allowed.test",
+    "four.test",
+    "five.test",
+    "g.test",
+    "ga.test",
+    "gb.test",
+    "other.test",
+];
+const CLIENTS: [&str; 3] = ["192.0.2.1", "192.0.2.200", "198.51.100.1"];
+
+/// Previews `config` with `specs` and builds it in full; both must decide alike.
+fn same_as_full_build(config: &FilteringConfig, specs: &[Spec]) -> Filtering {
+    let base = preview_base();
+    let lists: Vec<PreviewList<'_>> = specs
+        .iter()
+        .map(|s| PreviewList {
+            id: s.id,
+            kind: s.kind,
+            mode: s.mode,
+            enabled: s.enabled,
+            source: if s.base {
+                PreviewSource::Base
+            } else {
+                PreviewSource::Text(s.text)
+            },
+        })
+        .collect();
+    let preview = Filtering::preview(&base, config, &lists, None).unwrap();
+    let contents: Vec<_> = specs
+        .iter()
+        .map(|s| ListContent {
+            id: s.id,
+            kind: s.kind,
+            mode: s.mode,
+            enabled: s.enabled,
+            text: s.text,
+        })
+        .collect();
+    let full = Filtering::new(config, &contents, HostsTable::default()).unwrap();
+    for client in CLIENTS {
+        let info = ClientInfo {
+            ip: Some(client.parse().unwrap()),
+            ..Default::default()
+        };
+        for name in NAMES {
+            let p = preview.decide_unpaused(
+                preview.identify(&info),
+                &info,
+                name,
+                Rtype::A,
+                at(WEEKDAY),
+            );
+            let f = full.decide_unpaused(full.identify(&info), &info, name, Rtype::A, at(WEEKDAY));
+            assert_eq!(p.reason, f.reason, "{name} from {client}");
+            assert_eq!(
+                p.rules.first().map(|r| (unalias(r.list), &r.text)),
+                f.rules.first().map(|r| (unalias(r.list), &r.text)),
+                "{name} from {client}"
+            );
+        }
+    }
+    preview
+}
+
+fn blocked(f: &Filtering, client: &str, name: &str) -> Reason {
+    let info = ClientInfo {
+        ip: Some(client.parse().unwrap()),
+        ..Default::default()
+    };
+    f.decide_unpaused(f.identify(&info), &info, name, Rtype::A, at(WEEKDAY))
+        .reason
+}
+
+fn base_config() -> FilteringConfig {
+    toml::from_str(PREVIEW_CONFIG).unwrap()
+}
+
+#[test]
+fn preview_new_list_with_badfilter() {
+    let mut specs = base_specs();
+    specs.push(spec(
+        5,
+        ListKind::Block,
+        true,
+        "||five.test^\n||one.test^$badfilter",
+        false,
+    ));
+    let p = same_as_full_build(&base_config(), &specs);
+    assert_eq!(blocked(&p, "198.51.100.1", "five.test"), Reason::BlockList);
+    assert_eq!(blocked(&p, "198.51.100.1", "one.test"), Reason::NotFiltered);
+    assert_eq!(blocked(&p, "192.0.2.1", "one.test"), Reason::NotFiltered);
+}
+
+#[test]
+fn preview_edited_list() {
+    let mut specs = base_specs();
+    specs[1] = spec(2, ListKind::Block, true, "||other.test^", false);
+    let p = same_as_full_build(&base_config(), &specs);
+    assert_eq!(blocked(&p, "192.0.2.200", "two.test"), Reason::NotFiltered);
+    assert_eq!(blocked(&p, "192.0.2.200", "other.test"), Reason::BlockList);
+}
+
+#[test]
+fn preview_removed_group_shifts_ids() {
+    let mut config = base_config();
+    config.groups.remove(0);
+    let p = same_as_full_build(&config, &base_specs());
+    assert_eq!(blocked(&p, "192.0.2.200", "gb.test"), Reason::BlockList);
+    assert_eq!(blocked(&p, "192.0.2.1", "ga.test"), Reason::NotFiltered);
+}
+
+#[test]
+fn preview_enabled_and_disabled_lists() {
+    let mut specs = base_specs();
+    specs[3] = spec(4, ListKind::Block, true, "||four.test^", false);
+    specs[0] = spec(
+        1,
+        ListKind::Block,
+        false,
+        "||one.test^\n||shared.test^",
+        true,
+    );
+    let p = same_as_full_build(&base_config(), &specs);
+    assert_eq!(blocked(&p, "198.51.100.1", "four.test"), Reason::BlockList);
+    assert_eq!(blocked(&p, "198.51.100.1", "one.test"), Reason::NotFiltered);
+}
+
+#[test]
+fn preview_list_changes_kind() {
+    let mut specs = base_specs();
+    specs[1] = spec(2, ListKind::Allow, true, "||two.test^", false);
+    let p = same_as_full_build(&base_config(), &specs);
+    assert_eq!(blocked(&p, "192.0.2.200", "two.test"), Reason::AllowList);
+}
+
+#[test]
+fn preview_list_changes_mode() {
+    let mut specs = base_specs();
+    specs[1].mode = ListMode::Trial;
+    let p = same_as_full_build(&base_config(), &specs);
+    assert_eq!(blocked(&p, "192.0.2.200", "two.test"), Reason::NotFiltered);
+    assert!(p.is_trial(2));
+}
+
+#[test]
+fn preview_rejects_a_base_list_the_serving_state_lacks() {
+    let base = preview_base();
+    let lists = [PreviewList {
+        id: 4,
+        kind: ListKind::Block,
+        mode: ListMode::Enforce,
+        enabled: true,
+        source: PreviewSource::Base,
+    }];
+    let err = Filtering::preview(&base, &base_config(), &lists, None).unwrap_err();
+    assert!(err.contains("list 4"), "{err}");
+}
+
+#[test]
+fn identify_logged_uses_the_logged_name_for_unknown_addresses() {
+    let config: FilteringConfig = toml::from_str(
+        r#"
+[[group]]
+name = "a"
+networks = ["192.0.2.0/25"]
+
+[[client]]
+name = "Laptop"
+ids = ["laptop-id"]
+
+[[client]]
+name = "Fixed"
+ids = ["192.0.2.9"]
+"#,
+    )
+    .unwrap();
+    let f = Filtering::new(&config, &[], HostsTable::default()).unwrap();
+    let info = ClientInfo {
+        ip: Some("192.0.2.1".parse().unwrap()),
+        ..Default::default()
+    };
+    let named = f.identify_logged(&info, Some("laptop"));
+    assert_eq!(named.client.as_deref(), Some("Laptop"));
+    assert_eq!(named.group.as_deref(), Some("a"));
+    assert_eq!(f.identify_logged(&info, Some("nobody")).client, None);
+    assert_eq!(f.identify_logged(&info, None).client, None);
+    let fixed = ClientInfo {
+        ip: Some("192.0.2.9".parse().unwrap()),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.identify_logged(&fixed, Some("laptop")).client.as_deref(),
+        Some("Fixed")
+    );
+}
+
+#[test]
+fn rules_owner_and_unalias() {
+    let base = preview_base();
+    let lists: Vec<_> = base_specs()
+        .iter()
+        .map(|s| PreviewList {
+            id: s.id,
+            kind: s.kind,
+            mode: s.mode,
+            enabled: s.enabled,
+            source: PreviewSource::Base,
+        })
+        .collect();
+    let p = Filtering::preview(&base, &base_config(), &lists, None).unwrap();
+    assert_eq!(
+        p.rules_owner(PREVIEW_ALIAS | GROUP_RULES),
+        Some(("group", "a"))
+    );
+    assert_eq!(base.rules_owner(GROUP_RULES + 1), Some(("group", "b")));
+    assert_eq!(p.rules_owner(PREVIEW_ALIAS | GLOBAL_RULES), None);
+    assert_eq!(unalias(SERVICES_LIST), SERVICES_LIST);
+    assert_eq!(unalias(PREVIEW_ALIAS | 7), 7);
+}

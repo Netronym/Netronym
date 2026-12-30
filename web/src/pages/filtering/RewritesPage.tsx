@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
+import { PreviewButton } from "../../components/PreviewButton";
 import { confirmDelete, showError } from "../../components/util";
 
 type Rewrite = Schemas["Rewrite"];
@@ -104,6 +105,7 @@ export function RewritesPage() {
             <TextInput label={t("Domain")} placeholder="nas.home.arpa or *.example.com" {...form.getInputProps("domain")} />
             <TextInput label={t("Answer")} placeholder="192.168.1.10, other.example.com or A" {...form.getInputProps("answer")} />
             <Group justify="flex-end">
+              <PreviewButton change={() => ({ op: "add_rewrite", body: { domain: form.values.domain.trim(), answer: form.values.answer.trim() } })} disabled={!form.values.domain.trim() || !form.values.answer.trim()} />
               <Button type="submit" loading={add.isPending}>
                 {t("Add")}
               </Button>
