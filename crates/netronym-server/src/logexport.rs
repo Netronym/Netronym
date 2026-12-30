@@ -1,6 +1,9 @@
 //! Query log export: every logged query as one JSON
 //! object, to a file, an HTTP endpoint and/or syslog.
 //!
+//! Derived from Technitium DNS Server `Apps/LogExporterApp/*` (GPL-3.0), translated to Rust and
+//! modified. Its files also carry the copyright of Zafer Balkan (see NOTICE).
+//!
 //! ```toml
 //! [log_export]
 //! queue = 100000                       # entries waiting; when full, new ones are dropped

@@ -1,6 +1,9 @@
 //! The block page web server, configured in `[block_page]`
 //! (`netronym_server::features::BlockPageConfig`).
 //!
+//! Derived from Technitium DNS Server `Apps/BlockPageApp/App.cs` (GPL-3.0), translated to Rust and
+//! modified.
+//!
 //! Every request gets the block page, whatever the host and path. With `show_reason`, the
 //! page asks this server why the request's host is blocked for the browser's address (an A
 //! query as that client) and shows the Extended DNS Error text, which is there only when the

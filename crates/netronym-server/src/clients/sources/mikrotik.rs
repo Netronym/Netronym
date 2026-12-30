@@ -4,6 +4,10 @@
 //! A bound lease names the address it holds now (`active-address`); a static lease that isn't
 //! bound names its address too. A lease is named by its comment (the first line), else the host
 //! name the device sent; disabled leases, and dynamic ones that aren't bound, are skipped.
+//!
+//! Adapted from TelltaleDNS `crates/telltale/src/routers.rs` (`mikrotik_leases`) (Apache-2.0 OR
+//! MIT; used here under the MIT license, see NOTICE): the REST endpoint and fields read, which
+//! lease is current (`active-address`, `active-mac-address`), and how a lease is named.
 
 use serde_json::Value;
 

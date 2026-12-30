@@ -1,6 +1,9 @@
 //! Scoring a device against the signatures: pure and deterministic (f32 arithmetic in a fixed
 //! order over sorted inputs), so every node and architecture gives the same answer for the same
 //! inputs.
+//!
+//! Adapted from TelltaleDNS `crates/telltale/src/identify/score.rs` (Apache-2.0 OR MIT; used here
+//! under the MIT license, see NOTICE): the scoring weights and levels.
 
 use netronym_filter::clients::DeviceClass;
 

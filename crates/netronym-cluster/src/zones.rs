@@ -1,6 +1,9 @@
 //! The cluster zone (`<domain>`: NS, A and AAAA records naming the nodes) and the cluster
 //! catalog zone (`cluster-catalog.<domain>`) on the primary.
 //!
+//! Derived from Technitium DNS Server `DnsServerCore/Cluster/ClusterManager.cs` (GPL-3.0),
+//! translated to Rust and modified.
+//!
 //! Every primary and forwarder zone joins the cluster catalog, keeping its own query access,
 //! zone transfer and NOTIFY settings (the catalog's are not inherited); the server lets the
 //! cluster's secondaries transfer the members with the cluster TSIG key and notifies them

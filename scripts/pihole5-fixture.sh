@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Builds tests/fixtures/pihole/v5/: a real Pi-hole v5 configured with its own command line
+# Builds an export of a real Pi-hole v5 configured with its own command line
 # (`pihole -a ...`, `pihole -b/-w/--regex`, and SQL on gravity.db for groups and clients, as
-# its web interface does), then exported with its Teleporter (teleporter.tar.gz) and as its
-# configuration folders (etc-pihole.tar.gz: /etc/pihole without the downloaded domains, and
-# /etc/dnsmasq.d). The import tests read both.
+# its web interface does): its Teleporter (teleporter.tar.gz) and its configuration folders
+# (etc-pihole.tar.gz: /etc/pihole without the downloaded domains, and /etc/dnsmasq.d), in OUT
+# (default target/pihole-real/v5), to compare with the synthetic fixtures of the import tests
+# (scripts/pihole-fixtures.py). Don't commit the export: it contains files written by
+# Pi-hole (EUPL-1.2).
 # Usage: scripts/pihole5-fixture.sh [image tag]   (default: 2024.07.0, the last v5).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAG="${1:-2024.07.0}"
 NAME=netronym-pihole5-fixture
-OUT="${OUT:-$ROOT/tests/fixtures/pihole/v5}"
+OUT="${OUT:-$ROOT/target/pihole-real/v5}"
 cleanup() { podman rm -f "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 

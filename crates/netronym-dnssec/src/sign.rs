@@ -1,10 +1,8 @@
 //! RRset signing (RFC 4034 section 3.1.8.1) and DNSSEC private keys.
 //!
-//! Derived from the server's `Dns/Dnssec/Dnssec{Rsa,Ecdsa,Eddsa}PrivateKey.cs` (`Create`,
-//! `SignHash`, public key formats). ring signs ECDSA and Ed25519; the `rsa` crate generates and
-//! signs RSA keys (PKCS #1 v1.5, RFC 5702/3110) and `ed448-goldilocks-plus` Ed448 (RFC 8080).
-//! Private keys are kept as bytes for storage: PKCS #8 DER for RSA and ECDSA, the raw secret for
-//! Ed25519 (32 bytes) and Ed448 (57 bytes).
+//! Derived from Technitium DNS Server
+//! `DnsServerCore/Dns/Dnssec/Dnssec{Rsa,Ecdsa,Eddsa}PrivateKey.cs` (`Create`, `SignHash`, public
+//! key formats) (GPL-3.0).
 
 use netronym_proto::rdata::{Dnskey, Rrsig};
 use netronym_proto::{Name, Rdata, ResourceRecord, Rtype};

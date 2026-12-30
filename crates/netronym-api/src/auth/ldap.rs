@@ -1,5 +1,8 @@
 //! Logins checked against an LDAP directory: the service account
 //! (or an anonymous bind) searches for the user, then the user's DN is bound with the password.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Auth/LdapAuthProvider.cs` (GPL-3.0),
+//! translated to Rust and modified.
 
 use std::sync::Arc;
 use std::time::Duration;

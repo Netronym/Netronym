@@ -1,5 +1,8 @@
 //! Blocked services (AdGuard Home `internal/filtering/{blocked,servicelist}.go`).
 //!
+//! Derived from AdGuard Home `internal/filtering/blocked.go` and
+//! `internal/filtering/servicelist.go` (GPL-3.0), translated to Rust and modified.
+//!
 //! A service is a named bundle of rules (`youtube`, `tiktok`, ...). The list ships with
 //! Netronym (`data/services.json`, from AdGuard's HostlistsRegistry); AdGuard Home compiles the
 //! same data into its binary. Each service's rules form their own little engine, so a request

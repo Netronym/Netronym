@@ -1,5 +1,8 @@
 //! DNSSEC trust anchors: the root zone's KSK digests from IANA's `root-anchors.xml`
 //! , embedded and replaceable at startup.
+//!
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/DnsClient.cs` (loading the root trust
+//! anchors from `root-anchors.xml`) (GPL-3.0).
 
 use std::sync::{Arc, LazyLock, RwLock};
 

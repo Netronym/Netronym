@@ -1,5 +1,8 @@
 //! Scope settings.
 //!
+//! Derived from Technitium DNS Server `DnsServerCore/Dhcp/Scope.cs` (the scope settings) (GPL-3.0),
+//! translated to Rust and modified.
+//!
 //! ```toml
 //! [[dhcp.scope]]
 //! name = "lan"

@@ -1,9 +1,9 @@
 //! Catalog zones (RFC 9432).
 //!
-//! Derived from `Zones/CatalogZone.cs` (member entries and custom properties),
-//! `Zones/SecondaryCatalogZone.cs` (provisioning member zones from a transferred catalog),
-//! `Zones/ApexZone.cs` (`CatalogZone`/`SecondaryCatalogZone` membership, the option ACLs written
-//! as APL properties) and the catalog parts of `ZoneManagers/AuthZoneManager.cs`.
+//! Derived from Technitium DNS Server `Zones/CatalogZone.cs` (member entries and custom
+//! properties), `Zones/SecondaryCatalogZone.cs` (provisioning member zones from a transferred
+//! catalog), `Zones/ApexZone.cs` (`CatalogZone` and `SecondaryCatalogZone` membership, the option ACLs
+//! written as APL properties) and the catalog parts of `ZoneManagers/AuthZoneManager.cs`.
 //!
 //! The catalog's records are derived from its members' options by [`AuthZones::sync_catalog`]
 //! and the difference is committed as one change (member labels are kept once assigned).

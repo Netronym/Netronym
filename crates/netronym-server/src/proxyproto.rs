@@ -1,5 +1,7 @@
-//! PROXY protocol v1 and v2 (HAProxy's specification; derived from
-//! Technitium's `ProxyProtocol/ProxyProtocolStream.cs`).
+//! PROXY protocol v1 and v2 (HAProxy's specification).
+//!
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/ProxyProtocol/ProxyProtocolStream.cs`
+//! (GPL-3.0), translated to Rust and modified.
 //!
 //! A load balancer puts a header naming the client in front of the connection (TCP) or of every
 //! datagram (UDP, v2 only in practice). `LOCAL` (v2) and `UNKNOWN` (v1) headers, and address

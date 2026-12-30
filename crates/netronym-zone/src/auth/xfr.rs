@@ -1,9 +1,10 @@
 //! Zone transfer record lists and zone name servers.
 //!
-//! Derived from `ZoneManagers/AuthZoneManager.cs` (`QueryZoneTransferRecords`,
-//! `QueryIncrementalZoneTransferRecords`, `CondenseIncrementalZoneTransferRecords`) and the name
-//! server listing of `Zones/ApexZone.cs` (`GetResolvedSecondaryNameServerAddressesAsync`,
-//! `GetAllResolvedNameServerAddressesAsync`, without the address lookups, which need the server).
+//! Derived from Technitium DNS Server `ZoneManagers/AuthZoneManager.cs`
+//! (`QueryZoneTransferRecords`, `QueryIncrementalZoneTransferRecords`,
+//! `CondenseIncrementalZoneTransferRecords`) and the name server listing of `Zones/ApexZone.cs`
+//! (`GetResolvedSecondaryNameServerAddressesAsync`, `GetAllResolvedNameServerAddressesAsync`,
+//! without the address lookups, which need the server).
 
 use netronym_proto::{Name, Rdata, ResourceRecord, Rtype};
 

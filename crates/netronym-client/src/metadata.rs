@@ -1,9 +1,9 @@
 //! Per-server performance tracking.
 //!
-//! Derived from `TechnitiumLibrary.Net/Dns/NameServerMetadata.cs`: exponentially weighted moving
-//! averages (alpha 0.25) of the round trip time of answered queries (SRTT) and of the penalty
-//! time of failed ones (SPRTT), following draft-zhang-dnsop-ns-selection. Servers are ranked by
-//! the answer-rate-weighted mix of the two.
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/NameServerMetadata.cs`: exponentially
+//! weighted moving averages (alpha 0.25) of the round trip time of answered queries (SRTT) and of
+//! the penalty time of failed ones (SPRTT), following draft-zhang-dnsop-ns-selection. Servers are
+//! ranked by the answer-rate-weighted mix of the two.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

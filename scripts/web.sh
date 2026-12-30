@@ -4,6 +4,7 @@
 #   scripts/web.sh build            # type-check, generate the API types, build web/dist
 #   scripts/web.sh api              # regenerate src/api/schema.d.ts from openapi.json
 #   scripts/web.sh test             # unit tests (vitest)
+#   scripts/web.sh licenses         # licenses of the production dependencies (see third-party-licenses.sh)
 #   scripts/web.sh npm ARGS...      # any npm command
 # netronym-api embeds web/dist; rebuild the Rust binary after `build` for release builds.
 set -euo pipefail
@@ -23,6 +24,7 @@ case "$cmd" in
   build) run bash -c 'npm run api && npm run typecheck && npm run build' ;;
   api) run npm run api ;;
   test) run npm test ;;
+  licenses) run bash -c '[ -d node_modules ] || npm ci --silent; node ../scripts/npm-licenses.mjs' ;;
   npm) run npm "$@" ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac

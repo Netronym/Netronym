@@ -1,6 +1,9 @@
 //! Import from a Technitium DNS Server config folder or backup zip (read offline; Technitium
-//! need not run). Readers for its binary files (derived from Technitium's); the result is a checked
-//! `netronym.toml` and a report.
+//! need not run): readers for its binary files; the result is a checked `netronym.toml` and a
+//! report.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/*` (the config readers named in each module)
+//! (GPL-3.0), translated to Rust and modified.
 
 pub mod apps;
 pub mod auth;

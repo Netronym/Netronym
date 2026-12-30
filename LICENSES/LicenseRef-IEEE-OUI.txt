@@ -1,0 +1,16 @@
+IEEE Registration Authority: OUI public listing
+
+crates/netronym-api/data/oui.tsv.gz is derived (reformatted to tab-separated "prefix, organisation"
+lines and compressed by scripts/update-oui.sh) from the IEEE MA-L public listing,
+https://standards-oui.ieee.org/oui/oui.txt.
+
+The IEEE Registration Authority states:
+
+  IEEE does not assert any copyright in the OUI Public Listing or attempt to restrict
+  distribution of the listing in any way. The IEEE Registration Authority does, however,
+  strongly encourage those who use the list to obtain it directly from IEEE (and to update it
+  on a regular basis) to ensure the integrity of the information.
+
+(As quoted in Debian's ieee-data copyright file,
+https://metadata.ftp-master.debian.org/changelogs/main/i/ieee-data/unstable_copyright.)
+Refresh the data with scripts/update-oui.sh.

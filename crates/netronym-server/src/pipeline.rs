@@ -1,8 +1,9 @@
 //! Request pipeline.
 //!
-//! Derived from `DnsServerCore/Dns/DnsServer.cs`: `ProcessRequestAsync` (validation, FORMERR /
-//! BADVERS paths), `PostProcessQueryAsync` (EDNS on responses), `ProcessQueryAsync` (opcode and
-//! query type dispatch), `ProcessAuthoritativeQueryAsync` and `ProcessCNAMEAsync`.
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/DnsServer.cs`: `ProcessRequestAsync`
+//! (validation, FORMERR / BADVERS paths), `PostProcessQueryAsync` (EDNS on responses),
+//! `ProcessQueryAsync` (opcode and query type dispatch), `ProcessAuthoritativeQueryAsync` and
+//! `ProcessCNAMEAsync`.
 //!
 //! Recursion (`ProcessRecursiveQueryAsync` and the recursive branches of `ProcessCNAMEAsync`) is
 //! driven from here; the resolution itself is in [`crate::recursion`]. TSIG-signed requests are

@@ -1,6 +1,10 @@
 //! The whole filtering decision for a query (AdGuard Home `DNSFilter.CheckHost` with
 //! `ApplyAdditionalFiltering` and `Storage.ApplyClientFiltering`).
 //!
+//! Derived from AdGuard Home `internal/filtering/filtering.go` (`CheckHost`,
+//! `ApplyAdditionalFiltering`) and `internal/client/storage.go` (`ApplyClientFiltering`) (GPL-3.0),
+//! translated to Rust and modified.
+//!
 //! [`Filtering::identify`] finds the client's effective settings; [`Filtering::decide`] then
 //! applies, in AdGuard Home's order:
 //!

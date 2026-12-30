@@ -1,9 +1,10 @@
 //! Domain name tree keyed by reversed labels.
 //!
-//! Derived from `DnsServerCore/Dns/Trees/DomainTree.cs` and `ZoneTree.cs`, which sit on top of
-//! `TechnitiumLibrary.ByteTree`. Each tree level is one label, children are kept in a `BTreeMap`
-//! keyed by the lowercased label octets, and a node without a value but with children is an empty
-//! non-terminal. Sibling order is therefore the RFC 4034 section 6.1 canonical order, so a
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/Trees/DomainTree.cs` and
+//! `DnsServerCore/Dns/Trees/ZoneTree.cs`, which sit on top of TechnitiumLibrary
+//! `TechnitiumLibrary.ByteTree/ByteTree.cs`. Each tree level is one label, children are kept in a
+//! `BTreeMap` keyed by the lowercased label octets, and a node without a value but with children is
+//! an empty non-terminal. Sibling order is therefore the RFC 4034 section 6.1 canonical order, so a
 //! pre-order walk lists names canonically.
 //!
 //! Names are limited to `[a-z0-9-_/*]` at the boundaries (zone loading and request validation,

@@ -2,6 +2,10 @@
 //! for the queries the server resolves (recursion, forwarders, conditional forwarders,
 //! delegations from hosted zones). Hosted zones answer as configured.
 //!
+//! Derived from AdGuard Home `internal/dnsforward/filter.go`, `internal/dnsforward/msg.go`,
+//! `internal/dnsforward/dnsrewrite.go` and `internal/dnsforward/process.go` (GPL-3.0), translated
+//! to Rust and modified.
+//!
 //! 1. The filter decides the question ([`netronym_filter::Filtering::decide`]): a block gets the
 //!    client's blocking response; rewrites, hosts files and safe search are answered here (a
 //!    CNAME rewrite resolves the target and prepends the CNAME).

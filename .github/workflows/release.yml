@@ -1,10 +1,11 @@
 # A release: push a tag vX.Y.Z (matching the workspace version in Cargo.toml), or run "Prepare
 # release" from the Actions tab, which sets the version, tags it and starts this workflow on the
-# tag. Builds the .deb,
-# .rpm and tarball for amd64 and arm64 on native runners, builds and tests both container
+# tag. Builds the .deb, .rpm and tarball for amd64 and arm64 on native runners (and, on amd64,
+# the source archives), builds and tests both container
 # images, pushes them to ghcr.io/netronym/netronym, signs the images and SHA256SUMS with cosign
 # (keyless: this workflow's GitHub identity, recorded in the public Rekor log), adds build
-# provenance attestations, and publishes the GitHub release. Tags with a pre-release part
+# provenance attestations, and publishes the GitHub release. It first checks that
+# THIRD-PARTY-LICENSES matches Cargo.lock and web/package-lock.json. Tags with a pre-release part
 # (v1.2.0-rc.1) make a pre-release and don't move :latest. See docs/RELEASING.md.
 name: Release
 
@@ -57,10 +58,26 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q podman dnsutils
           podman --version
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.arch == 'amd64'
+      - uses: taiki-e/install-action@v2
+        if: matrix.arch == 'amd64'
+        with:
+          tool: cargo-about@0.9.3
+      - name: THIRD-PARTY-LICENSES is current (tag)
+        if: matrix.arch == 'amd64' && github.ref_type == 'tag'
+        run: scripts/third-party-licenses.sh --check
+      # A dry run from a branch regenerates it: Dependabot merges leave the committed file stale
+      - name: THIRD-PARTY-LICENSES (dry run)
+        if: matrix.arch == 'amd64' && github.ref_type != 'tag'
+        run: scripts/third-party-licenses.sh
       - name: Packages
         run: scripts/package.sh ${{ matrix.arch }}
       - name: Package checks (Debian and Fedora containers with systemd)
         run: scripts/package.sh test ${{ matrix.arch }}
+      - name: Source archives (GPL-3.0 section 6)
+        if: matrix.arch == 'amd64'
+        run: scripts/source-archive.sh
       - name: Images
         run: |
           ulimit -n "$(ulimit -Hn)"

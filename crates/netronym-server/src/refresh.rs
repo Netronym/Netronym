@@ -1,12 +1,12 @@
 //! Refreshing secondary and stub zones from their primaries.
 //!
-//! Derived from `Zones/SecondaryZone.cs` (`CreateAsync` SOA probe, `RefreshTimerCallback`,
-//! `RefreshZoneAsync`, `TriggerRefresh`, `TriggerResync`) and `Zones/StubZone.cs` (the same for
-//! stub zones): a refresh probes the primary's SOA, transfers (IXFR when the zone is current
-//! enough, else AXFR, falling back from IXFR to AXFR on NOTIMP/REFUSED or a broken difference
-//! sequence) when the serial is newer, and reschedules itself after SOA REFRESH, or SOA RETRY
-//! after a failure (with server-wide minimums). A zone that is not refreshed before SOA EXPIRE
-//! stops answering.
+//! Derived from Technitium DNS Server `Zones/SecondaryZone.cs` (`CreateAsync` SOA probe,
+//! `RefreshTimerCallback`, `RefreshZoneAsync`, `TriggerRefresh`, `TriggerResync`) and
+//! `Zones/StubZone.cs` (the same for stub zones): a refresh probes the primary's SOA, transfers
+//! (IXFR when the zone is current enough, else AXFR, falling back from IXFR to AXFR on
+//! NOTIMP/REFUSED or a broken difference sequence) when the serial is newer, and reschedules itself
+//! after SOA REFRESH, or SOA RETRY after a failure (with server-wide minimums). A zone that is not
+//! refreshed before SOA EXPIRE stops answering.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

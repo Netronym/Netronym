@@ -1,5 +1,10 @@
 //! TCP and DNS-over-TLS.
 //!
+//! Derived from TechnitiumLibrary
+//! `TechnitiumLibrary.Net/Dns/ClientConnection/TcpClientConnection.cs` and
+//! `TechnitiumLibrary.Net/Dns/ClientConnection/TlsClientConnection.cs` (GPL-3.0), translated to
+//! Rust and modified.
+//!
 //! One long-lived connection per (server, proxy) carries pipelined queries (RFC 7766 section 6.2.1):
 //! requests are written under a send lock, a reader task matches responses to waiting queries by
 //! message ID, and a request whose ID is already in flight gets a new random ID. The connection is

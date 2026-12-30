@@ -1,7 +1,6 @@
 //! DNSSEC RDATA types (RFC 4034, 5155, 8976).
 //!
-//! Derived from TechnitiumLibrary `Dns/ResourceRecords/Dns{DS,DNSKEY,RRSIG,NSEC,NSEC3,NSEC3PARAM,
-//! ZONEMD}RecordData.cs`. Cryptographic operations live in `netronym-dnssec`.
+//! Derived from TechnitiumLibrary `Dns/ResourceRecords/Dns{DS,DNSKEY,RRSIG,NSEC,NSEC3,NSEC3PARAM,ZONEMD}RecordData.cs`. Cryptographic operations live in `netronym-dnssec`.
 
 use std::fmt;
 

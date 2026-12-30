@@ -1,4 +1,9 @@
 //! `allowed.config` ("AZ"), `blocked.config` ("BZ") and `blocklist.config` ("BL").
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/ZoneManagers/AllowedZoneManager.cs`,
+//! `DnsServerCore/Dns/ZoneManagers/BlockedZoneManager.cs` and
+//! `DnsServerCore/Dns/ZoneManagers/BlockListZoneManager.cs` (the config readers) (GPL-3.0),
+//! translated to Rust and modified.
 
 use super::binary::{ReadResult, Reader};
 

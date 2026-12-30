@@ -1,6 +1,9 @@
 //! HTTPS requests between nodes. The other node's certificate is pinned by its SHA-256
 //! fingerprint instead of checked against certificate authorities (nodes often use the web
 //! service's self-signed certificate); the first contact, when joining, learns it.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore.HttpApi/HttpApiClient.cs` and
+//! `DnsServerCore/Cluster/ClusterNode.cs` (GPL-3.0), translated to Rust and modified.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

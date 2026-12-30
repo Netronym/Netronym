@@ -1,6 +1,9 @@
 //! Weighted Round Robin: APP records answer with one
 //! address (`WeightedRoundRobin.Address`) or one CNAME (`WeightedRoundRobin.CNAME`, an ANAME at
 //! the zone apex) picked at random in proportion to the weights.
+//!
+//! Derived from Technitium DNS Server `Apps/WeightedRoundRobinApp/*` (GPL-3.0), translated to Rust
+//! and modified.
 
 use std::net::IpAddr;
 use std::sync::Arc;

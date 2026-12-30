@@ -8,7 +8,7 @@
 //! of Network 7+, and the configured clients `api/s/{site}/rest/user`) for names of addresses
 //! no connected client holds. A client is named by its UniFi alias, else its host name.
 //!
-//! The fields used are those TelltaleDNS `crates/telltale/src/routers.rs` (`unifi_client`)
+//! Adapted from TelltaleDNS `crates/telltale/src/routers.rs` (`unifi_client`) (Apache-2.0 OR MIT; used here under the MIT license, see NOTICE): the fields it
 //! reads.
 
 use serde_json::Value;

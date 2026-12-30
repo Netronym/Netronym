@@ -1,7 +1,7 @@
 //! UDP and TCP listeners.
 //!
-//! Derived from `DnsServer.cs` `ReadUdpRequestAsync`/`ProcessUdpRequestAsync` and
-//! `AcceptConnectionAsync`/`ReadStreamRequestAsync`/`ProcessStreamRequestAsync`:
+//! Derived from Technitium DNS Server `DnsServer.cs` `ReadUdpRequestAsync` and `ProcessUdpRequestAsync`,
+//! and `AcceptConnectionAsync`, `ReadStreamRequestAsync` and `ProcessStreamRequestAsync`:
 //!
 //! - UDP: one receive loop per socket; each request runs in its own task, bounded by a global
 //!   semaphore (requests over the limit are dropped). Responses are fitted to the client's EDNS

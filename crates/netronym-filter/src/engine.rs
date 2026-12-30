@@ -1,6 +1,9 @@
 //! An index over rule lists that finds the rules matching a request (urlfilter `dnsengine.go`,
 //! `dnsresult.go`, `dnsrewrite.go` and `rules/match.go`).
 //!
+//! Derived from urlfilter v0.23.4 `dnsengine.go`, `dnsresult.go`, `dnsrewrite.go` and
+//! `rules/match.go` (GPL-3.0), translated to Rust and modified.
+//!
 //! Hosts rules are found by exact name, `||domain^` rules by the host's suffixes, and the
 //! remaining patterns by the literal each must contain (an Aho-Corasick search over the URL);
 //! only regex rules are checked for every request. Each request

@@ -1,5 +1,9 @@
 //! Built-in features.
 //!
+//! Derived from Technitium DNS Server `Apps/Dns64App/App.cs`, `Apps/FilterAaaaApp/App.cs`,
+//! `Apps/NxDomainOverrideApp/App.cs`, `Apps/DropRequestsApp/App.cs` and
+//! `Apps/DefaultRecordsApp/App.cs` (GPL-3.0), translated to Rust and modified.
+//!
 //! - Request dropping: before rate limiting.
 //! - DNS64: AAAA answers made from A records, and PTR queries for
 //!   synthesized addresses answered with a CNAME to the IPv4 reverse name.

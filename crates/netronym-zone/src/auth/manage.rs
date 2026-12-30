@@ -1,11 +1,12 @@
 //! Zone and record management.
 //!
-//! Derived from `ZoneManagers/AuthZoneManager.cs` (`CreatePrimaryZone`, `GetOrAddSubDomainZone`,
-//! `SetRecords`, `AddRecord`, `UpdateRecord`, `DeleteRecord(s)`, `DeleteAllRecords`,
-//! `ImportRecords`, `LoadAndInitZone`), `Zones/PrimaryZone.cs` and `PrimarySubDomainZone.cs`
-//! (per-type validation), and `Zones/ApexZone.cs` (`CommitAndIncrementSerial`, `SetSoaSerial`,
-//! `CleanupHistory`, record expiry). In zones signed here, every change is committed together
-//! with its new RRSIGs and NSEC/NSEC3 updates (the `signing` module).
+//! Derived from Technitium DNS Server `ZoneManagers/AuthZoneManager.cs` (`CreatePrimaryZone`,
+//! `GetOrAddSubDomainZone`, `SetRecords`, `AddRecord`, `UpdateRecord`, `DeleteRecord(s)`,
+//! `DeleteAllRecords`, `ImportRecords`, `LoadAndInitZone`), `Zones/PrimaryZone.cs` and
+//! `PrimarySubDomainZone.cs` (per-type validation), and `Zones/ApexZone.cs`
+//! (`CommitAndIncrementSerial`, `SetSoaSerial`, `CleanupHistory`, record expiry). In zones signed
+//! here, every change is committed together with its new RRSIGs and NSEC/NSEC3 updates (the
+//! `signing` module).
 
 use netronym_proto::rdata::Soa;
 use netronym_proto::{Name, Rdata, ResourceRecord, Rtype};

@@ -1,6 +1,9 @@
 //! Filter lists and the `[filtering]` configuration (AdGuard Home
 //! `internal/filtering/{filter.go,rulelist/*}`).
 //!
+//! Derived from AdGuard Home `internal/filtering/filter.go` and `internal/filtering/rulelist/*`
+//! (GPL-3.0), translated to Rust and modified.
+//!
 //! ```toml
 //! [filtering]
 //! update_interval_hours = 24       # how often lists are checked; 0: only on request

@@ -1,5 +1,8 @@
 //! DHCP options (RFC 2132 and later option RFCs).
 //!
+//! Derived from Technitium DNS Server `DnsServerCore/Dhcp/DhcpOption.cs` and
+//! `DnsServerCore/Dhcp/Options/*` (GPL-3.0), translated to Rust and modified.
+//!
 //! Options are kept as raw values by code (the instances of a code concatenated, RFC 3396) and
 //! read or built through [`DhcpOption`].
 

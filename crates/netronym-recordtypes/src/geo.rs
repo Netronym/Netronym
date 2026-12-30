@@ -5,6 +5,9 @@
 //! `netronym.toml`. A client subnet (ECS)
 //! in the request is looked up first, and the answer carries the matched scope.
 //!
+//! Derived from Technitium DNS Server `Apps/{GeoCountryApp,GeoContinentApp,GeoDistanceApp}/*`
+//! (GPL-3.0), translated to Rust and modified.
+//!
 //! Country and continent records map `AS<number>`, a code, a configured group, or `default` to
 //! addresses (Address classes) or a domain (CNAME classes, an ANAME at the zone apex;
 //! `{CountryCode}`/`{ContinentCode}` in it is replaced). Distance records list servers with

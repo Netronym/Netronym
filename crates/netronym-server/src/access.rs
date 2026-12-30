@@ -1,10 +1,10 @@
 //! Per-zone query access and zone transfer access.
 //!
-//! Derived from `ZoneManagers/AuthZoneManager.cs` `IsQueryAllowedAsync` and the checks in
-//! `DnsServer.cs` `ProcessZoneTransferQueryAsync` (`IsZoneTransferAllowed`,
-//! `IsTsigAuthenticated`, the server-wide `ZoneTransferAllowedNetworks`). Catalog zones pass
-//! their options on to member zones. Dynamic update access and security
-//! policies come from `ProcessUpdateQueryAsync` (`IsUpdatePermittedAsync`).
+//! Derived from Technitium DNS Server `ZoneManagers/AuthZoneManager.cs` `IsQueryAllowedAsync` and
+//! the checks in `DnsServer.cs` `ProcessZoneTransferQueryAsync` (`IsZoneTransferAllowed`,
+//! `IsTsigAuthenticated`, the server-wide `ZoneTransferAllowedNetworks`). Catalog zones pass their
+//! options on to member zones. Dynamic update access and security policies come from
+//! `ProcessUpdateQueryAsync` (`IsUpdatePermittedAsync`).
 
 use std::net::IpAddr;
 

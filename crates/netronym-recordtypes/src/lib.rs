@@ -3,6 +3,9 @@
 //! this build for [`netronym_server::recordtypes::RecordTypes`]; they always run, with the
 //! settings sections of `netronym.toml`.
 //!
+//! Derived from Technitium DNS Server `Apps/*` (GPL-3.0), translated to Rust and modified: each
+//! built-in record type's module names the app it comes from.
+//!
 //! Behavior Netronym builds in instead of apps (DNS64, rebinding protection, AAAA filtering,
 //! request dropping, query logs, log export) is not here; see `docs/DIFFERENCES.md`.
 

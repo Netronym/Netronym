@@ -1,6 +1,12 @@
 //! `zones/<name>.zone` (`AuthZoneManager.LoadZoneFrom` format "DZ" version 4, with
 //! `AuthZoneInfo` versions 12–14, `AuthRecordInfo`, `HistoryRecordInfo` and
 //! `DnssecPrivateKey`).
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/ZoneManagers/AuthZoneManager.cs`
+//! (`LoadZoneFrom`), `DnsServerCore/Dns/Zones/AuthZoneInfo.cs`,
+//! `DnsServerCore/Dns/ResourceRecords/AuthRecordInfo.cs`,
+//! `DnsServerCore/Dns/ResourceRecords/HistoryRecordInfo.cs` and
+//! `DnsServerCore/Dns/Dnssec/DnssecPrivateKey.cs` (GPL-3.0), translated to Rust and modified.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;

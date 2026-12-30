@@ -1,8 +1,9 @@
 //! Per-record metadata for hosted zones.
 //!
-//! Derived from `DnsServerCore/Dns/ResourceRecords/{AuthRecordInfo,GenericRecordInfo,NSRecordInfo,
-//! SOARecordInfo,SVCBRecordInfo,HistoryRecordInfo}.cs`. Every RRset keeps a parallel list of
-//! [`RecordInfo`] (see [`crate::auth::RecordSet`]). Times are Unix seconds.
+//! Derived from Technitium DNS Server
+//! `DnsServerCore/Dns/ResourceRecords/{AuthRecordInfo,GenericRecordInfo,NSRecordInfo,SOARecordInfo,SVCBRecordInfo,HistoryRecordInfo}.cs`.
+//! Every RRset keeps a parallel list of [`RecordInfo`] (see [`crate::auth::RecordSet`]). Times
+//! are Unix seconds.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};

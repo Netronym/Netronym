@@ -1,5 +1,9 @@
 //! `auth.config` (`AuthManager.ReadConfigFrom`, format "AS", versions 1–4): roles, users,
 //! permissions and API tokens.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Auth/AuthManager.cs` (`ReadConfigFrom`),
+//! `DnsServerCore/Auth/User.cs`, `DnsServerCore/Auth/Group.cs`, `DnsServerCore/Auth/Permission.cs`
+//! and `DnsServerCore/Auth/UserSession.cs` (GPL-3.0), translated to Rust and modified.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;

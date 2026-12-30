@@ -1,3 +1,7 @@
+//! The client's errors.
+//!
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/DnsClient*Exception.cs` (GPL-3.0): the
+//! failure kinds of a query.
 use std::io;
 
 /// Why a query failed.

@@ -3,6 +3,9 @@
 //! `openapi/openapi.yaml` filtering, clients, rewrite, blocked services and safe search
 //! endpoints, shaped as resources).
 //!
+//! Derived from AdGuard Home `openapi/openapi.yaml` (the filtering, clients, rewrite, blocked
+//! services and safe search endpoints) (GPL-3.0), shaped as resources.
+//!
 //! Every change is applied at once and written back into `netronym.toml`
 //! ([`netronym_server::reload::Reloader::edit_filtering`]).
 

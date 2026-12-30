@@ -1,5 +1,10 @@
 //! NSEC/NSEC3 proofs of non-existence in authoritative answers.
 //!
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/Trees/AuthZoneTree.cs`
+//! (`FindNSecProofOfNonExistenceNxDomain`, `FindNSecProofOfNonExistenceNoData`,
+//! `FindNSec3ProofOfNonExistenceNxDomain`, `FindNSec3ProofOfNonExistenceNoData`) (GPL-3.0),
+//! translated to Rust and modified.
+//!
 //! The NSEC/NSEC3 records come from the zone data (signed zones loaded from files or received by
 //! zone transfer). Proofs are found by scanning the zone's NSEC/NSEC3 records for the one
 //! covering a name instead of walking the tree for the previous name; for a

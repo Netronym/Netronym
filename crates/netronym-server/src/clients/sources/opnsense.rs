@@ -3,8 +3,8 @@
 //! (`/api/kea/leases4/search`), ISC (`/api/dhcpv4/leases/searchLease`) or Dnsmasq
 //! (`/api/dnsmasq/leases/search`). With `dhcp = "auto"`, the first that has leases.
 //!
-//! The field names are those TelltaleDNS `crates/telltale/src/routers.rs` (`opnsense_leases`)
-//! reads.
+//! Adapted from TelltaleDNS `crates/telltale/src/routers.rs` (`opnsense_leases`) (Apache-2.0 OR MIT; used here under the MIT license, see NOTICE): the field
+//! names it reads.
 
 use serde_json::Value;
 

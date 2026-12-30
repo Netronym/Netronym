@@ -1,76 +1,90 @@
 Netronym
 Copyright (C) 2026 Netronym contributors
 
-Netronym is a DNS server written in Rust. It builds on, and contains code derived from,
-the following GPL-3.0 projects, translated to Rust and modified:
+Netronym is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License version 3 as published by the Free Software Foundation (SPDX:
+GPL-3.0-only). It is distributed WITHOUT ANY WARRANTY. See LICENSE (also
+LICENSES/GPL-3.0-only.txt).
+
+Netronym is a DNS server written in Rust. It contains code derived from the projects below,
+translated to Rust and modified by the Netronym contributors since December 2026. Each Rust
+module that contains such code says so in its module documentation ("Derived from" or "Adapted
+from", naming the upstream files), and scripts/provenance.tsv lists every Rust and Go source
+file as derived or original. REUSE.toml gives the copyright holders and license of every file.
 
   Technitium DNS Server  - https://github.com/TechnitiumSoftware/DnsServer
-  Technitium Library     - https://github.com/TechnitiumSoftware/TechnitiumLibrary
-  Copyright (C) Shreyas Zare (shreyas@technitium.com)
+  TechnitiumLibrary      - https://github.com/TechnitiumSoftware/TechnitiumLibrary
+    Copyright (C) 2015-2026 Shreyas Zare (shreyas@technitium.com)
+    Licensed under the GNU General Public License version 3 or (at your option) any later
+    version; Netronym uses this code under version 3.
     The DNS protocol, resolver, cache, zones, DNSSEC, DHCP, clustering and record types.
+    The query log export is also derived from Technitium DNS Server's LogExporterApp
+    (Apps/LogExporterApp/), whose files also carry:
+    Copyright (C) 2025 Zafer Balkan (zafer@zaferbalkan.com)
 
   AdGuard Home           - https://github.com/AdguardTeam/AdGuardHome
   urlfilter              - https://github.com/AdguardTeam/urlfilter
-  Copyright (C) AdGuard Software Ltd.
-    The filtering rule engine, rewrites, hosts files, clients and safe search.
+  HostlistsRegistry      - https://github.com/AdguardTeam/HostlistsRegistry
+    By AdGuard Software Ltd. Distributed with the text of the GNU General Public License
+    version 3 and without an "or any later version" statement; their source files carry no
+    copyright lines.
+    The filtering rule engine, rewrites, hosts files, clients and safe search, and the blocked
+    services data.
 
-It also contains code and test data adapted from the following project, under its MIT
-license (it is dual-licensed Apache-2.0 OR MIT):
+  Because of the AdGuard code, Netronym is distributed under version 3 of the GPL only.
+
+It also contains code and test data adapted from the following project, used under the MIT
+option of its Apache-2.0 OR MIT dual license:
 
   TelltaleDNS            - https://github.com/paimonsoror/telltaledns
-  Copyright (c) 2026 The TelltaleDNS Authors
-    Reading device names from routers (the FRITZ!Box TR-064 Digest sign-in, the UniFi
-    and OPNsense fields used), passive mDNS naming, trial (shadow) lists and over-blocking
-    suspects (the detection rules and bounded bookkeeping), change previews (re-deciding the
+    Copyright (c) 2026 The TelltaleDNS Authors
+    License: LICENSES/MIT.txt
+    Reading device names from routers (the FRITZ!Box TR-064 Digest sign-in, the UniFi,
+    OPNsense and MikroTik fields used), passive mDNS naming, trial (shadow) lists and
+    over-blocking suspects (the detection rules and bounded bookkeeping), filter list health
+    (when a list is stale, how overlap is counted), change previews (re-deciding the
     current configuration, reusing the serving filter with only changed lists compiled, the
     decision memo and bounded tallies), device type recognition (the signature format,
     scoring weights and levels, and the device catalog in
     crates/netronym-server/data/devices.toml), and the dnsmasq lease file test data.
 
-  Its license:
-
-  Permission is hereby granted, free of charge, to any person obtaining a copy
-  of this software and associated documentation files (the "Software"), to deal
-  in the Software without restriction, including without limitation the rights
-  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-  copies of the Software, and to permit persons to whom the Software is
-  furnished to do so, subject to the following conditions:
-
-  The above copyright notice and this permission notice shall be included in all
-  copies or substantial portions of the Software.
-
-  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-  SOFTWARE.
-
-Modules derived from these projects name the source files they came from in their
-module documentation.
-
-Bundled data:
+Bundled data (compiled into the program):
 
   crates/netronym-filter/data/services.json
-    from AdGuard HostlistsRegistry (https://github.com/AdguardTeam/HostlistsRegistry),
-    GPL-3.0.
+    from AdGuard HostlistsRegistry, unmodified, GPL-3.0. The service names and icons in it are
+    trademarks of their respective owners.
   crates/netronym-filter/data/safesearch/
     from AdGuard Home, GPL-3.0.
   crates/netronym-server/data/devices.toml
-    device signatures, adapted from TelltaleDNS presets/devices.toml (MIT, above).
+    adapted from TelltaleDNS presets/devices.toml (MIT, above).
   crates/netronym-api/data/oui.tsv.gz
-    MAC address prefix assignments published by the IEEE Registration Authority.
+    reformatted from the IEEE Registration Authority's MA-L public listing. IEEE does not
+    assert any copyright in the listing or restrict its distribution; see
+    LICENSES/LicenseRef-IEEE-OUI.txt.
   crates/netronym-resolver/src/named.root, root-anchors.xml
-    the root hints and root zone trust anchors published by IANA.
+    the root hints and root zone trust anchors published by IANA, unmodified; see
+    LICENSES/LicenseRef-IANA-Root-Data.txt.
 
-Pi-hole (https://pi-hole.net) is not a source of Netronym's code; Netronym reads its
-configuration and backups to import them, and some features were chosen after comparing
-with it.
+Third-party packages (Rust crates and npm packages) compiled into the program have their own
+licenses and copyright notices, which are reproduced in THIRD-PARTY-LICENSES.
 
-Technitium, AdGuard and Pi-hole are trademarks of their respective owners. Netronym is
-not affiliated with or endorsed by them.
+Test fixtures (in the source code only, not in the program):
 
-Netronym is free software: you can redistribute it and/or modify it under the terms of
-the GNU General Public License as published by the Free Software Foundation, either
-version 3 of the License, or (at your option) any later version. See LICENSE.
+  tests/fixtures/technitium/
+    a backup written by Technitium DNS Server, and the default dnsApp.config files of four of
+    its apps (Copyright (C) 2015-2026 Shreyas Zare, GPL-3.0).
+  tests/fixtures/adguard/
+    a configuration written by AdGuard Home (GPL-3.0).
+
+The Pi-hole import fixtures (tests/fixtures/pihole/) are written by Netronym
+(scripts/pihole-fixtures.py) in the shape of Pi-hole's exports and contain no Pi-hole files.
+Pi-hole is not a source of Netronym's code; Netronym reads its configuration and backups to
+import them, and some features were chosen after comparing with it.
+
+Technitium, AdGuard, Pi-hole and TelltaleDNS are names or trademarks of their respective owners.
+Netronym is not affiliated with or endorsed by them.
+
+Source code: each release at https://github.com/Netronym/Netronym/releases has the source code
+it was built from attached: netronym-VERSION-source.tar.gz (the tagged commit) and
+netronym-VERSION-vendor.tar.gz (the Rust dependencies). The same source is the git tag vVERSION
+of https://github.com/Netronym/Netronym.

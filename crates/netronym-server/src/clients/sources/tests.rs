@@ -1,3 +1,9 @@
+//! Tests of the device name sources.
+//!
+//! Adapted from TelltaleDNS `crates/telltale/src/routers/fritzbox_tests.rs`,
+//! `crates/telltale/src/routers/lease_file_tests.rs` and
+//! `crates/telltale/src/routers/mikrotik_tests.rs` (Apache-2.0 OR MIT; used here under the MIT
+//! license, see NOTICE): the test cases.
 use super::*;
 
 fn parse(text: &str) -> Result<Vec<SourceConfig>, String> {

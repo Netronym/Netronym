@@ -1,10 +1,11 @@
 //! DNSSEC key lifecycle: adding, publishing, activating, rolling over, retiring, revoking and
 //! unpublishing keys, and the key part of the DNSSEC timer (RFC 7583 timings).
 //!
-//! Derived from `Zones/PrimaryZone.cs`: `GenerateAndAddPrivateKey`, `UpdatePrivateKey`,
-//! `DeletePrivateKey`, `PublishAllGeneratedKeys`, `ActivateZskDnsKeys`, `ActivateKskDnsKey`,
-//! `RolloverDnsKey`, `RetireDnsKeyAsync`, `RetireKskDnsKeysAsync`, `RetireZskDnsKeys`,
-//! `DeactivateZskDnsKeys`, `RevokeKskDnsKeys`, `UnpublishDnsKeys` and `DnssecTimerCallback`.
+//! Derived from Technitium DNS Server `Zones/PrimaryZone.cs`: `GenerateAndAddPrivateKey`,
+//! `UpdatePrivateKey`, `DeletePrivateKey`, `PublishAllGeneratedKeys`, `ActivateZskDnsKeys`,
+//! `ActivateKskDnsKey`, `RolloverDnsKey`, `RetireDnsKeyAsync`, `RetireKskDnsKeysAsync`,
+//! `RetireZskDnsKeys`, `DeactivateZskDnsKeys`, `RevokeKskDnsKeys`, `UnpublishDnsKeys` and
+//! `DnssecTimerCallback`.
 //!
 //! The timer needs three answers from the DNS (the DS RRset at the parent, its TTL and the
 //! parent's SOA timers), which the server looks up between `plan_key_timer` and

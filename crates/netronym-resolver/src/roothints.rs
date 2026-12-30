@@ -1,5 +1,8 @@
 //! Root hints (RFC 9609), embedded from the InterNIC `named.root` file (root zone version
 //! 2026052101).
+//!
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/DnsClient.cs` (loading the root hints
+//! from `named.root`) (GPL-3.0).
 
 use std::net::IpAddr;
 use std::sync::LazyLock;

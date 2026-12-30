@@ -1,3 +1,7 @@
+//! Tests of change previews.
+//!
+//! Adapted from TelltaleDNS `crates/telltale/src/simulate/tests.rs` (Apache-2.0 OR MIT; used here
+//! under the MIT license, see NOTICE): the test cases.
 use netronym_filter::{
     FilteringConfig, HostsTable, ListContent, ListKind, ListMode, PreviewList, PreviewSource,
 };

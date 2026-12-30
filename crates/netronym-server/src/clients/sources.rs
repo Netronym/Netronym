@@ -18,9 +18,9 @@
 //! changes); a read that fails keeps the last good list and is tried again within a minute.
 //! Sources are read by each node for itself (they are not shared in a cluster).
 //!
-//! The FRITZ!Box Digest sign-in (`fritzbox.rs`) and the choice of UniFi and OPNsense fields are
-//! derived from TelltaleDNS `crates/telltale/src/routers.rs` and
-//! `crates/telltale/src/routers/fritzbox.rs`.
+//! Adapted from TelltaleDNS `crates/telltale/src/routers.rs` and
+//! `crates/telltale/src/routers/fritzbox.rs` (Apache-2.0 OR MIT; used here under the MIT license, see NOTICE): the FRITZ!Box Digest sign-in
+//! (`fritzbox.rs`) and the choice of UniFi and OPNsense fields.
 
 mod fritzbox;
 mod lease_file;

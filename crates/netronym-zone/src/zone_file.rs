@@ -1,6 +1,7 @@
 //! RFC 1035 section 5 master (zone) file parser.
 //!
-//! Derived from `TechnitiumLibrary.Net/Dns/ZoneFile.cs` (`ReadZoneFileFromAsync`). Behavior:
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/ZoneFile.cs`
+//! (`ReadZoneFileFromAsync`). Behavior:
 //!
 //! - an entry starting with a space or tab reuses the previous owner (or the origin before any
 //!   owner was seen); `@` is the origin; relative names get the origin appended;

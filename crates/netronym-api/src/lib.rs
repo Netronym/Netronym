@@ -460,7 +460,7 @@ where
     info(
         title = "Netronym API",
         description = "Manage a Netronym DNS server. Authenticate with the `netronym_session` cookie set by `POST /session`, or with `Authorization: Bearer <token>` using an API token from `POST /session/tokens`. Errors answer with `{\"error\": {\"code\", \"message\"}}`.",
-        license(name = "GPL-3.0-or-later"),
+        license(name = "GPL-3.0-only"),
     ),
     tags(
         (name = "session", description = "Status, first-run setup, login sessions and API tokens"),

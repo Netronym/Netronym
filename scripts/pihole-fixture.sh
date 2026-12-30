@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Builds tests/fixtures/pihole/v6/teleporter.zip: a real Pi-hole v6 configured through its REST
-# API with a bit of everything (groups, clients, lists, domains, local records, conditional
-# forwarding, DHCP), then exported with its Teleporter (the import tests read it).
+# Builds an export of a real Pi-hole v6 configured through its REST API with a bit of
+# everything (groups, clients, lists, domains, local records, conditional forwarding, DHCP):
+# its Teleporter archive in OUT (default target/pihole-real/v6), to compare with the
+# synthetic fixtures of the import tests (scripts/pihole-fixtures.py). Don't commit the
+# export: it contains files written by Pi-hole (EUPL-1.2).
 # Usage: scripts/pihole-fixture.sh [image tag]   (default: latest). Needs podman, curl and jq.
 # KEEP=1 leaves the container running (scripts/import-interop.sh compares against it);
 # NETWORK and IP put it on a podman network at that address.
@@ -9,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAG="${1:-latest}"
 NAME=netronym-pihole-fixture; WEB=25382
-OUT="${OUT:-$ROOT/tests/fixtures/pihole/v6}"
+OUT="${OUT:-$ROOT/target/pihole-real/v6}"
 WORK="$(mktemp -d)"
 PASSWORD="fixture password"
 cleanup() {

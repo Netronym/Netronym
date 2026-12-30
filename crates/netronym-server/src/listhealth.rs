@@ -3,6 +3,11 @@
 //! Hits come from the hourly statistics (`netronym_stats::Stats::list_hits`), rules, overlap and
 //! "only here" counts from the engines (`netronym_filter::EngineStats`), and staleness from the
 //! list store's metadata.
+//!
+//! Adapted from TelltaleDNS `crates/telltale/src/api_backend.rs` (`stale_days` and the list
+//! listing with its overlap and unique counts) (Apache-2.0 OR MIT; used here under the MIT
+//! license, see NOTICE): when a list is stale and how overlap between lists is counted and
+//! ordered.
 
 use std::collections::{BTreeMap, HashSet};
 

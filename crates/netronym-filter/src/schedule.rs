@@ -1,5 +1,8 @@
 //! Weekly schedules (AdGuard Home `internal/schedule`), used to pause blocked services.
 //!
+//! Derived from AdGuard Home `internal/schedule/schedule.go` (GPL-3.0), translated to Rust and
+//! modified.
+//!
 //! ```toml
 //! time_zone = "Europe/Berlin"            # IANA name; default: the system's zone
 //! mon = ["09:00-12:00", "13:00-17:00"]   # ranges per day, "HH:MM-HH:MM"

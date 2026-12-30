@@ -1,6 +1,9 @@
 //! The rule part of the filtering decision (AdGuard Home `internal/filtering/filtering.go`
 //! `matchHost` and `dnsrewrite.go`).
 //!
+//! Derived from AdGuard Home `internal/filtering/filtering.go` (`matchHost`) and
+//! `internal/filtering/dnsrewrite.go` (GPL-3.0), translated to Rust and modified.
+//!
 //! Allowlists come first: any match there lets the query through. Then the block engine (block
 //! lists and custom rules): `$dnsrewrite` rules first, then the deciding rule (an exception lets
 //! the query through, anything else blocks it), then hosts rules, whose address answers A or

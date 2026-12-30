@@ -1,6 +1,9 @@
 //! Answers from hosts files (AdGuard Home `internal/filtering/hosts.go`, golibs `hostsfile`):
 //! A and AAAA queries for a listed name get its addresses, PTR queries for a listed address
 //! get its names. The server reads the files (`/etc/hosts` and any configured ones).
+//!
+//! Derived from AdGuard Home `internal/filtering/hosts.go` (GPL-3.0), translated to Rust and
+//! modified.
 
 use std::collections::HashMap;
 use std::net::IpAddr;

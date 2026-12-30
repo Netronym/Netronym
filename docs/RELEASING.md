@@ -15,7 +15,8 @@ From the Actions tab (the usual way):
      `main` whose CI hasn't passed;
    - sets the version in every place with `scripts/set-version.sh` (the workspace `Cargo.toml`,
      the workspace crates in `Cargo.lock`, `web/package.json`, `web/package-lock.json` and the
-     OpenAPI document);
+     OpenAPI document), and regenerates `THIRD-PARTY-LICENSES` (`scripts/third-party-licenses.sh`)
+     so that Dependabot's dependency updates are covered;
    - commits "Netronym X.Y.Z" to `main` and tags it `vX.Y.Z` through the GitHub API (the commit
      shows as Verified, signed by GitHub; the tag is not GPG-signed);
    - starts `release.yml` on the tag.
@@ -39,11 +40,14 @@ The release workflow (either way):
   (`scripts/package.sh`), installs them into Debian and Fedora containers with systemd
   (`scripts/package.sh test`), builds and tests both images (`scripts/image.sh build|test`),
   and pushes `ghcr.io/netronym/netronym:VERSION-ARCH` and `:VERSION-minimal-ARCH`;
+- on amd64, writes the source archives (`scripts/source-archive.sh`): the tagged commit and
+  the Rust dependencies, which GPL-3.0 section 6 asks for next to the binaries;
 - joins them into the multi-architecture `:VERSION`, `:VERSION-minimal` and (for a
   release) `:latest`, `:latest-minimal`;
 - writes `SHA256SUMS`, signs it and the images with cosign, and attests build provenance
-  for the packages;
-- creates the GitHub release with the packages, the one-line installer
+  for the packages and source archives;
+- creates the GitHub release with the packages, the source archives
+  (`netronym-VERSION-source.tar.gz`, `netronym-VERSION-vendor.tar.gz`), the one-line installer
   (`install.sh`, from `packaging/get.sh`), `compose.yaml`, `compose.minimal.yaml`,
   `netronym.env`, `SHA256SUMS` and `SHA256SUMS.sigstore.json`, and generated notes.
   `releases/latest/download/<file>` then points at the new release, which is what the
@@ -51,6 +55,39 @@ The release workflow (either way):
 
 Running servers see the new release within a day (`[update_check]`) and show it on the
 dashboard.
+
+## Licensing files
+
+`NOTICE`, `LICENSE`, `LICENSES/` and `THIRD-PARTY-LICENSES` go into every package and image.
+Before a release, run `scripts/third-party-licenses.sh` if `Cargo.lock` or
+`web/package-lock.json` changed. CI runs `scripts/third-party-licenses.sh --check` on pull
+requests from people and fails when `THIRD-PARTY-LICENSES` is out of date; on Dependabot's pull
+requests (which can't regenerate it) and on pushes it only regenerates the file, which must
+succeed. Prepare release regenerates it into the version commit. `release.yml` checks it
+(`--check`, on amd64) before building a tag, which also covers a tag pushed by hand; a dry run
+from a branch regenerates it instead, to prove generation works and to package the current
+text. After merging Dependabot updates, a pull request from a person may fail the check: run
+the script and commit the file. Both workflows
+install the same cargo-about (0.9.3) that the script expects. Also run
+`scripts/check-citations.sh` (also in CI) after adding or changing Rust files: a new
+file must be classified in `scripts/provenance.tsv`, and a derived one needs its "Derived from"
+paragraph (a third column of that file lists copyright holders besides the upstream project's
+main one, when the upstream files name another). `reuse lint` must pass too.
+
+## Building from the source archives
+
+```sh
+mkdir build && cd build
+tar -xzf netronym-$V-source.tar.gz && tar -xzf netronym-$V-vendor.tar.gz   # both unpack into netronym-$V/
+cd netronym-$V
+(cd web && npm ci && npm run build)                  # the web UI that the binary embeds
+cargo build --offline --locked --release -p netronymd \
+  --config 'source.crates-io.replace-with="vendored-sources"' \
+  --config 'source.vendored-sources.directory="vendor"'
+```
+
+The npm packages are fetched from the registry at the versions and hashes in
+`web/package-lock.json`.
 
 ## Signing
 

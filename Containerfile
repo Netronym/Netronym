@@ -102,8 +102,11 @@ RUN \
 FROM scratch AS minimal
 ARG VERSION=dev
 ARG SOURCE=
+ARG REVISION=
 COPY --from=minimal-rootfs /rootfs/ /
 COPY --from=build-static /out/netronymd /usr/local/bin/netronymd
+COPY LICENSE NOTICE THIRD-PARTY-LICENSES /usr/share/licenses/netronym/
+COPY LICENSES/ /usr/share/licenses/netronym/LICENSES/
 ENV NETRONYM_DATA_DIR=/var/lib/netronym
 USER 8053:8053
 VOLUME ["/etc/netronym", "/var/lib/netronym"]
@@ -116,12 +119,14 @@ LABEL org.opencontainers.image.title="Netronym (minimal)" \
       org.opencontainers.image.description="DNS server with AdGuard-style filtering, clients and groups; nothing but netronymd" \
       org.opencontainers.image.version=$VERSION \
       org.opencontainers.image.source=$SOURCE \
-      org.opencontainers.image.licenses="GPL-3.0-or-later"
+      org.opencontainers.image.revision=$REVISION \
+      org.opencontainers.image.licenses="GPL-3.0-only"
 
 # The default image: Debian slim.
 FROM $RUNTIME_IMAGE
 ARG VERSION=dev
 ARG SOURCE=
+ARG REVISION=
 RUN \
     set -e; \
     apt-get update; \
@@ -131,6 +136,8 @@ RUN \
     useradd --system --uid 8053 --gid netronym --home-dir /var/lib/netronym --shell /usr/sbin/nologin netronym; \
     install -d -o netronym -g netronym -m 0750 /etc/netronym /var/lib/netronym
 COPY --from=build /out/netronymd /usr/local/bin/netronymd
+COPY LICENSE NOTICE THIRD-PARTY-LICENSES /usr/share/licenses/netronym/
+COPY LICENSES/ /usr/share/licenses/netronym/LICENSES/
 COPY packaging/container/entrypoint.sh /usr/local/bin/netronym-entrypoint
 ENV NETRONYM_DATA_DIR=/var/lib/netronym
 VOLUME ["/etc/netronym", "/var/lib/netronym"]
@@ -147,4 +154,5 @@ LABEL org.opencontainers.image.title="Netronym" \
       org.opencontainers.image.description="DNS server with AdGuard-style filtering, clients and groups" \
       org.opencontainers.image.version=$VERSION \
       org.opencontainers.image.source=$SOURCE \
-      org.opencontainers.image.licenses="GPL-3.0-or-later"
+      org.opencontainers.image.revision=$REVISION \
+      org.opencontainers.image.licenses="GPL-3.0-only"

@@ -1,6 +1,9 @@
 //! A scope's state and the DHCP conversation (RFC 2131 section 4.3), without sockets or clocks:
 //! the caller passes the request, the server identifier (the address the request reached) and the
 //! time.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dhcp/Scope.cs` and
+//! `DnsServerCore/Dhcp/DhcpServer.cs` (GPL-3.0), translated to Rust and modified.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;

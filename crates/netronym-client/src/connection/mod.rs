@@ -1,8 +1,9 @@
 //! Per-transport connections and the connection pool.
 //!
-//! Derived from `TechnitiumLibrary.Net/Dns/ClientConnection/DnsClientConnection.cs`: UDP queries use
-//! a fresh socket each time; TCP, TLS, HTTPS and QUIC connections are pooled per (server, proxy)
-//! and reused until idle for [`CONNECTION_EXPIRY`].
+//! Derived from TechnitiumLibrary
+//! `TechnitiumLibrary.Net/Dns/ClientConnection/DnsClientConnection.cs`: UDP queries use a fresh
+//! socket each time; TCP, TLS, HTTPS and QUIC connections are pooled per (server, proxy) and reused
+//! until idle for [`CONNECTION_EXPIRY`].
 
 mod https;
 mod quic;

@@ -1,5 +1,8 @@
 //! `scopes/<name>.scope` (`Scope(Stream)`, format "SC", versions 1–10) and `log.config`
 //! (`LogManager`, format "LS", versions 1–2).
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dhcp/Scope.cs` and
+//! `DnsServerCore/LogManager.cs` (the config readers) (GPL-3.0), translated to Rust and modified.
 
 use std::net::{IpAddr, Ipv4Addr};
 

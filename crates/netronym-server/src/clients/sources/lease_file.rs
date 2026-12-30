@@ -8,8 +8,9 @@
 //! - Kea's memfile (`/var/lib/kea/kea-leases4.csv`): CSV with a header, rows appended as leases
 //!   change, the last row of an address counting; assigned leases that have not ended.
 //!
-//! The dnsmasq test data is adapted from TelltaleDNS
-//! `crates/telltale/src/routers/lease_file_golden.leases`.
+//! Adapted from TelltaleDNS `crates/telltale/src/routers/lease_file.rs` and
+//! `crates/telltale/src/routers/lease_file_golden.leases` (Apache-2.0 OR MIT; used here under the MIT license, see NOTICE): the lease file formats and the
+//! dnsmasq test data.
 
 use std::collections::HashMap;
 use std::net::IpAddr;

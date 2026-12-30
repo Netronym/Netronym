@@ -1,5 +1,8 @@
-//! The DHCP server (derived from Technitium's `DhcpServer.cs`): `[dhcp]` scopes from
+//! The DHCP server: `[dhcp]` scopes from
 //! `netronym-dhcp` served on UDP port 67, with leases registered in hosted zones.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dhcp/DhcpServer.cs` (GPL-3.0), translated to
+//! Rust and modified.
 //!
 //! ```toml
 //! [dhcp]

@@ -59,7 +59,9 @@ build() {
     local stage="$DIST/.stage/$name"
     rm -rf "$DIST/.stage"; mkdir -p "$stage/systemd" "$stage/docs"
     install -m 0755 "$DIST/.bin-$a/netronymd" "$ROOT/packaging/install.sh" "$stage/"
-    install -m 0644 "$ROOT/packaging/netronym.env" "$ROOT/LICENSE" "$ROOT/README.md" "$stage/"
+    install -m 0644 "$ROOT/packaging/netronym.env" "$ROOT/LICENSE" "$ROOT/NOTICE" \
+      "$ROOT/THIRD-PARTY-LICENSES" "$ROOT/README.md" "$stage/"
+    install -d "$stage/LICENSES" && install -m 0644 "$ROOT"/LICENSES/* "$stage/LICENSES/"
     install -m 0644 "$ROOT/packaging/systemd/netronym.service" "$ROOT/packaging/systemd/netronym.sysusers" "$stage/systemd/"
     install -m 0644 "$ROOT/docs/ENVIRONMENT.md" "$ROOT/docs/MIGRATION.md" "$stage/docs/"
     tar -C "$DIST/.stage" -czf "$DIST/$name.tar.gz" --owner=0 --group=0 "$name"

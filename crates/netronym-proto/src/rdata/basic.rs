@@ -1,7 +1,6 @@
 //! Non-DNSSEC RDATA types.
 //!
-//! Derived from TechnitiumLibrary `Dns/ResourceRecords/Dns{SOA,MX,TXT,HINFO,RP,SRV,NAPTR,CAA,URI,
-//! SSHFP,TLSA,APL}RecordData.cs` plus RFC 1183 AFSDB.
+//! Derived from TechnitiumLibrary `Dns/ResourceRecords/Dns{SOA,MX,TXT,HINFO,RP,SRV,NAPTR,CAA,URI,SSHFP,TLSA,APL}RecordData.cs` plus RFC 1183 AFSDB.
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};

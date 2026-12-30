@@ -1,7 +1,8 @@
 //! Dynamic updates (RFC 2136) of primary zones.
 //!
-//! Derived from `DnsServer.cs` `ProcessUpdateQueryAsync` (prerequisite section, update prescan
-//! and update section). Access control and forwarding from secondary zones live in the server.
+//! Derived from Technitium DNS Server `DnsServer.cs` `ProcessUpdateQueryAsync` (prerequisite
+//! section, update prescan and update section). Access control and forwarding from secondary zones
+//! live in the server.
 //!
 //! The whole UPDATE is one change: the RRsets are edited in place, then the difference to the
 //! originals is committed once, or the originals are restored when an RR fails, so no partial

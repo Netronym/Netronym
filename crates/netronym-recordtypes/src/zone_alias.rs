@@ -1,6 +1,9 @@
 //! Zone Alias: names under an alias domain are answered with the records of the aliased zone
 //! (hosted or not), renamed into the alias. The aliases are `[zone_aliases]` in `netronym.toml`;
 //! without any the feature aliases nothing. The preference is fixed at 10.
+//!
+//! Derived from Technitium DNS Server `Apps/ZoneAliasApp/*` (GPL-3.0), translated to Rust and
+//! modified.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};

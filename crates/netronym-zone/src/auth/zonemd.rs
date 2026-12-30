@@ -1,9 +1,9 @@
 //! Zone digest verification (ZONEMD, RFC 8976).
 //!
-//! Derived from `Zones/SecondaryZone.cs` `ValidateZoneAsync` and `SerializeZoneTo`: the SIMPLE
-//! scheme with SHA384 or SHA512 over the zone's records in canonical form and order, NS glue
-//! included, the apex ZONEMD RRset and RRSIGs covering it left out. Duplicate RRs are digested
-//! once (RFC 8976 section 3.3.1.1).
+//! Derived from Technitium DNS Server `Zones/SecondaryZone.cs` `ValidateZoneAsync` and
+//! `SerializeZoneTo`: the SIMPLE scheme with SHA384 or SHA512 over the zone's records in canonical
+//! form and order, NS glue included, the apex ZONEMD RRset and RRSIGs covering it left out.
+//! Duplicate RRs are digested once (RFC 8976 section 3.3.1.1).
 //!
 //! Signed zones (RFC 8976 section 4): the ZONEMD and SOA RRsets must verify under the apex
 //! DNSKEY RRset, which must verify with its own keys and, when the parent's DS RRset is known

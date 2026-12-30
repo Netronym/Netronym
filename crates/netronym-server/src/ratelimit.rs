@@ -1,5 +1,8 @@
 //! Query rate limits per client subnet.
 //!
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/DnsServer.cs` (the per-subnet query rate
+//! limits) (GPL-3.0), translated to Rust and modified.
+//!
 //! ```toml
 //! [rate_limit]
 //! ipv4 = [{ prefix = 32, udp = 600, tcp = 600 }, { prefix = 24, udp = 6000, tcp = 6000 }]

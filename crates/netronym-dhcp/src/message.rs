@@ -1,5 +1,8 @@
 //! The DHCP message (RFC 2131 section 2): the BOOTP header, the magic cookie and options, with
 //! option overload into the `file` and `sname` fields (RFC 2132 9.3).
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dhcp/DhcpMessage.cs` (GPL-3.0), translated to
+//! Rust and modified.
 
 use std::net::Ipv4Addr;
 

@@ -18,6 +18,9 @@
 //! primary, and the apex SOA and NS when it becomes a forwarder; delegations below the apex stay.
 //! Options the user changed carry over when they make sense for the new kind; the rest take the
 //! new kind's defaults.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/ZoneManagers/AuthZoneManager.cs`
+//! (`ConvertZoneTypeTo`) (GPL-3.0), translated to Rust and modified.
 
 use std::collections::BTreeMap;
 

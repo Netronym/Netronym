@@ -4,7 +4,7 @@
 [![CodeQL](https://github.com/Netronym/Netronym/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/Netronym/Netronym/security/code-scanning?query=branch%3Amain)
 [![Release](https://img.shields.io/github/v/release/Netronym/Netronym?sort=semver)](https://github.com/Netronym/Netronym/releases/latest)
 [![Container image](https://img.shields.io/badge/image-ghcr.io%2Fnetronym%2Fnetronym-blue?logo=podman)](https://github.com/Netronym/Netronym/pkgs/container/netronym)
-[![License: GPL-3.0-or-later](https://img.shields.io/github/license/Netronym/Netronym)](LICENSE)
+[![License: GPL-3.0-only](https://img.shields.io/github/license/Netronym/Netronym)](LICENSE)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange?logo=rust)](https://www.rust-lang.org)
 [![Dependabot](https://img.shields.io/badge/dependabot-enabled-025e8c?logo=dependabot)](https://github.com/Netronym/Netronym/pulls?q=is%3Apr+author%3Aapp%2Fdependabot)
 
@@ -139,6 +139,8 @@ scripts/cargo.sh test --workspace
 scripts/cargo.sh clippy --workspace --all-targets -- -D warnings
 scripts/image.sh build                                     # container images
 scripts/package.sh                                         # .deb, .rpm and tarball
+scripts/check-citations.sh                                 # licensing: provenance and citations (reuse lint in CI)
+scripts/third-party-licenses.sh                            # regenerate THIRD-PARTY-LICENSES (after lock file changes)
 ```
 
 `scripts/cargo.sh` wraps `podman run` with the official `rust` image and a persistent registry
@@ -156,6 +158,12 @@ It's very early days—the project just went public with a single maintainer—a
 
 ## License
 
-GPL-3.0-or-later ([LICENSE](LICENSE)). Netronym contains code derived from Technitium DNS Server and
-AdGuard Home, both GPL-3.0; [NOTICE](NOTICE) lists the sources and the bundled data. Netronym
-is not affiliated with Technitium, AdGuard or Pi-hole.
+GPL-3.0-only ([LICENSE](LICENSE)). Netronym contains code derived from Technitium DNS Server
+(GPL-3.0, "or later") and from AdGuard Home and urlfilter (GPL-3.0), and code adapted from
+TelltaleDNS (MIT). [NOTICE](NOTICE) lists the sources, the bundled data and the test fixtures.
+Every file's copyright and license is in [REUSE.toml](REUSE.toml) ([REUSE](https://reuse.software)),
+with the license texts in [LICENSES/](LICENSES); `scripts/provenance.tsv` says which source files
+are derived. [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES) reproduces the licenses of the Rust and
+npm packages built into the program. Each release attaches the source code it was built from
+(`netronym-VERSION-source.tar.gz`, and `netronym-VERSION-vendor.tar.gz` with the Rust
+dependencies). Netronym is not affiliated with Technitium, AdGuard, Pi-hole or TelltaleDNS.

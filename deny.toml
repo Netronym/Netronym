@@ -1,4 +1,4 @@
-# cargo-deny configuration. Netronym is GPL-3.0-or-later, so dependencies must be GPL-3.0 compatible.
+# cargo-deny configuration. Netronym is GPL-3.0-only, so dependencies must be GPL-3.0 compatible.
 [graph]
 all-features = true
 

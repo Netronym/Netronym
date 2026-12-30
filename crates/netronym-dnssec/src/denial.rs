@@ -1,9 +1,11 @@
 //! Authenticated denial of existence: NSEC (RFC 4035 section 5.4, RFC 7129) and NSEC3
 //! (RFC 5155 section 8) proofs.
 //!
-//! Derived from Technitium's `DnsNSECRecordData.GetValidatedProofOfNonExistence` and
-//! `DnsNSEC3RecordData.GetValidatedProofOfNonExistenceAsync`. The records passed in must already
-//! have validated signatures; these functions only check what the records prove.
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/ResourceRecords/DnsNSECRecordData.cs`
+//! (`GetValidatedProofOfNonExistence`) and
+//! `TechnitiumLibrary.Net/Dns/ResourceRecords/DnsNSEC3RecordData.cs`
+//! (`GetValidatedProofOfNonExistenceAsync`) (GPL-3.0). The records passed in must already have
+//! validated signatures; these functions only check what the records prove.
 
 use netronym_proto::rdata::{Nsec3, TypeBitmap};
 use netronym_proto::{Name, Rdata, ResourceRecord, Rtype};

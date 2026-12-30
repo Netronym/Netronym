@@ -1,3 +1,7 @@
+//! Tests of device type recognition.
+//!
+//! Adapted from TelltaleDNS `crates/telltale/src/identify/tests.rs` (Apache-2.0 OR MIT; used here
+//! under the MIT license, see NOTICE): the test cases.
 use std::collections::HashMap;
 use std::net::IpAddr;
 

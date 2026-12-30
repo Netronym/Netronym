@@ -1,6 +1,10 @@
 //! Clients and groups (AdGuard Home `internal/client/{persistent,index,runtimeindex}.go` and
 //! `internal/dnsforward/clientid.go`).
 //!
+//! Derived from AdGuard Home `internal/client/persistent.go`, `internal/client/index.go`,
+//! `internal/client/runtimeindex.go` and `internal/dnsforward/clientid.go` (GPL-3.0), translated to
+//! Rust and modified.
+//!
 //! A persistent client is identified by any of its IP addresses, networks, MAC addresses or
 //! ClientIDs (the `<id>` of `<id>.dns.example.com` in DoT/DoQ, or of `/dns-query/<id>` in DoH).
 //! A group is a named policy that clients belong to, either by naming it or, for clients not

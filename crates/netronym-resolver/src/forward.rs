@@ -2,11 +2,11 @@
 //!
 //! Derived from TechnitiumLibrary `Dns/DnsClient.cs` `ResolveAsync` with a cache
 //! (`InternalCachedResolveQueryAsync`, `InternalNoDnssecResolveAsync`, `QueryCacheAsync`) as used
-//! by the server's `DefaultRecursiveResolveAsync`. The server sets the conditional forwarding zone
-//! cut to the question itself, so answers are trimmed to the asked name and CNAME targets outside
-//! it are left for the server to resolve separately (that lets a locally hosted or forwarded zone
-//! answer for a CNAME target). Responses are cached without referral NS or glue; failures are
-//! cached as failure entries with an extended error.
+//! by `DefaultRecursiveResolveAsync` of Technitium DNS Server `DnsServerCore/Dns/DnsServer.cs`. The
+//! server sets the conditional forwarding zone cut to the question itself, so answers are trimmed
+//! to the asked name and CNAME targets outside it are left for the server to resolve separately
+//! (that lets a locally hosted or forwarded zone answer for a CNAME target). Responses are cached
+//! without referral NS or glue; failures are cached as failure entries with an extended error.
 //!
 //! With DNSSEC validation on for the client, queries are
 //! sent with DO and CD, each response is validated from the root trust anchors (DNSKEY and DS

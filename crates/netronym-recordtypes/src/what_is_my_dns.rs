@@ -1,5 +1,8 @@
 //! What Is My Dns: APP records answer with the client's address
 //! (A for IPv4 clients, AAAA for IPv6 clients, TXT for both); other types get NODATA.
+//!
+//! Derived from Technitium DNS Server `Apps/WhatIsMyDnsApp/*` (GPL-3.0), translated to Rust and
+//! modified.
 
 use std::net::IpAddr;
 use std::sync::Arc;

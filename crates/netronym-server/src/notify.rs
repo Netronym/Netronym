@@ -1,6 +1,6 @@
 //! Sending NOTIFY (RFC 1996) to secondaries when a zone changes.
 //!
-//! Derived from `Zones/ApexZone.cs` (`TriggerNotify`, `NotifyTimerCallback`,
+//! Derived from Technitium DNS Server `Zones/ApexZone.cs` (`TriggerNotify`, `NotifyTimerCallback`,
 //! `NotifyNameServerAsync`, `RemoveFromNotifyFailedList`): a change schedules a NOTIFY round 5 s
 //! later (changes in between share it); name servers that fail are retried after the zone's SOA
 //! RETRY (at least `min_retry`) until they answer or pull the zone.

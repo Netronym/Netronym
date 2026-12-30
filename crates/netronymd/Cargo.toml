@@ -54,7 +54,7 @@ workspace = true
 [package.metadata.deb]
 name = "netronym"
 maintainer = "Netronym contributors <ircmaster@hotmail.com>"
-copyright = "Netronym contributors"
+copyright = "2026 Netronym contributors; upstream copyright holders are listed in /usr/share/doc/netronym/NOTICE"
 license-file = ["../../LICENSE", "0"]
 extended-description = """\
 A DNS server (authoritative, recursive and forwarding, with DNSSEC, encrypted DNS, \
@@ -69,6 +69,9 @@ assets = [
     ["../../docs/ENVIRONMENT.md", "usr/share/doc/netronym/", "644"],
     ["../../docs/MIGRATION.md", "usr/share/doc/netronym/", "644"],
     ["../../README.md", "usr/share/doc/netronym/", "644"],
+    ["../../NOTICE", "usr/share/doc/netronym/", "644"],
+    ["../../THIRD-PARTY-LICENSES", "usr/share/doc/netronym/", "644"],
+    ["../../LICENSES/*", "usr/share/doc/netronym/LICENSES/", "644"],
 ]
 conf-files = ["/etc/default/netronym"]
 maintainer-scripts = "../../packaging/debian/"
@@ -86,6 +89,9 @@ assets = [
     { source = "../../docs/MIGRATION.md", dest = "/usr/share/doc/netronym/MIGRATION.md", mode = "644", doc = true },
     { source = "../../README.md", dest = "/usr/share/doc/netronym/README.md", mode = "644", doc = true },
     { source = "../../LICENSE", dest = "/usr/share/licenses/netronym/LICENSE", mode = "644", doc = true },
+    { source = "../../NOTICE", dest = "/usr/share/licenses/netronym/NOTICE", mode = "644", doc = true },
+    { source = "../../THIRD-PARTY-LICENSES", dest = "/usr/share/licenses/netronym/THIRD-PARTY-LICENSES", mode = "644", doc = true },
+    { source = "../../LICENSES/*", dest = "/usr/share/licenses/netronym/LICENSES/", mode = "644", doc = true },
 ]
 post_install_script = "../../packaging/rpm/post_install.sh"
 pre_uninstall_script = "../../packaging/rpm/pre_uninstall.sh"

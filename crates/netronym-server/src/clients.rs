@@ -1,6 +1,9 @@
 //! Runtime clients (AdGuard Home's runtime client index, Pi-hole's network table): what the
 //! server learns about the addresses querying it, beyond the configured clients.
 //!
+//! Derived from AdGuard Home `internal/client/runtimeindex.go` and `internal/client/addrproc.go`
+//! (GPL-3.0), translated to Rust and modified.
+//!
 //! - MAC addresses, from the kernel's neighbour table (netlink, `/proc/net/arp` as a fallback)
 //!   and from DHCP leases, so `[[filtering.client]]` identifiers that are MAC addresses match;
 //! - names, from the hosts files, DHCP leases, routers and other DHCP servers

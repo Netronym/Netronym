@@ -11,7 +11,7 @@
 //! responder are never taken from it. At most [`MAX_NAMES`] addresses are remembered, the
 //! oldest dropped first.
 //!
-//! Derived from TelltaleDNS `crates/telltale/src/mdns.rs`.
+//! Adapted from TelltaleDNS `crates/telltale/src/mdns.rs` (Apache-2.0 OR MIT; used here under the MIT license, see NOTICE).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

@@ -1,5 +1,8 @@
 //! NO DATA: APP records answer NODATA for the listed query types,
 //! typically in conditional forwarder zones, so those types are not forwarded.
+//!
+//! Derived from Technitium DNS Server `Apps/NoDataApp/*` (GPL-3.0), translated to Rust and
+//! modified.
 
 use std::sync::Arc;
 

@@ -1,5 +1,8 @@
-//! Users, roles, sessions and API tokens, kept in `<data_dir>/auth.json` (derived from
-//! Technitium's `AuthManager`, `auth.config`).
+//! Users, roles, sessions and API tokens, kept in `<data_dir>/auth.json`.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Auth/AuthManager.cs`,
+//! `DnsServerCore/Auth/User.cs`, `DnsServerCore/Auth/Group.cs` and
+//! `DnsServerCore/Auth/UserSession.cs` (GPL-3.0), translated to Rust and modified.
 //!
 //! Tokens are never stored: only their SHA-256 is. Changes
 //! to users, roles and sessions are written at once (atomically, mode 0600); session activity

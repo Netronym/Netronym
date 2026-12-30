@@ -2,6 +2,9 @@
 //! the address written in them: `192-0-2-1.example.com`, `a.192.0.2.1.example.com`,
 //! `2001-db8--1.example.com`, a 32-digit IPv6 label or an 8-digit hex IPv4 label. Other types
 //! and family mismatches get NODATA. `allowedNetworks` limits the addresses answered.
+//!
+//! Derived from Technitium DNS Server `Apps/WildIpApp/*` (GPL-3.0), translated to Rust and
+//! modified.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, RwLock};

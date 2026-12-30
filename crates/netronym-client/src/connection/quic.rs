@@ -1,5 +1,9 @@
 //! DNS-over-QUIC (RFC 9250).
 //!
+//! Derived from TechnitiumLibrary
+//! `TechnitiumLibrary.Net/Dns/ClientConnection/QuicClientConnection.cs` (GPL-3.0), translated to
+//! Rust and modified.
+//!
 //! One QUIC connection (ALPN `doq`) per (server, proxy); each query uses its own bidirectional
 //! stream carrying a 2-octet length prefix, the request is sent with FIN, and the server may not
 //! open streams towards the client. Through a SOCKS5 proxy, QUIC packets are relayed over UDP

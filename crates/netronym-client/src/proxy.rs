@@ -1,10 +1,10 @@
 //! Outbound SOCKS5 and HTTP CONNECT proxies.
 //!
-//! Derived from `TechnitiumLibrary.Net/Proxy/{NetProxy,HttpProxy,SocksProxy,NetProxyBypassItem,
-//! SocksProxyUdpAssociateHandler}.cs`. SOCKS5 (RFC 1928, RFC 1929 username/password) carries TCP
+//! Derived from TechnitiumLibrary
+//! `TechnitiumLibrary.Net/Proxy/{NetProxy,HttpProxy,SocksProxy,NetProxyBypassItem,SocksProxyUdpAssociateHandler}.cs`. SOCKS5 (RFC 1928, RFC 1929 username/password) carries TCP
 //! and, when the proxy supports UDP ASSOCIATE, UDP and QUIC. HTTP proxies only carry TCP, so UDP
-//! queries through them are upgraded to TCP. Destinations on the bypass list
-//! (by default loopback, link-local and `localhost`) are connected to directly.
+//! queries through them are upgraded to TCP. Destinations on the bypass list (by default loopback,
+//! link-local and `localhost`) are connected to directly.
 
 use std::fmt;
 use std::io;

@@ -1,5 +1,9 @@
 //! UDP transport.
 //!
+//! Derived from TechnitiumLibrary
+//! `TechnitiumLibrary.Net/Dns/ClientConnection/UdpClientConnection.cs` (GPL-3.0), translated to
+//! Rust and modified.
+//!
 //! Each query gets its own socket bound to a random port (RFC 5452 section 9.2), except for
 //! loopback servers where the OS picks the port. Datagrams from other addresses are ignored, an
 //! oversized datagram is treated as possible fragmentation spoofing, and datagrams that fail to

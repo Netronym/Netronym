@@ -1,5 +1,7 @@
-//! RRSIG verification (RFC 4034 section 3.1.8.1, RFC 4035 section 5.3; derived
-//! from Technitium's `DnsRRSIGRecordData.IsSignatureValid` and `TryGetRRSetHash`).
+//! RRSIG verification (RFC 4034 section 3.1.8.1, RFC 4035 section 5.3).
+//!
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/ResourceRecords/DnsRRSIGRecordData.cs`
+//! (`IsSignatureValid`, `TryGetRRSetHash`) (GPL-3.0).
 
 use netronym_proto::rdata::{Dnskey, Rrsig};
 use netronym_proto::serial::Serial;

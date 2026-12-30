@@ -38,7 +38,8 @@ build() {
       echo "== building $IMAGE:$tag for linux/$a"
       # shellcheck disable=SC2086
       podman build --format docker --platform "linux/$a" "${target[@]}" ${PODMAN_BUILD_ARGS:-} --manifest "$IMAGE:$tag" \
-        --build-arg VERSION="$VERSION" ${SOURCE:+--build-arg SOURCE="$SOURCE"} \
+        --build-arg VERSION="$VERSION" --build-arg REVISION="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)" \
+        ${SOURCE:+--build-arg SOURCE="$SOURCE"} \
         -t "$IMAGE:$tag-$a" -f "$ROOT/Containerfile" "$ROOT"
     done
     echo "== built $IMAGE:$tag (${archs[*]})"

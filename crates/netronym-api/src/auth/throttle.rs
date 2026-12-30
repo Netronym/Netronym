@@ -2,6 +2,9 @@
 //! block it for five minutes. Failures older than the block time are
 //! forgotten, so an occasional typo never adds up to a block.
 //!
+//! Derived from Technitium DNS Server `DnsServerCore/Auth/AuthManager.cs` (the failed login limits)
+//! (GPL-3.0), translated to Rust and modified.
+//!
 //! Each attempt is counted as a failure when it starts ([`LoginThrottle::begin`]) and refunded
 //! only if it succeeds, so concurrent attempts cannot all pass the check before the first
 //! failure is recorded, and a successful login (to any account) takes back only its own

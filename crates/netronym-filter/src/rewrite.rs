@@ -1,5 +1,7 @@
 //! The `$dnsrewrite` modifier value (urlfilter `rules/dnsrewrite.go`).
 //!
+//! Derived from urlfilter v0.23.4 `rules/dnsrewrite.go` (GPL-3.0), translated to Rust and modified.
+//!
 //! Forms:
 //! - empty: only meaningful in an exception (`@@||x^$dnsrewrite` cancels all rewrites);
 //! - shorthand: `NXDOMAIN`/`REFUSED`/`SERVFAIL`/`NOERROR`, an IPv4 or IPv6 address (A/AAAA), or a

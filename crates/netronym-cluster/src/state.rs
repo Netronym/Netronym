@@ -1,4 +1,7 @@
 //! The cluster state in `<data_dir>/cluster.json`.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Cluster/ClusterManager.cs` and
+//! `DnsServerCore/Cluster/ClusterNode.cs` (GPL-3.0), translated to Rust and modified.
 
 use std::io::Write;
 use std::net::IpAddr;

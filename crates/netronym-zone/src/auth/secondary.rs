@@ -1,6 +1,6 @@
 //! Secondary and stub zones: creating them and applying what the primary sends.
 //!
-//! Derived from `ZoneManagers/AuthZoneManager.cs` (`SyncZoneTransferRecords`,
+//! Derived from Technitium DNS Server `ZoneManagers/AuthZoneManager.cs` (`SyncZoneTransferRecords`,
 //! `SyncIncrementalZoneTransferRecords`), `Zones/AuthZone.cs` (`SyncRecords`, `SyncGlueRecords`),
 //! `Zones/SecondaryZone.cs` (`FinalizeZoneTransferAsync`, `FinalizeIncrementalZoneTransferAsync`)
 //! and `Zones/StubZone.cs` (`RefreshZoneAsync` record sync). The refresh timers and network side

@@ -1,0 +1,7 @@
+IANA root zone data
+
+crates/netronym-resolver/src/named.root (the root hints, https://www.internic.net/domain/named.root)
+and crates/netronym-resolver/src/root-anchors.xml (the root zone trust anchors,
+https://data.iana.org/root-anchors/root-anchors.xml) are published by the Internet Assigned
+Numbers Authority (IANA) for use by DNS software and operators. They are included unmodified.
+No copyright notice or licence terms accompany these files.

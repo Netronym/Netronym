@@ -1,11 +1,10 @@
 //! Online DNSSEC signing of primary zones.
 //!
-//! Derived from `Zones/PrimaryZone.cs` (`SignZone`, `UnsignZone`, `ConvertToNSec`,
-//! `ConvertToNSec3`, `UpdateNSec3Parameters`, `SignRRSet`, `UpdateDnssecRecordsFor`,
-//! `TryRefreshAllSignatures`, `UpdateDnsKeyTtl`; the key lifecycle and CDS/CDNSKEY are in
-//! `keys`),
-//! `Zones/AuthZone.cs` (`SignAllRRSets`, `RefreshSignatures`, the NSEC/NSEC3 RRset builders) and
-//! `Dnssec/DnssecPrivateKey.cs` (key types and states, RFC 7583).
+//! Derived from Technitium DNS Server `Zones/PrimaryZone.cs` (`SignZone`, `UnsignZone`,
+//! `ConvertToNSec`, `ConvertToNSec3`, `UpdateNSec3Parameters`, `SignRRSet`,
+//! `UpdateDnssecRecordsFor`, `TryRefreshAllSignatures`, `UpdateDnsKeyTtl`; the key lifecycle and
+//! CDS/CDNSKEY are in `keys`), `Zones/AuthZone.cs` (`SignAllRRSets`, `RefreshSignatures`, the
+//! NSEC/NSEC3 RRset builders) and `Dnssec/DnssecPrivateKey.cs` (key types and states, RFC 7583).
 //!
 //! One KSK signs the DNSKEY RRset (in the Published, Ready, Active
 //! and Revoked states), ZSKs in the Ready and Active states sign everything else; signatures

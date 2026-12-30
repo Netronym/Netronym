@@ -1,11 +1,10 @@
 //! JSON serialization of records and messages in the HTTP API's shapes.
 //!
-//! Derived from:
-//! - `DnsServerCore/WebServiceZonesApi.cs` (`WriteRecordAsJson` — camelCase `rData` layout used by
-//!   `/api/zones/records/*`, `/api/cache/*`, `/api/allowed/*`, `/api/blocked/*`, and `www/js/zone.js`)
-//! - `TechnitiumLibrary.Net/Dns/ResourceRecords/DnsResourceRecord.cs` and `Dns*RecordData.cs`
-//!   (`SerializeTo` — PascalCase `RDATA` layout used by `/api/dnsClient/resolve`)
-//! - `TechnitiumLibrary.Net/Dns/ZoneFile.cs` (`GetTtlString`)
+//! Derived from Technitium DNS Server `DnsServerCore/WebServiceZonesApi.cs` (`WriteRecordAsJson`:
+//! the camelCase `rData` layout of the zone, cache, allowed and blocked record endpoints) and
+//! TechnitiumLibrary `TechnitiumLibrary.Net/Dns/ResourceRecords/DnsResourceRecord.cs`
+//! (`SerializeTo`: the PascalCase `RDATA` layout of the DNS client endpoint) and
+//! `TechnitiumLibrary.Net/Dns/ZoneFile.cs` (`GetTtlString`) (GPL-3.0).
 //!
 //! [`ResourceRecord`] also implements `serde::Serialize` and `serde::Deserialize` using a lossless
 //! presentation-backed representation for native config/persistence.

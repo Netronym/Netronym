@@ -1,5 +1,9 @@
 //! Sections and access levels, with Netronym's sections: the
 //! allowed and blocked zones are one Filtering section (clients, groups, lists, rules).
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Auth/Permission.cs` and
+//! `DnsServerCore/Auth/AuthManager.cs` (the permission sections and the built-in groups) (GPL-3.0),
+//! translated to Rust and modified.
 
 use std::collections::BTreeMap;
 

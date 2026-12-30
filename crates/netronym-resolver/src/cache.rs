@@ -1,8 +1,9 @@
 //! The resolver cache.
 //!
-//! Derived from TechnitiumLibrary `Dns/DnsCache.cs` (`CacheResponse`, record expiry, special
-//! cache records) and the server's `ZoneManagers/CacheZoneManager.cs` + `Zones/CacheZone.cs`
-//! (ECS-aware entries, serve-stale, eviction, `Query`/`QueryClosestDelegation`). Behavior kept:
+//! Derived from TechnitiumLibrary `Dns/DnsCache.cs` (`CacheResponse`, record expiry, special cache
+//! records) and Technitium DNS Server `DnsServerCore/Dns/ZoneManagers/CacheZoneManager.cs` and
+//! `DnsServerCore/Dns/Zones/CacheZone.cs` (ECS-aware entries, serve-stale, eviction,
+//! `Query` and `QueryClosestDelegation`). Behavior kept:
 //!
 //! - TTLs are clamped to `[minimum_ttl, maximum_ttl]` when cached. A record past its TTL is
 //!   *stale*; with serve-stale on it is kept for `serve_stale_ttl` more and answered with

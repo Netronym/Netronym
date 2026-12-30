@@ -2,6 +2,10 @@
 //! protection (`DnsRebindingProtection`), AAAA filtering (`FilterAaaa`) and NXDOMAIN override
 //! (`NxDomainOverride`).
 //!
+//! Derived from Technitium DNS Server `Apps/Dns64App/App.cs`,
+//! `Apps/DnsRebindingProtectionApp/App.cs`, `Apps/FilterAaaaApp/App.cs` and
+//! `Apps/NxDomainOverrideApp/App.cs` (GPL-3.0), translated to Rust and modified.
+//!
 //! Each is one value in [`crate::Policy`], inherited as a whole like safe search: the most
 //! specific level that sets it decides. The pipeline applies them (`netronym-server`); this
 //! module holds their settings, checked when the filtering configuration loads.

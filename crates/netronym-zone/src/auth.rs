@@ -1,9 +1,11 @@
 //! Authoritative zones and the authoritative query path.
 //!
-//! Derived from `DnsServerCore/Dns/Zones/{AuthZone,ApexZone,SubDomainZone}.cs`,
-//! `Trees/{AuthZoneTree,AuthZoneNode}.cs` (`FindZone`, `GetClosestValuesForZone`) and
-//! `ZoneManagers/AuthZoneManager.cs` (`ImportRecords`, `Query`, `InternalQuery`, `ResolveCNAME`,
-//! `DoDNAMESubstitution`, `GetAdditionalRecords`, `GetReferralResponse`).
+//! Derived from Technitium DNS Server
+//! `DnsServerCore/Dns/Zones/{AuthZone,ApexZone,SubDomainZone}.cs`,
+//! `DnsServerCore/Dns/Trees/{AuthZoneTree,AuthZoneNode}.cs` (`FindZone`, `GetClosestValuesForZone`)
+//! and `DnsServerCore/Dns/ZoneManagers/AuthZoneManager.cs` (`ImportRecords`, `Query`,
+//! `InternalQuery`, `ResolveCNAME`, `DoDNAMESubstitution`, `GetAdditionalRecords`,
+//! `GetReferralResponse`).
 //!
 //! Each tree node ([`AuthNode`]) can hold an apex zone (a hosted zone's top) and/or a parent-side
 //! sub domain (a name inside the enclosing zone, such as a delegation point). Every RRset carries

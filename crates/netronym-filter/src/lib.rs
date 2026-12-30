@@ -4,9 +4,11 @@
 //! patterns (`||example.org^`, `@@` exceptions, `/regex/`) and the DNS modifiers `$client`,
 //! `$ctag`, `$dnstype`, `$dnsrewrite`, `$denyallow`, `$important` and `$badfilter`.
 //!
-//! Derived from AdGuard's `urlfilter` v0.23.4 (`rules/*.go`, `dnsengine.go`, `dnsresult.go`,
-//! `dnsrewrite.go`) and AdGuard Home's `internal/filtering/{filtering,dnsrewrite}.go`, both
-//! GPL-3.0. Differences from them are listed in `docs/DIFFERENCES.md` ("Filtering").
+//! Derived from urlfilter v0.23.4 `rules/*.go`, `dnsengine.go`, `dnsresult.go` and `dnsrewrite.go`
+//! and AdGuard Home `internal/filtering/filtering.go` and `internal/filtering/dnsrewrite.go`
+//! (GPL-3.0), translated to Rust and modified.
+//!
+//! Differences from them are listed in `docs/DIFFERENCES.md` ("Filtering").
 //!
 //! - [`rule`]: parsing one rule line.
 //! - [`engine`]: an index over many rule lists, matching one request.

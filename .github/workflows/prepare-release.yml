@@ -1,6 +1,6 @@
 # A release from the Actions tab: enter a version (1.2.3, or 1.2.3-rc.1 for a pre-release).
 # It checks that CI passed on main and that the version is new, sets the version everywhere
-# (scripts/set-version.sh), commits "Netronym X.Y.Z" to main and tags it vX.Y.Z through the
+# (scripts/set-version.sh) and regenerates THIRD-PARTY-LICENSES, commits "Netronym X.Y.Z" to main and tags it vX.Y.Z through the
 # GitHub API (the commit is signed by GitHub), then starts release.yml on the tag, which builds,
 # signs and publishes it exactly as for a tag pushed by hand. See docs/RELEASING.md.
 name: Prepare release
@@ -63,6 +63,15 @@ jobs:
         run: |
           scripts/set-version.sh "$VERSION"
           scripts/set-version.sh --check
+          git status --short
+      # Dependabot's dependency updates don't regenerate it (CI skips its check for them).
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Regenerate THIRD-PARTY-LICENSES
+        run: |
+          scripts/third-party-licenses.sh
           git status --short
       - name: Commit and tag through the GitHub API
         run: |

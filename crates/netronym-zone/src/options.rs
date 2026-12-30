@@ -1,9 +1,10 @@
 //! Zone types and per-zone options.
 //!
-//! Derived from `DnsServerCore/Dns/Zones/AuthZoneInfo.cs` (`AuthZoneType`, option fields and their
-//! per-type defaults) and `ApexZone.cs` (`AuthZoneQueryAccess`, `AuthZoneTransfer`,
-//! `AuthZoneNotify`, `AuthZoneUpdate`). The options are stored and persisted here and
-//! enforced by the server (query access, zone transfer, NOTIFY, UPDATE, catalog membership).
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/Zones/AuthZoneInfo.cs` (`AuthZoneType`,
+//! option fields and their per-type defaults) and `ApexZone.cs` (`AuthZoneQueryAccess`,
+//! `AuthZoneTransfer`, `AuthZoneNotify`, `AuthZoneUpdate`). The options are stored and persisted
+//! here and enforced by the server (query access, zone transfer, NOTIFY, UPDATE, catalog
+//! membership).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;

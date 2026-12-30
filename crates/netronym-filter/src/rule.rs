@@ -1,5 +1,8 @@
 //! One filtering rule (urlfilter `rules/{rule,host,network,clients}.go`).
 //!
+//! Derived from urlfilter v0.23.4 `rules/rule.go`, `rules/host.go`, `rules/network.go` and
+//! `rules/clients.go` (GPL-3.0), translated to Rust and modified.
+//!
 //! A line is, in this order: empty or a comment (`!`, `#`), a cosmetic rule (skipped: it only
 //! means something to browsers), a hosts-file line (`IP name...`, or a bare domain name, which
 //! blocks with `0.0.0.0`), or an adblock-style network rule (`[@@]pattern[$modifiers]`).

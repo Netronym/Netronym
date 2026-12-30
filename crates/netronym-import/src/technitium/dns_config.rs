@@ -1,4 +1,7 @@
 //! `dns.config` (`DnsServer.ReadConfigFrom`, format "DC", versions 1–7).
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/DnsServer.cs` (`ReadConfigFrom`)
+//! (GPL-3.0), translated to Rust and modified.
 
 use std::net::IpAddr;
 

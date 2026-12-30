@@ -1,5 +1,9 @@
 //! DNS-over-HTTPS (RFC 8484).
 //!
+//! Derived from TechnitiumLibrary
+//! `TechnitiumLibrary.Net/Dns/ClientConnection/HttpsClientConnection.cs` (GPL-3.0), translated to
+//! Rust and modified.
+//!
 //! Queries are `POST`ed as `application/dns-message`. `https://` URLs negotiate
 //! HTTP/2 or HTTP/1.1 by ALPN; `http://` URLs use HTTP/1.1 over
 //! plain TCP (for a local TLS-terminating proxy). One connection per (server, proxy) is kept:

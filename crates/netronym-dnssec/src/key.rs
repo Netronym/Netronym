@@ -1,5 +1,8 @@
 //! Signature verification with a DNSKEY public key.
 //!
+//! Derived from TechnitiumLibrary
+//! `TechnitiumLibrary.Net/Dns/Dnssec/Dnssec{Rsa,Ecdsa,Eddsa}PublicKey.cs` (GPL-3.0).
+//!
 //! Public key formats: RSA per RFC 3110 (exponent length, exponent, modulus), ECDSA per RFC 6605
 //! (X || Y), EdDSA per RFC 8080 (the encoded point). Signatures: RSA PKCS#1 v1.5, ECDSA as
 //! r || s, EdDSA as RFC 8032 (Ed448 with an empty context).

@@ -1,9 +1,9 @@
 //! Hosted zones at runtime: loading from the zone store and zone files, saving changed zones,
 //! and deleting expired records.
 //!
-//! Derived from `ZoneManagers/AuthZoneManager.cs` (`LoadAllZoneFiles`, the 5 s debounced
-//! `SaveZoneFile` timer), the per-zone record expiry timers in `Zones/ApexZone.cs` and the
-//! DNSSEC timer of `Zones/PrimaryZone.cs` (signature refresh and key states). Zones from
+//! Derived from Technitium DNS Server `ZoneManagers/AuthZoneManager.cs` (`LoadAllZoneFiles`, the 5
+//! s debounced `SaveZoneFile` timer), the per-zone record expiry timers in `Zones/ApexZone.cs` and
+//! the DNSSEC timer of `Zones/PrimaryZone.cs` (signature refresh and key states). Zones from
 //! `[[zone]]` files in the configuration are reloaded from their files on every start and never
 //! written to the store.
 

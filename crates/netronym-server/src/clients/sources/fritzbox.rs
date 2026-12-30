@@ -7,8 +7,8 @@
 //! applications" (TR-064) on the box. TR-064 listens on port 49000 (`http://`) and 49443
 //! (`https://`, a self-signed certificate).
 //!
-//! The Digest challenge and answer are derived from TelltaleDNS
-//! `crates/telltale/src/routers/fritzbox.rs` (`challenge`, `authorization`).
+//! Adapted from TelltaleDNS `crates/telltale/src/routers/fritzbox.rs` (Apache-2.0 OR MIT; used here under the MIT license, see NOTICE): the Digest challenge
+//! and answer (`challenge`, `authorization`).
 
 use std::collections::HashMap;
 

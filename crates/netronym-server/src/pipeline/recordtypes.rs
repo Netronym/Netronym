@@ -2,6 +2,9 @@
 //! `crate::recordtypes`), not loaded as plugins; each hook interface is a trait here, and a
 //! feature class offers any of them through [`ClassHooks`].
 //!
+//! Derived from Technitium DNS Server `DnsServerCore.ApplicationCommon/*` (the application
+//! interfaces) (GPL-3.0), translated to Rust and modified.
+//!
 //! Order: request controllers (before anything else), authoritative handlers
 //! (after hosted zones), APP records in zones, blocking handlers (after the built-in filtering),
 //! post-processors (every query response), query loggers (after the response is ready).

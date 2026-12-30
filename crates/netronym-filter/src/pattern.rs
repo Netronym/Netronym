@@ -1,5 +1,8 @@
 //! Rule patterns (urlfilter `rules/regexp.go` and the pattern parts of `rules/network.go`).
 //!
+//! Derived from urlfilter v0.23.4 `rules/regexp.go` and `rules/network.go` (GPL-3.0), translated to
+//! Rust and modified.
+//!
 //! A DNS request is matched as the URL `http://<host>`: patterns starting with `||`, `http://`,
 //! `https://` or `://` see that URL, other patterns the bare host name. Patterns become regular
 //! expressions (case-insensitive), except `||domain^`, by far the most common form, which is

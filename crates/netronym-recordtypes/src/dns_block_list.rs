@@ -5,6 +5,9 @@
 //! 127.0.0.2) and TXT with its text (`{ip}` and `{domain}` filled in); other types get NODATA;
 //! unlisted entries NXDOMAIN. Files are read again when they change (checked at most once a
 //! minute, when queried).
+//!
+//! Derived from Technitium DNS Server `Apps/DnsBlockListApp/*` (GPL-3.0), translated to Rust and
+//! modified.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

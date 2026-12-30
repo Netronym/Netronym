@@ -1,4 +1,7 @@
 //! `webservice.config` (`DnsWebService.ReadConfigFrom`, format "WC", versions 1–4).
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/DnsWebService.cs` (`ReadConfigFrom`)
+//! (GPL-3.0), translated to Rust and modified.
 
 use std::net::IpAddr;
 

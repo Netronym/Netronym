@@ -1,6 +1,9 @@
 //! Safe search (AdGuard Home `internal/filtering/safesearch`): search engines' hosts are pointed
 //! at their safe variants (`www.google.com` → `forcesafesearch.google.com`). The rules ship
 //! with Netronym (`data/safesearch/*.txt`, from AdGuard Home).
+//!
+//! Derived from AdGuard Home `internal/filtering/safesearch.go` and
+//! `internal/filtering/safesearch/*` (GPL-3.0), translated to Rust and modified.
 
 use std::sync::OnceLock;
 

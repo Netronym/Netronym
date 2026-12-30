@@ -2,6 +2,9 @@
 //! primary set, else of a secondary set, else a "server down" set (`Failover.Address`), or with
 //! a CNAME to the first healthy domain (`Failover.CNAME`, an ANAME at the zone apex).
 //!
+//! Derived from Technitium DNS Server `Apps/FailoverApp/*` (GPL-3.0), translated to Rust and
+//! modified.
+//!
 //! Health is checked continuously by monitors started when an address (or domain) is first
 //! asked about, using the checks of `[health_checks]` that the record names: `ping`, `tcp` (a
 //! port), `http`/`https` (a 2xx answer for a URL, sent to the address with the URL's host name).

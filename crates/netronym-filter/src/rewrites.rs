@@ -1,6 +1,9 @@
 //! DNS rewrites: the simple "domain → answer" table of AdGuard Home's UI
 //! (`internal/filtering/rewrites.go`, `LegacyRewrite`).
 //!
+//! Derived from AdGuard Home `internal/filtering/rewrites.go` and `internal/filtering/rewrite/*`
+//! (GPL-3.0), translated to Rust and modified.
+//!
 //! A domain is a name or a wildcard (`*.example.org`, which matches names below it but not
 //! itself). An answer is an IPv4 or IPv6 address (answers A or AAAA queries), a host name (a
 //! CNAME, followed through further rewrites), or the words `A`/`AAAA`, which exempt that type

@@ -1,7 +1,8 @@
 //! IP networks, access control lists and address classification.
 //!
-//! Derived from TechnitiumLibrary `Net/NetworkAddress.cs`, `Net/NetworkAccessControl.cs` and
-//! `Net/NetUtilities.cs` (`IsPrivateIP`).
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/NetworkAddress.cs`,
+//! `TechnitiumLibrary.Net/NetworkAccessControl.cs` and `TechnitiumLibrary.Net/NetUtilities.cs`
+//! (`IsPrivateIP`) (GPL-3.0).
 
 use std::fmt;
 use std::net::IpAddr;

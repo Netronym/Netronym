@@ -1,6 +1,10 @@
 //! .NET `BinaryReader` and the TechnitiumLibrary helpers built on it (`ReadShortString`,
 //! `IPAddressExtensions.ReadFrom`, `EndPointExtensions.ReadFrom`, `NetworkAddress`,
 //! `NetworkAccessControl`, `NameServerAddress(BinaryReader)`, `ReadDateTime`).
+//!
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.IO/BinaryReaderExtensions.cs`,
+//! `TechnitiumLibrary.Net/Dns/NameServerAddress.cs`, `TechnitiumLibrary.Net/NetworkAddress.cs` and
+//! `TechnitiumLibrary.Net/NetworkAccessControl.cs` (GPL-3.0), translated to Rust and modified.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 

@@ -95,3 +95,10 @@ arm64 image on an amd64 machine needs qemu-user-static.
 `scripts/image.sh push amd64 arm64` builds both architectures and pushes each image as a
 manifest list: `:VERSION` and `:latest`, `:VERSION-minimal` and `:latest-minimal`. Log in first with `podman login ghcr.io`. `VERSION` defaults to the
 workspace version, plus `-dev.<commit>` when the commit isn't tagged.
+
+## License and source
+
+The licenses are in `/usr/share/licenses/netronym/` in the image (`LICENSE`, `NOTICE`,
+`THIRD-PARTY-LICENSES` and `LICENSES/`). The `org.opencontainers.image.source` and
+`org.opencontainers.image.revision` labels name the repository and the commit the image was built
+from, and each release's `netronym-VERSION-source.tar.gz` and `netronym-VERSION-vendor.tar.gz` hold the source.

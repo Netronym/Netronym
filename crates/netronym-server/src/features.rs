@@ -1,6 +1,10 @@
 //! Server-wide features: request dropping (`[access]`, as in AdGuard Home's access settings) and
 //! default records for hosted zones.
 //!
+//! Derived from Technitium DNS Server `Apps/DropRequestsApp/App.cs` and
+//! `Apps/DefaultRecordsApp/App.cs` and AdGuard Home `internal/dnsforward/access.go` (GPL-3.0),
+//! translated to Rust and modified.
+//!
 //! ```toml
 //! [access]
 //! allowed_clients = []          # when not empty, requests from other clients are dropped

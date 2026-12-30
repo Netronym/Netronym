@@ -1,6 +1,6 @@
 //! The DNS client: server selection, concurrent querying, failover and fallbacks.
 //!
-//! Derived from `TechnitiumLibrary.Net/Dns/DnsClient.cs` (`InternalResolveAsync`,
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/DnsClient.cs` (`InternalResolveAsync`,
 //! `InternalNoDnssecResolveAsync`, `SanitizeResponseAnswerForQName`, `ResolveAsync`, server
 //! ordering). Behavior:
 //!

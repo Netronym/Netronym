@@ -1,5 +1,8 @@
 //! Locally served special-use zones.
 //!
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/ZoneManagers/SpecialZoneManager.cs`
+//! (GPL-3.0), translated to Rust and modified.
+//!
 //! Answered for recursive queries (RD set, recursion allowed) when `locally_served_zones` is on,
 //! instead of asking the Internet about names that only mean something locally:
 //!

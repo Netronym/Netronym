@@ -1,10 +1,10 @@
 //! Recursive resolution for clients.
 //!
-//! Derived from `DnsServerCore/Dns/DnsServer.cs`: `IsRecursionAllowed`, `RecursiveResolveAsync`
-//! (ECS policy, cache lookup, prefetch trigger, request coalescing, serve-stale timing),
-//! `RecursiveResolverBackgroundTaskAsync`, `DefaultRecursiveResolveAsync` (forwarders, else
-//! iterative resolution), `PrepareRecursiveResolveResponse`, `QueryCache`, `PrefetchCacheAsync`,
-//! and `ResolverDnsCache.cs` (hosted zones layered over the cache).
+//! Derived from Technitium DNS Server `DnsServerCore/Dns/DnsServer.cs`: `IsRecursionAllowed`,
+//! `RecursiveResolveAsync` (ECS policy, cache lookup, prefetch trigger, request coalescing,
+//! serve-stale timing), `RecursiveResolverBackgroundTaskAsync`, `DefaultRecursiveResolveAsync`
+//! (forwarders, else iterative resolution), `PrepareRecursiveResolveResponse`, `QueryCache`,
+//! `PrefetchCacheAsync`, and `ResolverDnsCache.cs` (hosted zones layered over the cache).
 //!
 //! Conditional forwarding follows `PriorityConditionalForwarderResolveAsync`,
 //! `ConcurrentConditionalForwarderResolveAsync` and `ConditionalForwarderResolveAsync`: FWD

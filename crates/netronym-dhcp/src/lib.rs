@@ -1,4 +1,7 @@
-//! Netronym's DHCP server (derived from Technitium's `Dhcp/*`).
+//! Netronym's DHCP server.
+//!
+//! Derived from Technitium DNS Server `DnsServerCore/Dhcp/*` (GPL-3.0), translated to Rust and
+//! modified.
 //!
 //! - [`message`]: the message format (RFC 2131) and option overload;
 //! - [`options`]: options (RFC 2132, 3396, 3397, 3442, 4702, 5417, 5859);

@@ -1,6 +1,6 @@
 //! Name server addresses.
 //!
-//! Derived from `TechnitiumLibrary.Net/Dns/NameServerAddress.cs`. Accepted forms:
+//! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/NameServerAddress.cs`. Accepted forms:
 //!
 //! - `1.1.1.1`, `1.1.1.1:53`, `[2606:4700::1111]`, `[2606:4700::1111]:53`, `2606:4700::1111`
 //! - `dns.example`, `dns.example:5353`

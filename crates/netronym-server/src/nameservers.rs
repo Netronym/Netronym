@@ -1,9 +1,8 @@
 //! Addresses of a zone's name servers, for zone transfer and query access checks and NOTIFY.
 //!
-//! Derived from `Zones/ApexZone.cs` `ResolveNameServerAddressesAsync`: glue stored with the NS
-//! record wins; otherwise the host is looked up as a
-//! query from the server itself (hosted zones first, then recursion, regardless of the
-//! recursion ACL).
+//! Derived from Technitium DNS Server `Zones/ApexZone.cs` `ResolveNameServerAddressesAsync`: glue
+//! stored with the NS record wins; otherwise the host is looked up as a query from the server
+//! itself (hosted zones first, then recursion, regardless of the recursion ACL).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};

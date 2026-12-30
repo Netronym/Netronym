@@ -1,5 +1,8 @@
 //! Reading a downloaded filter list (AdGuard Home `internal/filtering/rulelist/parser.go`).
 //!
+//! Derived from AdGuard Home `internal/filtering/rulelist/parser.go` (GPL-3.0), translated to Rust
+//! and modified.
+//!
 //! Comments and empty lines are dropped, the `! Title:` header (looked for before the first
 //! rule) names the list, and content that is clearly not a rule list is refused: an HTML page
 //! (a captive portal or an error page) or binary data.

@@ -1,6 +1,10 @@
 //! Device signatures: the shipped catalog (`data/devices.toml`) plus an optional local file
 //! (`[runtime_clients] identify_signatures`) in the same shape, where a signature with a shipped
 //! `id` replaces it and `enabled = false` removes it.
+//!
+//! Adapted from TelltaleDNS `crates/telltale/src/identify/catalog.rs` and `presets/devices.toml`
+//! (Apache-2.0 OR MIT; used here under the MIT license, see NOTICE): the signature format and the
+//! device catalog.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
