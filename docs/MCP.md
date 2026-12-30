@@ -32,7 +32,7 @@ token*. To let it change filtering too, give the role Modify on Filtering.
 | `list_clients`, `list_groups`, `get_filtering` | Filtering View | Clients and devices seen, groups, rules, lists, rewrites. |
 | `get_cache` | Cache View | Cache entries for a name. |
 | `block_domain`, `unblock_domain` | Filtering Modify | Everywhere, for a `group`, or for a `client`. |
-| `pause_protection`, `set_protection` | Filtering Modify | Pause blocking for some minutes, or switch it off and on. |
+| `pause_protection`, `set_protection` | Filtering Modify | Pause blocking for some minutes, for everyone or one group or client (`client`/`group`), or switch it off and on. |
 | `add_rewrite`, `delete_rewrite` | Filtering Modify | DNS rewrites. |
 | `refresh_filter_lists` | Filtering Modify | Download the filter lists now. |
 | `add_record`, `delete_record` | Modify on the zone | Records in primary zones. |

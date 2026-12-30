@@ -9,6 +9,8 @@ mod clusterproxy;
 pub mod clustersync;
 mod clusterview;
 pub mod error;
+mod etag;
+mod jsonpatch;
 pub mod listen;
 mod mcp;
 pub mod notifywatch;
@@ -76,6 +78,8 @@ pub struct ApiState {
     pub throttle: LoginThrottle,
     /// This node's cluster membership.
     pub cluster: cluster::Cluster,
+    /// This installation's id (`<data_dir>/instance-id`).
+    pub(crate) instance_id: String,
     /// The first-run setup code, while setup is pending.
     setup_code: Mutex<Option<String>>,
     server: Option<Server>,
@@ -100,6 +104,46 @@ pub struct ApiState {
     pub(crate) router: std::sync::OnceLock<Router>,
     /// Import and the support report (set by netronymd).
     pub(crate) tools: Option<Arc<dyn tools::ServerTools>>,
+}
+
+/// The file holding the installation's id.
+pub const INSTANCE_ID_FILE: &str = "instance-id";
+
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// This installation's id: a random UUID generated on first start and kept in
+/// `<data_dir>/instance-id`. An invalid file is replaced; when the file cannot be written the id
+/// holds for this run only.
+fn instance_id(data_dir: &Path) -> String {
+    use std::io::Write;
+    let path = data_dir.join(INSTANCE_ID_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(t) if is_uuid(t.trim()) => return t.trim().to_ascii_lowercase(),
+        Ok(_) => tracing::warn!(path = %path.display(), "invalid instance id replaced"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(path = %path.display(), error = %e, "instance id not read"),
+    }
+    let mut b = [0u8; 16];
+    random(&mut b);
+    let id = netronym_cluster::state::uuid(b, 4);
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let saved = std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            f.write_all(format!("{id}\n").as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(e) = saved {
+        tracing::warn!(path = %path.display(), error = %e, "instance id not saved");
+        let _ = std::fs::remove_file(&tmp);
+    }
+    id
 }
 
 /// The file the command line reads its token from.
@@ -158,6 +202,7 @@ impl ApiState {
             auth,
             throttle: LoginThrottle::default(),
             cluster,
+            instance_id: instance_id(data_dir),
             setup_code: Mutex::new(setup_code),
             server: None,
             restart: None,

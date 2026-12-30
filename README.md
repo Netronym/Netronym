@@ -40,6 +40,7 @@ Pi-hole installations.
   - AdGuard-syntax block and allow lists, kept up to date;
   - custom rules, DNS rewrites and hosts files;
   - blocked services with pause schedules, and safe search;
+  - timed pauses for everyone, a group or a client (they survive restarts and apply cluster-wide);
   - DNS64, rebinding protection, AAAA filtering and a block page.
 - **Technitium-compatible built-in record types** (failover with health checks, geo, weighted
   round robin, DNSBL, wild IP and others), always on; health checks and GeoIP are under Settings,
@@ -100,6 +101,7 @@ over, approximated or left out. See [docs/MIGRATION.md](docs/MIGRATION.md).
   [packaging/container/README.md](packaging/container/README.md): installing.
 - The HTTP API is described by its OpenAPI document,
   [crates/netronym-api/openapi.json](crates/netronym-api/openapi.json).
+  `GET /api/v1/status` (no login) gives the version and a stable `instance_id`.
 
 ## The command line
 

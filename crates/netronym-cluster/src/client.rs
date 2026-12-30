@@ -44,6 +44,8 @@ pub enum ClientError {
 pub struct Reply {
     pub status: u16,
     pub content_type: Option<String>,
+    /// The answer's `ETag`.
+    pub etag: Option<String>,
     pub body: Vec<u8>,
     /// SHA-256 of the node's certificate (hex).
     pub certificate_sha256: String,
@@ -262,6 +264,11 @@ async fn send_inner(req: &Request<'_>, base: &url::Url, host: &str) -> Result<Re
         .get(hyper::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+    let etag = resp
+        .headers()
+        .get(hyper::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let body = Limited::new(resp.into_body(), MAX_BODY)
         .collect()
         .await
@@ -274,6 +281,7 @@ async fn send_inner(req: &Request<'_>, base: &url::Url, host: &str) -> Result<Re
     Ok(Reply {
         status,
         content_type,
+        etag,
         body,
         certificate_sha256: seen,
     })

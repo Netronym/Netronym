@@ -47,6 +47,8 @@ pub enum EditError {
     NotFound(String),
     /// The change clashes with what exists (a name in use).
     Conflict(String),
+    /// The object changed since the client read it; nothing changed.
+    PreconditionFailed(String),
 }
 
 impl std::fmt::Display for EditError {
@@ -55,7 +57,8 @@ impl std::fmt::Display for EditError {
             EditError::Invalid(m)
             | EditError::Io(m)
             | EditError::NotFound(m)
-            | EditError::Conflict(m) => f.write_str(m),
+            | EditError::Conflict(m)
+            | EditError::PreconditionFailed(m) => f.write_str(m),
         }
     }
 }
@@ -285,6 +288,16 @@ impl Reloader {
         &self,
         change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
     ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
+        self.edit_filtering_then(change, |_| ())
+    }
+
+    /// Like [`Reloader::edit_filtering`]; `committed` runs with the result of `change` once the
+    /// change is in effect, still holding the lock that serialises configuration edits.
+    pub fn edit_filtering_then<T>(
+        &self,
+        change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
+        committed: impl FnOnce(&T),
+    ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let io = |e: std::io::Error| EditError::Io(format!("{}: {e}", self.path.display()));
         let text = std::fs::read_to_string(&self.path).map_err(io)?;
@@ -307,6 +320,7 @@ impl Reloader {
         let mut section = written.clone();
         let out = change(&mut section)?;
         if section == written {
+            committed(&out);
             return Ok((section, out));
         }
         let mut table = crate::tomledit::to_table(&section).map_err(EditError::Invalid)?;
@@ -324,6 +338,7 @@ impl Reloader {
             return Err(io(e));
         }
         current.filtering = new.filtering;
+        committed(&out);
         Ok((section, out))
     }
 
@@ -818,7 +833,7 @@ fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
 }
 
 /// Replaces `path` with `data`, keeping its permissions.
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     let mut f = std::fs::File::create(&tmp)?;

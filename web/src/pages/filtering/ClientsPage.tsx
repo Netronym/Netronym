@@ -6,10 +6,12 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
+import { EditConflict, applyPatch, etagOf, patchWithRetry } from "../../components/patch";
+import { PauseControl, useNow } from "../../components/pause";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy } from "../../components/PolicyEditor";
-import { confirmDelete, showError, showSaved } from "../../components/util";
+import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
 import { policyOf, policySummary } from "./GroupsPage";
 import { ListInput } from "../../components/ListInput";
 import { sourceTypeLabel } from "../settings/ClientSourceSettings";
@@ -46,6 +48,19 @@ function clientParents(
       : t("Without a group of its own, this client takes the group of the network it queries from; inherited values below are the global ones.");
   }
   return { parents: levels, parentsNote: note };
+}
+
+/** What Save sends for a client: the editable fields, without empty tags. */
+export function clientBody(c: Client): Record<string, unknown> {
+  return {
+    ...cleanPolicy(policyOf(c)),
+    name: c.name.trim(),
+    ids: c.ids,
+    group: c.group ?? null,
+    tags: c.tags?.length ? c.tags : undefined,
+    enabled: c.enabled !== false,
+    comment: c.comment?.trim() || undefined,
+  };
 }
 
 type SeenKey = "ip" | "mac" | "name" | "level" | "queries" | "last";
@@ -120,27 +135,88 @@ export function ClientsPage() {
   const [opened, { open, close }] = useDisclosure();
   const [original, setOriginal] = useState<string | null>(null);
   const [draft, setDraft] = useState<Client>({ name: "", ids: [] });
+  // What the drawer was opened with (as Save would send it) and its tag, for saving a diff.
+  const [base, setBase] = useState<Record<string, unknown> | null>(null);
+  const [etag, setEtag] = useState<string | null>(null);
+  const readClient = async (name: string) => {
+    const r = await api.GET("/filtering/clients/{name}", { params: { path: { name } } });
+    const raw = await unwrap(Promise.resolve(r));
+    return { raw, value: clientBody(raw), etag: etagOf(r) };
+  };
   const save = useMutation({
-    mutationFn: (c: Client) =>
-      original
-        ? unwrap(api.PUT("/filtering/clients/{name}", { params: { path: { name: original } }, body: c }))
-        : unwrap(api.POST("/filtering/clients", { body: c })),
+    mutationFn: async (c: Client) => {
+      if (!original) return unwrap(api.POST("/filtering/clients", { body: clientBody(c) as Client }));
+      return patchWithRetry({
+        base: base ?? {},
+        next: clientBody(c),
+        etag,
+        send: (patch, tag) =>
+          api.PATCH("/filtering/clients/{name}", {
+            params: { path: { name: original }, header: tag ? { "If-Match": tag } : undefined },
+            body: patch as never,
+          }),
+        reread: () => readClient(original),
+      });
+    },
     onSuccess: () => {
       close();
       void qc.invalidateQueries({ queryKey: ["clients"] });
       void qc.invalidateQueries({ queryKey: ["runtime-clients"] });
       showSaved();
     },
+    onError: (e) => {
+      if (e instanceof EditConflict) {
+        setBase(e.base);
+        setEtag(e.etag);
+        setDraft(applyPatch(e.fresh as Client, e.patch));
+        showWarning(
+          t("Changed elsewhere"),
+          t("Since you opened it, {{fields}} changed elsewhere (for example in Home Assistant). Your changes are shown on top of the current settings: check them and save again.", { fields: e.fields.join(", ") }),
+        );
+        return;
+      }
+      showError(e);
+    },
+  });
+  const pause = useMutation({
+    mutationFn: (v: { name: string; minutes: number }) =>
+      unwrap(api.POST("/filtering/clients/{name}/pause", { params: { path: { name: v.name } }, body: { minutes: v.minutes } })),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["clients"] });
+      void qc.invalidateQueries({ queryKey: ["runtime-clients"] });
+    },
     onError: showError,
   });
+  const now = useNow();
+  const groupPaused = (name?: string | null) => {
+    const until = name ? groups.data?.find((g) => g.name === name)?.paused_until : null;
+    return !!until && Date.parse(until) > now;
+  };
   const remove = useMutation({
     mutationFn: (name: string) => unwrap(api.DELETE("/filtering/clients/{name}", { params: { path: { name } } })),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["clients"] }),
     onError: showError,
   });
-  const edit = (c: Client | null, isNew = false) => {
-    setOriginal(isNew ? null : (c?.name ?? null));
-    setDraft(c ?? { name: "", ids: [] });
+  const edit = async (c: Client | null, isNew = false) => {
+    if (isNew || !c) {
+      setOriginal(null);
+      setBase(null);
+      setEtag(null);
+      setDraft(c ?? { name: "", ids: [] });
+      open();
+      return;
+    }
+    // The list may be stale: edit what the server has now.
+    try {
+      const fresh = await readClient(c.name);
+      setBase(fresh.value);
+      setEtag(fresh.etag);
+      setDraft(fresh.raw);
+    } catch (e) {
+      showError(e);
+      return;
+    }
+    setOriginal(c.name);
     open();
   };
   const modify = can("filtering", "modify");
@@ -151,7 +227,7 @@ export function ClientsPage() {
     if (!addParam || !modify) return;
     const known = runtime.data?.find((r) => r.ip === addParam);
     if (!known && runtime.isLoading) return;
-    edit(fromRuntime(known ?? { ip: addParam, name: params.get("name"), mac: null, source: null, client: null, group: null, queries: 0 }), true);
+    void edit(fromRuntime(known ?? { ip: addParam, name: params.get("name"), mac: null, source: null, client: null, group: null, queries: 0 }), true);
     setParams({}, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addParam, runtime.data, runtime.isLoading]);
@@ -160,7 +236,7 @@ export function ClientsPage() {
       <PageHeader
         title={t("Clients")}
         description={t("Devices identified by address, network, MAC address, ClientID (from DoT/DoH/DoQ) or host name (host:name). A client's own settings override its group's.")}
-        actions={modify && <Button onClick={() => edit(null)}>{t("Add a client")}</Button>}
+        actions={modify && <Button onClick={() => void edit(null)}>{t("Add a client")}</Button>}
       />
       <Table.ScrollContainer minWidth={700}>
         <Table striped highlightOnHover>
@@ -185,6 +261,11 @@ export function ClientsPage() {
                       </Badge>
                     )}
                   </Text>
+                  {c.group && groupPaused(c.group) && (
+                    <Text size="xs" c="orange" opacity={0.8}>
+                      {t("paused through group {{name}}", { name: c.group })}
+                    </Text>
+                  )}
                   {c.comment && (
                     <Text size="xs" c="dimmed">
                       {c.comment}
@@ -208,8 +289,15 @@ export function ClientsPage() {
                 </Table.Td>
                 <Table.Td>
                   <Group gap={4} justify="flex-end" wrap="nowrap">
+                    <PauseControl
+                      name={c.name}
+                      pausedUntil={c.paused_until}
+                      canModify={modify}
+                      loading={pause.isPending && pause.variables?.name === c.name}
+                      onPause={(minutes) => pause.mutate({ name: c.name, minutes })}
+                    />
                     {modify && (
-                      <Button size="compact-xs" variant="light" onClick={() => edit(c)}>
+                      <Button size="compact-xs" variant="light" onClick={() => void edit(c)}>
                         {t("Edit")}
                       </Button>
                     )}
@@ -329,7 +417,7 @@ export function ClientsPage() {
                 <Table.Td>
                   <Group justify="flex-end">
                     {modify && !r.client && (
-                      <Button size="compact-xs" variant="light" onClick={() => edit(fromRuntime(r), true)}>
+                      <Button size="compact-xs" variant="light" onClick={() => void edit(fromRuntime(r), true)}>
                         {t("Add as client")}
                       </Button>
                     )}
@@ -382,7 +470,7 @@ export function ClientsPage() {
             <Button
               loading={save.isPending}
               disabled={!draft.name.trim() || draft.ids.length === 0}
-              onClick={() => save.mutate({ ...cleanPolicy(policyOf(draft)), name: draft.name.trim(), ids: draft.ids, group: draft.group ?? null, tags: draft.tags, enabled: draft.enabled !== false, comment: draft.comment?.trim() || undefined })}
+              onClick={() => save.mutate(draft)}
             >
               {t("Save")}
             </Button>

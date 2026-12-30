@@ -5,18 +5,32 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
+import { EditConflict, applyPatch, etagOf, patchWithRetry } from "../../components/patch";
+import { PauseControl } from "../../components/pause";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy, type Policy } from "../../components/PolicyEditor";
-import { confirmDelete, showError, showSaved } from "../../components/util";
+import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
 import { ListInput } from "../../components/ListInput";
 
 type GroupConfig = Schemas["GroupConfig"];
 
 /** The policy fields of a group or client (everything but its own identity fields). */
 export function policyOf<T extends Policy>(c: T): Policy {
-  const { name: _n, networks: _w, ids: _i, group: _g, tags: _t, enabled: _e, comment: _c, ...rest } = c as T & Record<string, unknown>;
+  const { name: _n, networks: _w, ids: _i, group: _g, tags: _t, enabled: _e, comment: _c, paused_until: _p, ...rest } = c as T & Record<string, unknown>;
   return rest as Policy;
+}
+
+/** What Save sends for a group: the editable fields, without empty lists. */
+export function groupBody(g: GroupConfig): Record<string, unknown> {
+  return {
+    ...cleanPolicy(policyOf(g)),
+    name: g.name.trim(),
+    networks: g.networks?.length ? g.networks : undefined,
+    tags: g.tags?.length ? g.tags : undefined,
+    enabled: g.enabled !== false,
+    comment: g.comment?.trim() || undefined,
+  };
 }
 
 export function policySummary(p: Policy, t: TFunction): string[] {
@@ -40,16 +54,54 @@ export function GroupsPage() {
   const [opened, { open, close }] = useDisclosure();
   const [original, setOriginal] = useState<string | null>(null);
   const [draft, setDraft] = useState<GroupConfig>({ name: "" });
+  // What the drawer was opened with (as Save would send it) and its tag, for saving a diff.
+  const [base, setBase] = useState<Record<string, unknown> | null>(null);
+  const [etag, setEtag] = useState<string | null>(null);
+  const readGroup = async (name: string) => {
+    const r = await api.GET("/filtering/groups/{name}", { params: { path: { name } } });
+    const raw = await unwrap(Promise.resolve(r));
+    return { raw, value: groupBody(raw), etag: etagOf(r) };
+  };
   const save = useMutation({
-    mutationFn: (g: GroupConfig) =>
-      original
-        ? unwrap(api.PUT("/filtering/groups/{name}", { params: { path: { name: original } }, body: g }))
-        : unwrap(api.POST("/filtering/groups", { body: g })),
+    mutationFn: async (g: GroupConfig) => {
+      if (!original) return unwrap(api.POST("/filtering/groups", { body: groupBody(g) as GroupConfig }));
+      return patchWithRetry({
+        base: base ?? {},
+        next: groupBody(g),
+        etag,
+        send: (patch, tag) =>
+          api.PATCH("/filtering/groups/{name}", {
+            params: { path: { name: original }, header: tag ? { "If-Match": tag } : undefined },
+            body: patch as never,
+          }),
+        reread: () => readGroup(original),
+      });
+    },
     onSuccess: () => {
       close();
       void qc.invalidateQueries({ queryKey: ["groups"] });
       void qc.invalidateQueries({ queryKey: ["clients"] });
       showSaved();
+    },
+    onError: (e) => {
+      if (e instanceof EditConflict) {
+        setBase(e.base);
+        setEtag(e.etag);
+        setDraft(applyPatch(e.fresh as GroupConfig, e.patch));
+        showWarning(
+          t("Changed elsewhere"),
+          t("Since you opened it, {{fields}} changed elsewhere (for example in Home Assistant). Your changes are shown on top of the current settings: check them and save again.", { fields: e.fields.join(", ") }),
+        );
+        return;
+      }
+      showError(e);
+    },
+  });
+  const pause = useMutation({
+    mutationFn: (v: { name: string; minutes: number }) =>
+      unwrap(api.POST("/filtering/groups/{name}/pause", { params: { path: { name: v.name } }, body: { minutes: v.minutes } })),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["groups"] });
     },
     onError: showError,
   });
@@ -58,9 +110,26 @@ export function GroupsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["groups"] }),
     onError: showError,
   });
-  const edit = (g: GroupConfig | null) => {
-    setOriginal(g?.name ?? null);
-    setDraft(g ?? { name: "", networks: [] });
+  const edit = async (g: GroupConfig | null) => {
+    if (!g) {
+      setOriginal(null);
+      setBase(null);
+      setEtag(null);
+      setDraft({ name: "", networks: [] });
+      open();
+      return;
+    }
+    // The list may be stale: edit what the server has now.
+    try {
+      const fresh = await readGroup(g.name);
+      setBase(fresh.value);
+      setEtag(fresh.etag);
+      setDraft(fresh.raw);
+    } catch (e) {
+      showError(e);
+      return;
+    }
+    setOriginal(g.name);
     open();
   };
   const modify = can("filtering", "modify");
@@ -69,7 +138,7 @@ export function GroupsPage() {
       <PageHeader
         title={t("Groups")}
         description={t("Settings for a set of clients: by network (192.168.50.0/24) or by assigning persistent clients. A group's settings override the global ones.")}
-        actions={modify && <Button onClick={() => edit(null)}>{t("Add a group")}</Button>}
+        actions={modify && <Button onClick={() => void edit(null)}>{t("Add a group")}</Button>}
       />
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
         {(groups.data ?? []).map((g) => (
@@ -84,8 +153,15 @@ export function GroupsPage() {
                 )}
               </Group>
               <Group gap={4}>
+                <PauseControl
+                  name={g.name}
+                  pausedUntil={g.paused_until}
+                  canModify={modify}
+                  loading={pause.isPending && pause.variables?.name === g.name}
+                  onPause={(minutes) => pause.mutate({ name: g.name, minutes })}
+                />
                 {modify && (
-                  <Button size="compact-xs" variant="light" onClick={() => edit(g)}>
+                  <Button size="compact-xs" variant="light" onClick={() => void edit(g)}>
                     {t("Edit")}
                   </Button>
                 )}
@@ -150,7 +226,7 @@ export function GroupsPage() {
             <Button variant="default" onClick={close}>
               {t("Cancel")}
             </Button>
-            <Button loading={save.isPending} disabled={!draft.name.trim()} onClick={() => save.mutate({ ...cleanPolicy(policyOf(draft)), name: draft.name.trim(), networks: draft.networks, tags: draft.tags, enabled: draft.enabled !== false, comment: draft.comment?.trim() || undefined })}>
+            <Button loading={save.isPending} disabled={!draft.name.trim()} onClick={() => save.mutate(draft)}>
               {t("Save")}
             </Button>
           </Group>

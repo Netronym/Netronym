@@ -31,9 +31,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use jiff::Timestamp;
 use netronym_client::http::{Download, HttpSettings, Validators, download};
 use netronym_filter::listfile::parse_list;
-use netronym_filter::{Filtering, FilteringConfig, HostsTable, ListContent, ListKind};
+use netronym_filter::{
+    Filtering, FilteringConfig, HostsTable, ListContent, ListKind, PauseTable, PauseTarget, Pauses,
+};
 use serde::{Deserialize, Serialize};
 
 /// The `[filtering]` section.
@@ -531,6 +534,45 @@ pub fn set_return_freed_memory(f: fn()) {
     let _ = RETURN_FREED_MEMORY.set(f);
 }
 
+/// The pauses saved in `<data_dir>/pauses.json`, without the ended ones. A missing or unreadable
+/// file means no pauses.
+fn load_pauses(data_dir: &Path) -> Pauses {
+    let path = data_dir.join(PAUSES_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Pauses::default(),
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "pauses not loaded");
+            return Pauses::default();
+        }
+    };
+    let mut pauses: Pauses = serde_json::from_str(&text).unwrap_or_else(|e| {
+        tracing::warn!(path = %path.display(), error = %e, "pauses file ignored");
+        Pauses::default()
+    });
+    pauses.prune(Timestamp::now());
+    pauses
+}
+
+/// Saves the pauses (atomically), or removes the file when there are none.
+fn save_pauses(data_dir: &Path, pauses: &Pauses) -> Result<(), String> {
+    let path = data_dir.join(PAUSES_FILE);
+    if pauses.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("cannot remove {}: {e}", path.display()))
+            }
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
+    let mut text = serde_json::to_vec_pretty(pauses).map_err(|e| e.to_string())?;
+    text.push(b'\n');
+    crate::reload::write_atomic(&path, &text)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
 /// [`build`] on a thread of its own: the lists' text and the building's scratch space go to
 /// that thread's heap, which the allocator gives back when the thread ends, instead of staying
 /// in a server thread's heap after every rebuild.
@@ -590,6 +632,8 @@ impl std::ops::Deref for StoreRef {
     }
 }
 
+const PAUSES_FILE: &str = "pauses.json";
+
 /// The current filtering state, rebuilt when lists or hosts files change.
 #[derive(Debug)]
 pub struct FilterService {
@@ -598,6 +642,10 @@ pub struct FilterService {
     /// The configuration and its list store, replaced together by [`FilterService::reconfigure`].
     config: RwLock<Arc<(FilteringSection, ListStore)>>,
     current: RwLock<Arc<Filtering>>,
+    /// The timed pauses: every rebuild of the state shares this table.
+    pauses: Arc<PauseTable>,
+    /// Serialises changes of the pauses (and their file).
+    pause_write: Mutex<()>,
     rebuilding: Mutex<()>,
     /// Wakes the updater (after a reconfiguration, to fetch new lists at once).
     wake: tokio::sync::Notify,
@@ -612,12 +660,17 @@ impl FilterService {
     ) -> Result<FilterService, String> {
         let store = ListStore::new(data_dir, &section)?;
         validate_upstreams(&section.config)?;
-        let current = RwLock::new(Arc::new(build(&section, &store)?));
+        let pauses = Arc::new(PauseTable::new(load_pauses(data_dir)));
+        let current = RwLock::new(Arc::new(
+            build(&section, &store)?.with_pauses(pauses.clone()),
+        ));
         Ok(FilterService {
             server_domain,
             data_dir: data_dir.to_path_buf(),
             config: RwLock::new(Arc::new((section, store))),
             current,
+            pauses,
+            pause_write: Mutex::new(()),
             rebuilding: Mutex::new(()),
             wake: tokio::sync::Notify::new(),
         })
@@ -641,6 +694,61 @@ impl FilterService {
             .map_or_else(|p| p.into_inner().clone(), |g| g.clone())
     }
 
+    /// The pauses as saved (expired ones included until the next change).
+    pub fn pauses(&self) -> Pauses {
+        self.pauses.get()
+    }
+
+    /// When the pause of `target` ends, if it is running.
+    pub fn pause_until(&self, target: PauseTarget<'_>, now: Timestamp) -> Option<Timestamp> {
+        self.pauses.get().active(target, now)
+    }
+
+    /// Pauses `target` until `until` (`None` resumes), saving `<data_dir>/pauses.json`. Returns
+    /// the end now in effect for `target`.
+    pub fn set_pause(
+        &self,
+        target: PauseTarget<'_>,
+        until: Option<Timestamp>,
+    ) -> Result<Option<Timestamp>, String> {
+        let until = until.and_then(|t| Timestamp::from_second(t.as_second()).ok());
+        self.change_pauses(|p| p.set(target, until))?;
+        Ok(self.pause_until(target, Timestamp::now()))
+    }
+
+    /// Moves a group's or client's pause to its new name.
+    pub fn rename_pause(&self, target: PauseTarget<'_>, new_name: &str) -> Result<(), String> {
+        self.change_pauses(|p| p.rename(target, new_name))
+    }
+
+    /// Replaces every pause (a cluster secondary taking the primary's). Whether anything
+    /// changed.
+    pub fn replace_pauses(&self, new: Pauses) -> Result<bool, String> {
+        let _w = self.pause_write.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pauses.get() == new {
+            return Ok(false);
+        }
+        save_pauses(&self.data_dir, &new)?;
+        self.pauses.replace(new);
+        Ok(true)
+    }
+
+    /// Edits a copy of the pauses, drops the ended ones and, when that changed anything, saves
+    /// it before the shared table takes it.
+    fn change_pauses(&self, f: impl FnOnce(&mut Pauses)) -> Result<(), String> {
+        let _w = self.pause_write.lock().unwrap_or_else(|e| e.into_inner());
+        let old = self.pauses.get();
+        let mut new = old.clone();
+        f(&mut new);
+        new.prune(Timestamp::now());
+        if new == old {
+            return Ok(());
+        }
+        save_pauses(&self.data_dir, &new)?;
+        self.pauses.replace(new);
+        Ok(())
+    }
+
     /// The current configuration.
     pub fn section(&self) -> FilteringSection {
         self.config().0.clone()
@@ -652,8 +760,9 @@ impl FilterService {
     }
 
     /// Replaces the configuration (a reload): the new state is built from the cached lists at
-    /// once (the protection pause carries over), and lists not downloaded yet are fetched by the
-    /// updater right away. On an error nothing changes.
+    /// once (pauses are kept outside the state: every rebuild shares the same pause table), and
+    /// lists not downloaded yet are fetched by the updater right away. On an error nothing
+    /// changes.
     pub fn reconfigure(&self, section: FilteringSection) -> Result<bool, String> {
         if self.config().0 == section {
             return Ok(false);
@@ -661,9 +770,8 @@ impl FilterService {
         let store = ListStore::new(&self.data_dir, &section)?;
         validate_upstreams(&section.config)?;
         let config = Arc::new((section, store));
-        let f = build_off_thread(&config)?;
+        let f = build_off_thread(&config)?.with_pauses(self.pauses.clone());
         let (section, store) = Arc::try_unwrap(config).map_err(|_| "filtering busy".to_string())?;
-        f.pause_protection(self.current().paused_until());
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new((section, store));
         let old = std::mem::replace(
             &mut *self.current.write().unwrap_or_else(|e| e.into_inner()),
@@ -677,8 +785,8 @@ impl FilterService {
         Ok(true)
     }
 
-    /// Refreshes the lists that are due and rebuilds the state if anything changed. Settings
-    /// (protection pause) carry over to the new state.
+    /// Refreshes the lists that are due and rebuilds the state if anything changed (the pauses
+    /// carry over).
     pub async fn refresh(&self, http: &HttpSettings, force: bool) -> Vec<(u32, RefreshOutcome)> {
         let config = self.config();
         let report = config.1.refresh(http, force, None).await;
@@ -699,7 +807,7 @@ impl FilterService {
         let config = self.config();
         match build_off_thread(&config) {
             Ok(f) => {
-                f.pause_protection(self.current().paused_until());
+                let f = f.with_pauses(self.pauses.clone());
                 let old = std::mem::replace(
                     &mut *self.current.write().unwrap_or_else(|e| e.into_inner()),
                     Arc::new(f),

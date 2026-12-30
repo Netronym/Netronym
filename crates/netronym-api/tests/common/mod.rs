@@ -308,6 +308,19 @@ impl Env {
         (r.status, r.body)
     }
 
+    /// [`Env::call`] with extra request headers; returns the whole reply.
+    pub async fn call_with(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        headers: &[(&str, &str)],
+    ) -> Reply {
+        self.client
+            .send_with(ADDR, method, path, Some(&self.token), body, headers)
+            .await
+    }
+
     pub fn file(&self) -> String {
         std::fs::read_to_string(self.client.dir.path().join("netronym.toml")).unwrap()
     }

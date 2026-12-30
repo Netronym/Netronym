@@ -298,3 +298,62 @@ async fn mcp_server() {
     .await;
     assert_eq!(r.as_array().unwrap().len(), 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_protection_can_name_a_client_or_group() {
+    let e = Env::new(CONFIG).await;
+    let t = e.token.clone();
+    let (s, _) = e
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "Desk Pc", "ids": ["192.0.2.50"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, _) = e
+        .call("POST", "/filtering/groups", Some(json!({"name": "Kids"})))
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+
+    let r = call(
+        &e,
+        &t,
+        "pause_protection",
+        json!({"minutes": 10, "client": "Desk Pc"}),
+    )
+    .await;
+    assert_eq!(r["isError"], false, "{r}");
+    let (_, c) = e.call("GET", "/filtering/clients/Desk%20Pc", None).await;
+    assert!(c["paused_until"].is_string(), "{c}");
+    let (_, g) = e.call("GET", "/filtering", None).await;
+    assert!(
+        g.get("paused_until").is_none(),
+        "only the client is paused: {g}"
+    );
+
+    let r = call(
+        &e,
+        &t,
+        "pause_protection",
+        json!({"minutes": 10, "group": "Kids"}),
+    )
+    .await;
+    assert_eq!(r["isError"], false, "{r}");
+    let (_, g) = e.call("GET", "/filtering/groups/Kids", None).await;
+    assert!(g["paused_until"].is_string(), "{g}");
+
+    let r = call(
+        &e,
+        &t,
+        "pause_protection",
+        json!({"minutes": 10, "client": "Desk Pc", "group": "Kids"}),
+    )
+    .await;
+    assert_eq!(r["isError"], true, "{r}");
+
+    let r = call(&e, &t, "pause_protection", json!({"minutes": 10})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    let (_, g) = e.call("GET", "/filtering", None).await;
+    assert!(g["paused_until"].is_string(), "{g}");
+}

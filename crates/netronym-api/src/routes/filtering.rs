@@ -10,13 +10,18 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use jiff::Timestamp;
 use netronym_filter::check::{HOSTS_LIST, REWRITES_LIST, SERVICES_LIST};
 use netronym_filter::filtering::{CLIENT_RULES, GROUP_RULES, MAX_LIST_ID};
 use netronym_filter::rewrites::Rewrite;
-use netronym_filter::{ClientConfig, ClientInfo, GroupConfig, ListKind, Policy, Reason, Rule};
+use netronym_filter::{
+    ClientConfig, ClientInfo, GroupConfig, ListKind, PauseTarget, PausedBy, Pauses, Policy, Reason,
+    Rule,
+};
 use netronym_proto::Rtype;
 use netronym_server::filterlists::{FilterListConfig, FilteringSection, RefreshOutcome};
 use netronym_server::reload::EditError;
@@ -27,13 +32,14 @@ use utoipa_axum::routes;
 
 use crate::auth::{Access, Auth, Section};
 use crate::error::{ApiError, ApiResult, ErrorBody};
-use crate::{ApiState, Body, Server};
+use crate::etag::{self, IfMatch};
+use crate::{ApiState, Body, Server, jsonpatch};
 
 pub fn router() -> OpenApiRouter<Arc<ApiState>> {
     OpenApiRouter::new()
         .routes(routes!(status, update_options))
         .routes(routes!(pause))
-        .routes(routes!(get_global, put_global))
+        .routes(routes!(get_global, put_global, patch_global))
         .routes(routes!(get_rules, put_rules))
         .routes(routes!(quick_rule))
         .routes(routes!(
@@ -47,9 +53,11 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(refresh_lists))
         .routes(routes!(merge_duplicate_lists))
         .routes(routes!(list_groups, add_group))
-        .routes(routes!(get_group, put_group, delete_group))
+        .routes(routes!(get_group, put_group, patch_group, delete_group))
+        .routes(routes!(pause_group))
         .routes(routes!(list_clients, add_client))
-        .routes(routes!(get_client, put_client, delete_client))
+        .routes(routes!(get_client, put_client, patch_client, delete_client))
+        .routes(routes!(pause_client))
         .routes(routes!(runtime_clients))
         .routes(routes!(services))
         .routes(routes!(check))
@@ -63,6 +71,9 @@ impl From<EditError> for ApiError {
             EditError::NotFound(m) => ApiError::not_found(m),
             EditError::Conflict(m) => ApiError::conflict(m),
             EditError::Io(m) => ApiError::internal(m),
+            EditError::PreconditionFailed(m) => {
+                ApiError::new(StatusCode::PRECONDITION_FAILED, "precondition_failed", m)
+            }
         }
     }
 }
@@ -75,6 +86,20 @@ async fn edit<T: Send + 'static>(
 ) -> ApiResult<(FilteringSection, T)> {
     let reloader = server.reloader.clone();
     tokio::task::spawn_blocking(move || reloader.edit_filtering(change))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(ApiError::from)
+}
+
+/// Like [`edit`]; `committed` runs once the change is in effect, before other configuration
+/// edits can start.
+async fn edit_then<T: Send + 'static>(
+    server: &Server,
+    change: impl FnOnce(&mut FilteringSection) -> Result<T, EditError> + Send + 'static,
+    committed: impl FnOnce(&T) + Send + 'static,
+) -> ApiResult<(FilteringSection, T)> {
+    let reloader = server.reloader.clone();
+    tokio::task::spawn_blocking(move || reloader.edit_filtering_then(change, committed))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::from)
@@ -262,7 +287,20 @@ pub struct PauseRequest {
     minutes: Option<u32>,
 }
 
-/// Pauses protection for a while, or resumes it. Not saved: a restart resumes protection.
+/// When a pause of `minutes` ends (at most a year); `None` for absent or 0: resume.
+fn pause_end(minutes: Option<u32>) -> ApiResult<Option<Timestamp>> {
+    match minutes.filter(|m| *m > 0) {
+        Some(m) => Ok(Some(
+            Timestamp::now()
+                .checked_add(jiff::SignedDuration::from_mins(i64::from(m.min(525_600))))
+                .map_err(|e| ApiError::bad_request(e.to_string()))?,
+        )),
+        None => Ok(None),
+    }
+}
+
+/// Pauses protection for everyone for a while, or resumes it. Saved: survives a restart; in a
+/// cluster it applies on every node.
 #[utoipa::path(post, path = "/filtering/pause", tag = "filtering", operation_id = "pause_protection", request_body = PauseRequest,
     responses((status = 200, body = FilteringStatus), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody)),
@@ -274,15 +312,11 @@ async fn pause(
 ) -> ApiResult<Json<FilteringStatus>> {
     auth.require(Section::Filtering, Access::Modify)?;
     let server = s.server()?;
-    let until = match req.minutes.filter(|m| *m > 0) {
-        Some(m) => Some(
-            Timestamp::now()
-                .checked_add(jiff::SignedDuration::from_mins(i64::from(m.min(525_600))))
-                .map_err(|e| ApiError::bad_request(e.to_string()))?,
-        ),
-        None => None,
-    };
-    server.filters.current().pause_protection(until);
+    let until = pause_end(req.minutes)?;
+    server
+        .filters
+        .set_pause(PauseTarget::Global, until)
+        .map_err(ApiError::internal)?;
     tracing::info!(user = %auth.0.username, ?until, "protection pause changed");
     let section = written(server).await?;
     Ok(Json(status_of(server, &section)))
@@ -293,31 +327,107 @@ async fn pause(
 
 /// The global settings (inherited by groups and clients).
 #[utoipa::path(get, path = "/filtering/global", tag = "filtering",
-    responses((status = 200, body = Policy), (status = 401, body = ErrorBody)),
+    responses((status = 200, body = Policy, headers(("ETag" = String))), (status = 401, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
-async fn get_global(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<Policy>> {
+async fn get_global(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::View)?;
-    Ok(Json(written(s.server()?).await?.config.global))
+    let global = written(s.server()?).await?.config.global;
+    Ok(etag::tagged(StatusCode::OK, &etag::of(&global), global))
+}
+
+/// Refuses the change when `If-Match` doesn't match the object as stored.
+fn precondition<T: Serialize>(
+    if_match: &Option<IfMatch>,
+    what: &str,
+    stored: &T,
+) -> Result<(), EditError> {
+    match if_match {
+        Some(m) if !m.matches(&etag::of(stored)) => Err(EditError::PreconditionFailed(format!(
+            "{what} changed since it was read; nothing changed"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// A merge patch body: a JSON object, without the read-only `paused_until`.
+fn parse_patch(body: &Bytes) -> ApiResult<serde_json::Value> {
+    let mut patch: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| ApiError::bad_request(format!("invalid JSON: {e}")))?;
+    let Some(map) = patch.as_object_mut() else {
+        return Err(ApiError::bad_request("a merge patch is a JSON object"));
+    };
+    map.remove("paused_until");
+    Ok(patch)
+}
+
+/// Applies a merge patch to `current`, returning the changed object.
+fn patched<T: Serialize + serde::de::DeserializeOwned>(
+    current: &T,
+    patch: &serde_json::Value,
+) -> Result<T, EditError> {
+    let mut v = serde_json::to_value(current).map_err(|e| EditError::Io(e.to_string()))?;
+    jsonpatch::merge(&mut v, patch);
+    serde_json::from_value(v).map_err(|e| EditError::Invalid(e.to_string()))
 }
 
 /// Replaces the global settings.
 #[utoipa::path(put, path = "/filtering/global", tag = "filtering", request_body = Policy,
-    responses((status = 200, body = Policy), (status = 400, body = ErrorBody),
-        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody)),
+    params(("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the settings changed since. Absent: no check.")),
+    responses((status = 200, body = Policy, headers(("ETag" = String))), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 412, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
 async fn put_global(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
+    headers: HeaderMap,
     Body(policy): Body<Policy>,
-) -> ApiResult<Json<Policy>> {
+) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::Modify)?;
     check_rules(&policy.rules)?;
+    let if_match = etag::if_match(&headers);
     let (section, ()) = edit(s.server()?, move |f| {
+        precondition(&if_match, "the global settings", &f.config.global)?;
         f.config.global = policy;
         Ok(())
     })
     .await?;
-    Ok(Json(section.config.global))
+    let global = section.config.global;
+    Ok(etag::tagged(StatusCode::OK, &etag::of(&global), global))
+}
+
+/// Changes some of the global settings with a JSON merge patch (RFC 7386): objects merge, `null`
+/// removes a setting (inherit the default), other values replace. With `If-Match`, refused with
+/// 412 when the settings changed since they were read.
+#[utoipa::path(patch, path = "/filtering/global", tag = "filtering", operation_id = "patch_global",
+    params(("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the settings changed since. Absent: no check.")),
+    request_body(content = Object, content_type = "application/merge-patch+json",
+        description = "For example {\"blocked_services\": {\"ids\": [\"tiktok\"]}, \"safe_search\": null}"),
+    responses((status = 200, body = Policy, headers(("ETag" = String))), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 412, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn patch_global(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    auth.require(Section::Filtering, Access::Modify)?;
+    let patch = parse_patch(&body)?;
+    let if_match = etag::if_match(&headers);
+    let (section, ()) = edit(s.server()?, move |f| {
+        precondition(&if_match, "the global settings", &f.config.global)?;
+        let new: Policy = patched(&f.config.global, &patch)?;
+        if let Some(m) = rules_error(&new.rules) {
+            return Err(EditError::Invalid(m));
+        }
+        f.config.global = new;
+        Ok(())
+    })
+    .await?;
+    let global = section.config.global;
+    Ok(etag::tagged(StatusCode::OK, &etag::of(&global), global))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -327,8 +437,8 @@ pub struct Rules {
     rules: Vec<String>,
 }
 
-/// Rejects rules that do not parse, naming each.
-fn check_rules(rules: &[String]) -> ApiResult<()> {
+/// What is wrong with the rules that do not parse, naming each.
+fn rules_error(rules: &[String]) -> Option<String> {
     let bad: Vec<String> = rules
         .iter()
         .enumerate()
@@ -340,9 +450,17 @@ fn check_rules(rules: &[String]) -> ApiResult<()> {
         .take(10)
         .collect();
     if bad.is_empty() {
-        Ok(())
+        None
     } else {
-        Err(ApiError::bad_request(bad.join("; ")))
+        Some(bad.join("; "))
+    }
+}
+
+/// Rejects rules that do not parse, naming each.
+fn check_rules(rules: &[String]) -> ApiResult<()> {
+    match rules_error(rules) {
+        Some(m) => Err(ApiError::bad_request(m)),
+        None => Ok(()),
     }
 }
 
@@ -1042,6 +1160,18 @@ fn check_name(kind: &str, name: &str) -> Result<String, EditError> {
     Ok(name.to_string())
 }
 
+/// Fills in the read-only `paused_until`.
+fn show_group(pauses: &Pauses, mut g: GroupConfig, now: Timestamp) -> GroupConfig {
+    g.paused_until = pauses.active(PauseTarget::Group(&g.name), now);
+    g
+}
+
+/// Fills in the read-only `paused_until`.
+fn show_client(pauses: &Pauses, mut c: ClientConfig, now: Timestamp) -> ClientConfig {
+    c.paused_until = pauses.active(PauseTarget::Client(&c.name), now);
+    c
+}
+
 /// The groups.
 #[utoipa::path(get, path = "/filtering/groups", tag = "filtering",
     responses((status = 200, body = Vec<GroupConfig>), (status = 401, body = ErrorBody)),
@@ -1051,12 +1181,21 @@ async fn list_groups(
     auth: Auth,
 ) -> ApiResult<Json<Vec<GroupConfig>>> {
     auth.require(Section::Filtering, Access::View)?;
-    Ok(Json(written(s.server()?).await?.config.groups))
+    let server = s.server()?;
+    let now = Timestamp::now();
+    let groups = written(server).await?.config.groups;
+    let pauses = server.filters.pauses();
+    Ok(Json(
+        groups
+            .into_iter()
+            .map(|g| show_group(&pauses, g, now))
+            .collect(),
+    ))
 }
 
 /// Adds a group.
 #[utoipa::path(post, path = "/filtering/groups", tag = "filtering", request_body = GroupConfig,
-    responses((status = 201, body = GroupConfig), (status = 400, body = ErrorBody),
+    responses((status = 201, body = GroupConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 409, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -1064,10 +1203,11 @@ async fn add_group(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
     Body(mut group): Body<GroupConfig>,
-) -> ApiResult<(StatusCode, Json<GroupConfig>)> {
+) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::Modify)?;
     check_rules(&group.policy.rules)?;
-    let (_, g) = edit(s.server()?, move |f| {
+    let server = s.server()?;
+    let (_, g) = edit(server, move |f| {
         group.name = check_name("group", &group.name)?;
         if f.config
             .groups
@@ -1083,81 +1223,263 @@ async fn add_group(
         Ok(group)
     })
     .await?;
-    Ok((StatusCode::CREATED, Json(g)))
+    // A new group starts unpaused.
+    server
+        .filters
+        .set_pause(PauseTarget::Group(&g.name), None)
+        .map_err(ApiError::internal)?;
+    Ok(etag::tagged(
+        StatusCode::CREATED,
+        &etag::of(&g),
+        show_group(&server.filters.pauses(), g, Timestamp::now()),
+    ))
 }
 
 /// One group.
 #[utoipa::path(get, path = "/filtering/groups/{name}", tag = "filtering",
     params(("name" = String, Path)),
-    responses((status = 200, body = GroupConfig), (status = 401, body = ErrorBody),
+    responses((status = 200, body = GroupConfig, headers(("ETag" = String))), (status = 401, body = ErrorBody),
         (status = 404, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
 async fn get_group(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
     Path(name): Path<String>,
-) -> ApiResult<Json<GroupConfig>> {
+) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::View)?;
-    written(s.server()?)
+    let server = s.server()?;
+    let g = find_group(server, &name).await?;
+    Ok(etag::tagged(
+        StatusCode::OK,
+        &etag::of(&g),
+        show_group(&server.filters.pauses(), g, Timestamp::now()),
+    ))
+}
+
+async fn find_group(server: &Server, name: &str) -> ApiResult<GroupConfig> {
+    written(server)
         .await?
         .config
         .groups
         .into_iter()
-        .find(|g| g.name.eq_ignore_ascii_case(&name))
-        .map(Json)
+        .find(|g| g.name.eq_ignore_ascii_case(name))
         .ok_or_else(|| ApiError::not_found(format!("no group {name:?}")))
 }
 
-/// Replaces a group. A new name is followed by the clients assigned to it.
+fn group_index(f: &FilteringSection, name: &str) -> Result<usize, EditError> {
+    f.config
+        .groups
+        .iter()
+        .position(|g| g.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| EditError::NotFound(format!("no group {name:?}")))
+}
+
+/// Replaces group `i`; clients assigned to it follow a new name. Returns the old name and the
+/// group as stored.
+fn replace_group(
+    f: &mut FilteringSection,
+    i: usize,
+    mut group: GroupConfig,
+) -> Result<(String, GroupConfig), EditError> {
+    group.name = check_name("group", &group.name)?;
+    if f.config
+        .groups
+        .iter()
+        .enumerate()
+        .any(|(j, g)| j != i && g.name.eq_ignore_ascii_case(&group.name))
+    {
+        return Err(EditError::Conflict(format!(
+            "group {:?} exists",
+            group.name
+        )));
+    }
+    let old = std::mem::replace(&mut f.config.groups[i], group.clone()).name;
+    for c in &mut f.config.clients {
+        if c.group
+            .as_deref()
+            .is_some_and(|g| g.eq_ignore_ascii_case(&old))
+        {
+            c.group = Some(group.name.clone());
+        }
+    }
+    Ok((old, group))
+}
+
+#[derive(Clone, Copy)]
+enum PauseKind {
+    Group,
+    Client,
+}
+
+impl PauseKind {
+    fn target(self, name: &str) -> PauseTarget<'_> {
+        match self {
+            PauseKind::Group => PauseTarget::Group(name),
+            PauseKind::Client => PauseTarget::Client(name),
+        }
+    }
+}
+
+/// For [`edit_then`]: moves the pause of a renamed group or client along. A failure to save the
+/// pauses is logged: the change itself is done.
+fn pause_follows<T: Named + 'static>(
+    server: &Server,
+    kind: PauseKind,
+) -> impl FnOnce(&(String, T)) + Send + 'static {
+    let filters = server.filters.clone();
+    move |(old, stored)| {
+        if old != stored.name()
+            && let Err(e) = filters.rename_pause(kind.target(old), stored.name())
+        {
+            tracing::error!(from = %old, to = %stored.name(), error = %e, "cannot save the moved pause");
+        }
+    }
+}
+
+/// For [`edit_then`]: ends the pause of a removed group or client; a failure to save is logged.
+fn pause_ends_with(server: &Server, kind: PauseKind) -> impl FnOnce(&String) + Send + 'static {
+    let filters = server.filters.clone();
+    move |name| {
+        if let Err(e) = filters.set_pause(kind.target(name), None) {
+            tracing::error!(%name, error = %e, "cannot save the ended pause");
+        }
+    }
+}
+
+trait Named {
+    fn name(&self) -> &str;
+}
+
+impl Named for GroupConfig {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Named for ClientConfig {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// The answer to a change of a group: its tag and `paused_until`.
+fn group_answer(server: &Server, (_, stored): (String, GroupConfig)) -> ApiResult<Response> {
+    Ok(etag::tagged(
+        StatusCode::OK,
+        &etag::of(&stored),
+        show_group(&server.filters.pauses(), stored, Timestamp::now()),
+    ))
+}
+
+/// Replaces a group. A new name is followed by the clients assigned to it and by its pause.
 #[utoipa::path(put, path = "/filtering/groups/{name}", tag = "filtering",
-    params(("name" = String, Path)), request_body = GroupConfig,
-    responses((status = 200, body = GroupConfig), (status = 400, body = ErrorBody),
+    params(("name" = String, Path), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the group changed since. Absent: no check.")),
+    request_body = GroupConfig,
+    responses((status = 200, body = GroupConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)),
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody),
+        (status = 412, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
 async fn put_group(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
     Path(name): Path<String>,
-    Body(mut group): Body<GroupConfig>,
-) -> ApiResult<Json<GroupConfig>> {
+    headers: HeaderMap,
+    Body(group): Body<GroupConfig>,
+) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::Modify)?;
     check_rules(&group.policy.rules)?;
-    let (_, g) = edit(s.server()?, move |f| {
-        group.name = check_name("group", &group.name)?;
-        let i = f
-            .config
-            .groups
-            .iter()
-            .position(|g| g.name.eq_ignore_ascii_case(&name))
-            .ok_or_else(|| EditError::NotFound(format!("no group {name:?}")))?;
-        if f.config
-            .groups
-            .iter()
-            .enumerate()
-            .any(|(j, g)| j != i && g.name.eq_ignore_ascii_case(&group.name))
-        {
-            return Err(EditError::Conflict(format!(
-                "group {:?} exists",
-                group.name
-            )));
-        }
-        let old = std::mem::replace(&mut f.config.groups[i], group.clone()).name;
-        for c in &mut f.config.clients {
-            if c.group
-                .as_deref()
-                .is_some_and(|g| g.eq_ignore_ascii_case(&old))
-            {
-                c.group = Some(group.name.clone());
-            }
-        }
-        Ok(group)
-    })
+    let if_match = etag::if_match(&headers);
+    let server = s.server()?;
+    let (_, done) = edit_then(
+        server,
+        move |f| {
+            let i = group_index(f, &name)?;
+            precondition(&if_match, &format!("group {name:?}"), &f.config.groups[i])?;
+            replace_group(f, i, group)
+        },
+        pause_follows(server, PauseKind::Group),
+    )
     .await?;
-    Ok(Json(g))
+    group_answer(server, done)
 }
 
-/// Removes a group; refused while clients are assigned to it.
+/// Changes some fields of a group with a JSON merge patch (RFC 7386): objects merge, `null`
+/// removes a field (inherit), other values replace. `paused_until` is ignored. With `If-Match`,
+/// refused with 412 when the group changed since it was read.
+#[utoipa::path(patch, path = "/filtering/groups/{name}", tag = "filtering", operation_id = "patch_group",
+    params(("name" = String, Path), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the group changed since. Absent: no check.")),
+    request_body(content = Object, content_type = "application/merge-patch+json",
+        description = "For example {\"filtering\": false, \"safe_search\": null}"),
+    responses((status = 200, body = GroupConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody),
+        (status = 412, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn patch_group(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    auth.require(Section::Filtering, Access::Modify)?;
+    let patch = parse_patch(&body)?;
+    let if_match = etag::if_match(&headers);
+    let server = s.server()?;
+    let (_, done) = edit_then(
+        server,
+        move |f| {
+            let i = group_index(f, &name)?;
+            precondition(&if_match, &format!("group {name:?}"), &f.config.groups[i])?;
+            let new: GroupConfig = patched(&f.config.groups[i], &patch)?;
+            if let Some(m) = rules_error(&new.policy.rules) {
+                return Err(EditError::Invalid(m));
+            }
+            replace_group(f, i, new)
+        },
+        pause_follows(server, PauseKind::Group),
+    )
+    .await?;
+    group_answer(server, done)
+}
+
+/// Pauses protection for a group (its members, and the unconfigured devices and clients without
+/// a group on its networks): rules, blocked services and safe search stop; rewrites and hosts
+/// files keep answering. `minutes` 0 resumes. Saved and cluster-wide, like the global pause.
+#[utoipa::path(post, path = "/filtering/groups/{name}/pause", tag = "filtering", operation_id = "pause_group",
+    params(("name" = String, Path)), request_body = PauseRequest,
+    responses((status = 200, body = GroupConfig, headers(("ETag" = String))), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn pause_group(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Path(name): Path<String>,
+    Body(req): Body<PauseRequest>,
+) -> ApiResult<Response> {
+    auth.require(Section::Filtering, Access::Modify)?;
+    let server = s.server()?;
+    let until = pause_end(req.minutes)?;
+    let filters = server.filters.clone();
+    // Inside the edit, so a rename or removal cannot slip in between lookup and change.
+    let (_, g) = edit(server, move |f| {
+        let g = f.config.groups[group_index(f, &name)?].clone();
+        filters
+            .set_pause(PauseTarget::Group(&g.name), until)
+            .map_err(EditError::Io)?;
+        Ok(g)
+    })
+    .await?;
+    tracing::info!(user = %auth.0.username, group = %g.name, ?until, "group pause changed");
+    Ok(etag::tagged(
+        StatusCode::OK,
+        &etag::of(&g),
+        show_group(&server.filters.pauses(), g, Timestamp::now()),
+    ))
+}
+
+/// Removes a group; refused while clients are assigned to it. Its pause ends.
 #[utoipa::path(delete, path = "/filtering/groups/{name}", tag = "filtering",
     params(("name" = String, Path)),
     responses((status = 204), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
@@ -1170,33 +1492,32 @@ async fn delete_group(
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
     auth.require(Section::Filtering, Access::Delete)?;
-    edit(s.server()?, move |f| {
-        let members: Vec<&str> = f
-            .config
-            .clients
-            .iter()
-            .filter(|c| {
-                c.group
-                    .as_deref()
-                    .is_some_and(|g| g.eq_ignore_ascii_case(&name))
-            })
-            .map(|c| c.name.as_str())
-            .collect();
-        if !members.is_empty() {
-            return Err(EditError::Conflict(format!(
-                "clients are assigned to group {name:?}: {}",
-                members.join(", ")
-            )));
-        }
-        let before = f.config.groups.len();
-        f.config
-            .groups
-            .retain(|g| !g.name.eq_ignore_ascii_case(&name));
-        if f.config.groups.len() == before {
-            return Err(EditError::NotFound(format!("no group {name:?}")));
-        }
-        Ok(())
-    })
+    let server = s.server()?;
+    edit_then(
+        server,
+        move |f| {
+            let members: Vec<&str> = f
+                .config
+                .clients
+                .iter()
+                .filter(|c| {
+                    c.group
+                        .as_deref()
+                        .is_some_and(|g| g.eq_ignore_ascii_case(&name))
+                })
+                .map(|c| c.name.as_str())
+                .collect();
+            if !members.is_empty() {
+                return Err(EditError::Conflict(format!(
+                    "clients are assigned to group {name:?}: {}",
+                    members.join(", ")
+                )));
+            }
+            let i = group_index(f, &name)?;
+            Ok(f.config.groups.remove(i).name)
+        },
+        pause_ends_with(server, PauseKind::Group),
+    )
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1210,7 +1531,16 @@ async fn list_clients(
     auth: Auth,
 ) -> ApiResult<Json<Vec<ClientConfig>>> {
     auth.require(Section::Filtering, Access::View)?;
-    Ok(Json(written(s.server()?).await?.config.clients))
+    let server = s.server()?;
+    let now = Timestamp::now();
+    let clients = written(server).await?.config.clients;
+    let pauses = server.filters.pauses();
+    Ok(Json(
+        clients
+            .into_iter()
+            .map(|c| show_client(&pauses, c, now))
+            .collect(),
+    ))
 }
 
 /// An address the server has learned about at run time (AdGuard Home's runtime clients).
@@ -1326,7 +1656,7 @@ async fn runtime_clients(
 
 /// Adds a persistent client.
 #[utoipa::path(post, path = "/filtering/clients", tag = "filtering", request_body = ClientConfig,
-    responses((status = 201, body = ClientConfig), (status = 400, body = ErrorBody),
+    responses((status = 201, body = ClientConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 409, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -1334,10 +1664,11 @@ async fn add_client(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
     Body(mut client): Body<ClientConfig>,
-) -> ApiResult<(StatusCode, Json<ClientConfig>)> {
+) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::Modify)?;
     check_rules(&client.policy.rules)?;
-    let (_, c) = edit(s.server()?, move |f| {
+    let server = s.server()?;
+    let (_, c) = edit(server, move |f| {
         client.name = check_name("client", &client.name)?;
         if f.config
             .clients
@@ -1353,73 +1684,197 @@ async fn add_client(
         Ok(client)
     })
     .await?;
-    Ok((StatusCode::CREATED, Json(c)))
+    // A new client starts unpaused.
+    server
+        .filters
+        .set_pause(PauseTarget::Client(&c.name), None)
+        .map_err(ApiError::internal)?;
+    Ok(etag::tagged(
+        StatusCode::CREATED,
+        &etag::of(&c),
+        show_client(&server.filters.pauses(), c, Timestamp::now()),
+    ))
+}
+
+async fn find_client(server: &Server, name: &str) -> ApiResult<ClientConfig> {
+    written(server)
+        .await?
+        .config
+        .clients
+        .into_iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| ApiError::not_found(format!("no client {name:?}")))
+}
+
+fn client_index(f: &FilteringSection, name: &str) -> Result<usize, EditError> {
+    f.config
+        .clients
+        .iter()
+        .position(|c| c.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| EditError::NotFound(format!("no client {name:?}")))
+}
+
+/// Replaces client `i`. Returns the old name and the client as stored.
+fn replace_client(
+    f: &mut FilteringSection,
+    i: usize,
+    mut client: ClientConfig,
+) -> Result<(String, ClientConfig), EditError> {
+    client.name = check_name("client", &client.name)?;
+    if f.config
+        .clients
+        .iter()
+        .enumerate()
+        .any(|(j, c)| j != i && c.name.eq_ignore_ascii_case(&client.name))
+    {
+        return Err(EditError::Conflict(format!(
+            "client {:?} exists",
+            client.name
+        )));
+    }
+    let old = std::mem::replace(&mut f.config.clients[i], client.clone()).name;
+    Ok((old, client))
+}
+
+/// The answer to a change of a client: its tag and `paused_until`.
+fn client_answer(server: &Server, (_, stored): (String, ClientConfig)) -> ApiResult<Response> {
+    Ok(etag::tagged(
+        StatusCode::OK,
+        &etag::of(&stored),
+        show_client(&server.filters.pauses(), stored, Timestamp::now()),
+    ))
 }
 
 /// One persistent client.
 #[utoipa::path(get, path = "/filtering/clients/{name}", tag = "filtering",
     params(("name" = String, Path)),
-    responses((status = 200, body = ClientConfig), (status = 401, body = ErrorBody),
+    responses((status = 200, body = ClientConfig, headers(("ETag" = String))), (status = 401, body = ErrorBody),
         (status = 404, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
 async fn get_client(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
     Path(name): Path<String>,
-) -> ApiResult<Json<ClientConfig>> {
+) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::View)?;
-    written(s.server()?)
-        .await?
-        .config
-        .clients
-        .into_iter()
-        .find(|c| c.name.eq_ignore_ascii_case(&name))
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found(format!("no client {name:?}")))
+    let server = s.server()?;
+    let c = find_client(server, &name).await?;
+    Ok(etag::tagged(
+        StatusCode::OK,
+        &etag::of(&c),
+        show_client(&server.filters.pauses(), c, Timestamp::now()),
+    ))
 }
 
-/// Replaces a persistent client.
+/// Replaces a persistent client. A new name keeps its pause.
 #[utoipa::path(put, path = "/filtering/clients/{name}", tag = "filtering",
-    params(("name" = String, Path)), request_body = ClientConfig,
-    responses((status = 200, body = ClientConfig), (status = 400, body = ErrorBody),
+    params(("name" = String, Path), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the client changed since. Absent: no check.")),
+    request_body = ClientConfig,
+    responses((status = 200, body = ClientConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)),
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody),
+        (status = 412, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
 async fn put_client(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
     Path(name): Path<String>,
-    Body(mut client): Body<ClientConfig>,
-) -> ApiResult<Json<ClientConfig>> {
+    headers: HeaderMap,
+    Body(client): Body<ClientConfig>,
+) -> ApiResult<Response> {
     auth.require(Section::Filtering, Access::Modify)?;
     check_rules(&client.policy.rules)?;
-    let (_, c) = edit(s.server()?, move |f| {
-        client.name = check_name("client", &client.name)?;
-        let i = f
-            .config
-            .clients
-            .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(&name))
-            .ok_or_else(|| EditError::NotFound(format!("no client {name:?}")))?;
-        if f.config
-            .clients
-            .iter()
-            .enumerate()
-            .any(|(j, c)| j != i && c.name.eq_ignore_ascii_case(&client.name))
-        {
-            return Err(EditError::Conflict(format!(
-                "client {:?} exists",
-                client.name
-            )));
-        }
-        f.config.clients[i] = client.clone();
-        Ok(client)
-    })
+    let if_match = etag::if_match(&headers);
+    let server = s.server()?;
+    let (_, done) = edit_then(
+        server,
+        move |f| {
+            let i = client_index(f, &name)?;
+            precondition(&if_match, &format!("client {name:?}"), &f.config.clients[i])?;
+            replace_client(f, i, client)
+        },
+        pause_follows(server, PauseKind::Client),
+    )
     .await?;
-    Ok(Json(c))
+    client_answer(server, done)
 }
 
-/// Removes a persistent client.
+/// Changes some fields of a persistent client with a JSON merge patch (RFC 7386): objects
+/// merge, `null` removes a field (inherit), other values replace. `paused_until` is ignored.
+/// With `If-Match`, refused with 412 when the client changed since it was read.
+#[utoipa::path(patch, path = "/filtering/clients/{name}", tag = "filtering", operation_id = "patch_client",
+    params(("name" = String, Path), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the client changed since. Absent: no check.")),
+    request_body(content = Object, content_type = "application/merge-patch+json",
+        description = "For example {\"filtering\": false, \"safe_search\": null}"),
+    responses((status = 200, body = ClientConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody),
+        (status = 412, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn patch_client(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    auth.require(Section::Filtering, Access::Modify)?;
+    let patch = parse_patch(&body)?;
+    let if_match = etag::if_match(&headers);
+    let server = s.server()?;
+    let (_, done) = edit_then(
+        server,
+        move |f| {
+            let i = client_index(f, &name)?;
+            precondition(&if_match, &format!("client {name:?}"), &f.config.clients[i])?;
+            let new: ClientConfig = patched(&f.config.clients[i], &patch)?;
+            if let Some(m) = rules_error(&new.policy.rules) {
+                return Err(EditError::Invalid(m));
+            }
+            replace_client(f, i, new)
+        },
+        pause_follows(server, PauseKind::Client),
+    )
+    .await?;
+    client_answer(server, done)
+}
+
+/// Pauses protection for a persistent client (rules, blocked services and safe search; rewrites
+/// and hosts files keep answering), or resumes it with 0 minutes. Saved and cluster-wide, like
+/// the global pause.
+#[utoipa::path(post, path = "/filtering/clients/{name}/pause", tag = "filtering", operation_id = "pause_client",
+    params(("name" = String, Path)), request_body = PauseRequest,
+    responses((status = 200, body = ClientConfig, headers(("ETag" = String))), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn pause_client(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Path(name): Path<String>,
+    Body(req): Body<PauseRequest>,
+) -> ApiResult<Response> {
+    auth.require(Section::Filtering, Access::Modify)?;
+    let server = s.server()?;
+    let until = pause_end(req.minutes)?;
+    let filters = server.filters.clone();
+    // Inside the edit, so a rename or removal cannot slip in between lookup and change.
+    let (_, c) = edit(server, move |f| {
+        let c = f.config.clients[client_index(f, &name)?].clone();
+        filters
+            .set_pause(PauseTarget::Client(&c.name), until)
+            .map_err(EditError::Io)?;
+        Ok(c)
+    })
+    .await?;
+    tracing::info!(user = %auth.0.username, client = %c.name, ?until, "client pause changed");
+    Ok(etag::tagged(
+        StatusCode::OK,
+        &etag::of(&c),
+        show_client(&server.filters.pauses(), c, Timestamp::now()),
+    ))
+}
+
+/// Removes a persistent client. Its pause ends.
 #[utoipa::path(delete, path = "/filtering/clients/{name}", tag = "filtering",
     params(("name" = String, Path)),
     responses((status = 204), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
@@ -1431,16 +1886,15 @@ async fn delete_client(
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
     auth.require(Section::Filtering, Access::Delete)?;
-    edit(s.server()?, move |f| {
-        let before = f.config.clients.len();
-        f.config
-            .clients
-            .retain(|c| !c.name.eq_ignore_ascii_case(&name));
-        if f.config.clients.len() == before {
-            return Err(EditError::NotFound(format!("no client {name:?}")));
-        }
-        Ok(())
-    })
+    let server = s.server()?;
+    edit_then(
+        server,
+        move |f| {
+            let i = client_index(f, &name)?;
+            Ok(f.config.clients.remove(i).name)
+        },
+        pause_ends_with(server, PauseKind::Client),
+    )
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1543,8 +1997,16 @@ pub struct TracedList {
 #[derive(Serialize, ToSchema)]
 pub struct CheckResult {
     /// `not_filtered`, `allow_list`, `block_list`, `rewritten_rule`, `rewritten`,
-    /// `rewritten_hosts`, `blocked_service`, `safe_search`.
+    /// `rewritten_hosts`, `blocked_service`, `safe_search`, `paused` (a pause lets through what
+    /// would be blocked).
     reason: &'static str,
+    /// Whose pause, for `paused`: `client`, `group` or `global`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused_by: Option<PausedBy>,
+    /// When the pause ends, for `paused`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    paused_until: Option<Timestamp>,
     /// Whether the query would be blocked.
     blocked: bool,
     /// The persistent client the request was identified as.
@@ -1640,6 +2102,15 @@ pub struct EffectiveSettings {
     rebinding_protection: bool,
     filter_aaaa: bool,
     nxdomain_override: bool,
+    /// A pause stops blocking for this level now (its own, its group's or everyone's).
+    paused: bool,
+    /// When that pause ends (the one that ends last).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    paused_until: Option<Timestamp>,
+    /// Whose pause: `client`, `group` or `global`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused_by: Option<PausedBy>,
 }
 
 /// What a client or group gets after inheritance (client, then group, then global), or the
@@ -1667,6 +2138,7 @@ async fn effective_settings(
         .ok_or_else(|| {
             ApiError::not_found("no such client or group (or it is disabled)".to_string())
         })?;
+    let pause = f.pause_of(e, Timestamp::now());
     Ok(Json(EffectiveSettings {
         client: e.client.clone(),
         group: e.group.clone(),
@@ -1685,6 +2157,9 @@ async fn effective_settings(
         rebinding_protection: e.rebinding.is_some(),
         filter_aaaa: e.filter_aaaa.is_some(),
         nxdomain_override: e.nxdomain_override.is_some(),
+        paused: pause.is_some(),
+        paused_until: pause.map(|p| p.until),
+        paused_by: pause.map(|p| p.by),
     }))
 }
 
@@ -1739,7 +2214,16 @@ async fn check(
         name: host.as_deref(),
     };
     let eff = f.identify(&info);
-    let v = f.decide(eff, &info, name, qtype, Timestamp::now());
+    let now = Timestamp::now();
+    let v = f.decide(eff, &info, name, qtype, now);
+    // A pause that lets through what would be blocked (or safe-searched) otherwise.
+    let pause = f.pause_of(eff, now).filter(|_| {
+        v.reason == Reason::NotFiltered
+            && matches!(
+                f.decide_unpaused(eff, &info, name, qtype, now).reason,
+                Reason::BlockList | Reason::BlockedService | Reason::SafeSearch
+            )
+    });
     let traced = f
         .trace(name, qtype)
         .into_iter()
@@ -1758,7 +2242,13 @@ async fn check(
         })
         .collect();
     Ok(Json(CheckResult {
-        reason: reason_name(v.reason),
+        reason: if pause.is_some() {
+            "paused"
+        } else {
+            reason_name(v.reason)
+        },
+        paused_by: pause.map(|p| p.by),
+        paused_until: pause.map(|p| p.until),
         blocked: v.is_blocked(),
         client: eff.client.clone(),
         group: eff.group.clone(),

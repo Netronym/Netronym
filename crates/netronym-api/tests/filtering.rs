@@ -167,8 +167,13 @@ async fn rules_rewrites_and_options() {
         .await;
     assert_eq!(body["active"], false);
     assert!(body["paused_until"].is_string());
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(e.data_dir.join("pauses.json")).unwrap())
+            .unwrap();
+    assert!(saved["global"].is_string(), "{saved}");
     let (_, body) = e.call("POST", "/filtering/pause", Some(json!({}))).await;
     assert_eq!(body["active"], true);
+    assert!(!e.data_dir.join("pauses.json").exists());
 
     // The file keeps its comments and the server would read it the same way.
     let text = e.file();
@@ -479,6 +484,18 @@ async fn read_only_users_and_no_server() {
         (r.status, r.body["error"]["code"].as_str()),
         (StatusCode::FORBIDDEN, Some("forbidden"))
     );
+    for path in ["/filtering/clients/x/pause", "/filtering/groups/x/pause"] {
+        let r = viewer
+            .send(
+                common::ADDR,
+                "POST",
+                path,
+                Some(&token),
+                Some(json!({"minutes": 5})),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
+    }
     let r = viewer
         .send(
             common::ADDR,
@@ -837,4 +854,385 @@ ids = [\"aa:bb:cc:dd:ee:01\"]
         (json!([2]), json!("kids"))
     );
     assert_eq!(get("?group=nope").await.0, StatusCode::NOT_FOUND);
+}
+
+const PAUSE_CONFIG_TAIL: &str = r#"
+[[filtering.group]]
+name = "Kids Room"
+networks = ["198.51.100.0/24"]
+safe_search = { enabled = true }
+
+[[filtering.client]]
+name = "Desk"
+ids = ["192.0.2.10"]
+
+[[filtering.client]]
+name = "Tablet"
+ids = ["198.51.100.7"]
+group = "Kids Room"
+"#;
+
+async fn check_reason(e: &Env, client: &str) -> Value {
+    let (status, body) = e
+        .call(
+            "GET",
+            &format!("/filtering/check?name=ads.test&client={client}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn client_and_group_pauses() {
+    let e = Env::new(&format!("{CONFIG}{PAUSE_CONFIG_TAIL}")).await;
+    let pauses_file = e.data_dir.join("pauses.json");
+    let in_30 = |v: &Value| {
+        let until: jiff::Timestamp = v.as_str().unwrap().parse().unwrap();
+        let mins = until.duration_since(jiff::Timestamp::now()).as_secs() / 60;
+        (28..=30).contains(&mins)
+    };
+
+    let r = e
+        .call_with(
+            "POST",
+            "/filtering/clients/desk/pause",
+            Some(json!({"minutes": 30})),
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["name"], "Desk");
+    assert!(r.body["paused_until"].as_str().unwrap().ends_with('Z'));
+    assert!(in_30(&r.body["paused_until"]));
+    assert!(r.headers.contains_key("etag"));
+
+    let (_, list) = e.call("GET", "/filtering/clients", None).await;
+    let list = list.as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|c| c["name"] == "Desk" && c["paused_until"].is_string())
+    );
+    assert!(
+        list.iter()
+            .any(|c| c["name"] == "Tablet" && c.get("paused_until").is_none())
+    );
+    let (_, desk) = e.call("GET", "/filtering/clients/Desk", None).await;
+    assert!(desk["paused_until"].is_string());
+
+    assert_ne!(e.resolve("ads.test.", common::ADDR).await, ["0.0.0.0"]);
+    let c = check_reason(&e, common::ADDR).await;
+    assert_eq!(
+        (
+            c["reason"].as_str(),
+            c["blocked"].as_bool(),
+            c["paused_by"].as_str()
+        ),
+        (Some("paused"), Some(false), Some("client"))
+    );
+    assert!(c["paused_until"].is_string());
+    let (_, eff) = e
+        .call("GET", "/filtering/effective?client=Desk", None)
+        .await;
+    assert_eq!(
+        (eff["paused"].as_bool(), eff["paused_by"].as_str()),
+        (Some(true), Some("client"))
+    );
+
+    // Home Assistant sends the whole object back, paused_until included.
+    let (status, put) = e
+        .call("PUT", "/filtering/clients/Desk", Some(desk.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    assert!(put["paused_until"].is_string());
+    assert!(!e.file().contains("paused_until"));
+
+    // Resume; resuming what isn't paused is fine too.
+    let (status, body) = e
+        .call(
+            "POST",
+            "/filtering/clients/Desk/pause",
+            Some(json!({"minutes": 0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.get("paused_until").is_none());
+    assert_eq!(check_reason(&e, common::ADDR).await["reason"], "block_list");
+    let (status, _) = e
+        .call(
+            "POST",
+            "/filtering/clients/Desk/pause",
+            Some(json!({"minutes": 0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!pauses_file.exists());
+
+    // A group pause covers its client and the unconfigured devices on its network.
+    let (status, g) = e
+        .call(
+            "POST",
+            "/filtering/groups/Kids%20Room/pause",
+            Some(json!({"minutes": 60})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{g}");
+    assert!(g["paused_until"].is_string());
+    for ip in ["198.51.100.7", "198.51.100.99"] {
+        let c = check_reason(&e, ip).await;
+        assert_eq!(
+            (c["reason"].as_str(), c["paused_by"].as_str()),
+            (Some("paused"), Some("group")),
+            "{ip}"
+        );
+    }
+    assert_eq!(
+        check_reason(&e, "203.0.113.1").await["reason"],
+        "block_list"
+    );
+
+    for path in [
+        "/filtering/clients/Nobody/pause",
+        "/filtering/groups/Nobody/pause",
+    ] {
+        let (status, body) = e.call("POST", path, Some(json!({"minutes": 5}))).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::NOT_FOUND, Some("not_found")),
+            "{path}"
+        );
+    }
+
+    // A rename keeps the group's pause; deleting a client ends its pause.
+    let (status, mut kids) = e.call("GET", "/filtering/groups/Kids%20Room", None).await;
+    assert_eq!(status, StatusCode::OK);
+    kids["name"] = json!("Kids");
+    let (status, body) = e
+        .call("PUT", "/filtering/groups/Kids%20Room", Some(kids))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, g) = e.call("GET", "/filtering/groups/Kids", None).await;
+    assert!(g["paused_until"].is_string());
+    let saved = std::fs::read_to_string(&pauses_file).unwrap();
+    assert!(
+        saved.contains("\"Kids\"") && !saved.contains("Kids Room"),
+        "{saved}"
+    );
+    e.call(
+        "POST",
+        "/filtering/clients/Desk/pause",
+        Some(json!({"minutes": 30})),
+    )
+    .await;
+    assert!(
+        std::fs::read_to_string(&pauses_file)
+            .unwrap()
+            .contains("Desk")
+    );
+    let (status, _) = e.call("DELETE", "/filtering/clients/Desk", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        !std::fs::read_to_string(&pauses_file)
+            .unwrap()
+            .contains("Desk")
+    );
+    let (status, body) = e
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "Desk", "ids": ["192.0.2.10"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body.get("paused_until").is_none());
+    assert_eq!(check_reason(&e, common::ADDR).await["reason"], "block_list");
+
+    let (_, doc) = e.call("GET", "/openapi.json", None).await;
+    for path in [
+        "/filtering/clients/{name}/pause",
+        "/filtering/groups/{name}/pause",
+    ] {
+        assert!(doc["paths"].get(path).is_some(), "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn etags_if_match_and_merge_patch() {
+    let e = Env::new(&format!("{CONFIG}{PAUSE_CONFIG_TAIL}")).await;
+    let etag = |r: &common::Reply| r.headers.get("etag").unwrap().to_str().unwrap().to_string();
+    let get = |path: &'static str| e.call_with("GET", path, None, &[]);
+
+    let r = get("/filtering/clients/Desk").await;
+    let e1 = etag(&r);
+    let mut desk = r.body.clone();
+    desk["comment"] = json!("one");
+    let r = e
+        .call_with(
+            "PUT",
+            "/filtering/clients/Desk",
+            Some(desk.clone()),
+            &[("if-match", &e1)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let e2 = etag(&r);
+    assert_ne!(e1, e2);
+    desk["comment"] = json!("two");
+    let r = e
+        .call_with(
+            "PUT",
+            "/filtering/clients/Desk",
+            Some(desk.clone()),
+            &[("if-match", &e1)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(r.body["error"]["code"], "precondition_failed");
+    assert_eq!(get("/filtering/clients/Desk").await.body["comment"], "one");
+    // `*`, a weak tag and a list all match the current tag.
+    for form in ["*", "weak", "list"] {
+        let current = etag(&get("/filtering/clients/Desk").await);
+        let header = match form {
+            "*" => "*".to_string(),
+            "weak" => format!("W/{current}"),
+            _ => format!("\"nope\", {current}"),
+        };
+        desk["comment"] = json!(form);
+        let r = e
+            .call_with(
+                "PUT",
+                "/filtering/clients/Desk",
+                Some(desk.clone()),
+                &[("if-match", &header)],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{header}: {}", r.body);
+    }
+    desk["comment"] = json!("three");
+    let r = e
+        .call_with("PUT", "/filtering/clients/Desk", Some(desk.clone()), &[])
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    // Pausing doesn't change the tag.
+    let before = etag(&get("/filtering/clients/Desk").await);
+    e.call(
+        "POST",
+        "/filtering/clients/Desk/pause",
+        Some(json!({"minutes": 5})),
+    )
+    .await;
+    assert_eq!(etag(&get("/filtering/clients/Desk").await), before);
+    e.call(
+        "POST",
+        "/filtering/clients/Desk/pause",
+        Some(json!({"minutes": 0})),
+    )
+    .await;
+    assert_eq!(etag(&get("/filtering/clients/Desk").await), before);
+
+    // Merge patch.
+    let r = e
+        .call_with(
+            "PATCH",
+            "/filtering/clients/Desk",
+            Some(json!({"filtering": false})),
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        (
+            r.body["filtering"].clone(),
+            r.body["ids"].clone(),
+            r.body["comment"].clone()
+        ),
+        (json!(false), json!(["192.0.2.10"]), json!("three"))
+    );
+    let patch = |body: Value, headers: &'static [(&'static str, &'static str)]| {
+        e.call_with("PATCH", "/filtering/clients/Desk", Some(body), headers)
+    };
+    let r = patch(json!({"safe_search": {"enabled": true}}), &[]).await;
+    assert_eq!(r.body["safe_search"]["enabled"], true);
+    let r = patch(json!({"safe_search": null}), &[]).await;
+    assert!(r.body.get("safe_search").is_none(), "{}", r.body);
+    let r = patch(json!({"paused_until": "2030-01-01T00:00:00Z"}), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.get("paused_until").is_none());
+    assert_eq!(
+        patch(json!({"bogus": 1}), &[]).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(patch(json!([1]), &[]).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        patch(json!({"rules": ["||x.test^$nope"]}), &[])
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let r = patch(json!({"filtering": true}), &[("if-match", "\"stale\"")]).await;
+    assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
+    let r = e
+        .call_with(
+            "PATCH",
+            "/filtering/clients/Nobody",
+            Some(json!({"filtering": true})),
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let current = etag(&get("/filtering/clients/Desk").await);
+    let r = e
+        .call_with(
+            "PATCH",
+            "/filtering/clients/Desk",
+            Some(json!({"filtering": true})),
+            &[("if-match", &current)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_ne!(etag(&r), current);
+
+    // A group rename through PATCH is followed by its clients.
+    let r = e
+        .call_with(
+            "PATCH",
+            "/filtering/groups/Kids%20Room",
+            Some(json!({"name": "Kids2"})),
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        get("/filtering/clients/Tablet").await.body["group"],
+        "Kids2"
+    );
+
+    // The global settings.
+    let r = get("/filtering/global").await;
+    let old = etag(&r);
+    let rules = r.body["rules"].clone();
+    let r = e
+        .call_with(
+            "PATCH",
+            "/filtering/global",
+            Some(json!({"blocked_services": {"ids": ["tiktok"]}})),
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["rules"], rules);
+    assert_eq!(r.body["blocked_services"]["ids"], json!(["tiktok"]));
+    let r = e
+        .call_with(
+            "PUT",
+            "/filtering/global",
+            Some(json!({"rules": []})),
+            &[("if-match", &old)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(get("/filtering/global").await.body["rules"], rules);
+    assert!(e.resolve("www.tiktok.com.", "203.0.113.50").await == ["0.0.0.0"]);
 }

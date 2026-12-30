@@ -68,6 +68,21 @@ async fn create_and_delete() {
     let (status, _) = e.call("POST", "/cluster", Some(new_cluster())).await;
     assert_eq!(status, StatusCode::CONFLICT);
 
+    // Anyone can read the cluster's id, name and this node's role.
+    let r = e
+        .client
+        .send(common::ADDR, "GET", "/status", None, None)
+        .await;
+    let stored = netronym_cluster::ClusterFile::new(&e.data_dir)
+        .load()
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.body["cluster"]["name"], "cluster.example");
+    assert_eq!(r.body["cluster"]["role"], "primary");
+    let id = r.body["cluster"]["id"].as_str().unwrap();
+    assert_eq!((id.len(), &id[14..15]), (36, "8"));
+    assert_eq!(id, stored.id());
+
     // The TSIG key is written and in use at once; the state is saved.
     let file = e.file();
     assert!(
@@ -126,6 +141,11 @@ async fn create_and_delete() {
     let (_, v) = e.call("GET", "/cluster", None).await;
     assert_eq!(v["initialized"], false);
     assert!(!saved.exists());
+    let r = e
+        .client
+        .send(common::ADDR, "GET", "/status", None, None)
+        .await;
+    assert!(r.body.get("cluster").is_none(), "{}", r.body);
     assert!(!e.file().contains("cluster-catalog"));
     assert!(e.pipeline.tsig_keys().get(&key).is_none());
     let (status, _) = e
@@ -740,4 +760,69 @@ async fn the_primary_shares_dnssec_keys_with_the_cluster_token() {
         .await;
     assert_eq!(hb.body["dnssec_keys_hash"], r.body["hash"], "{}", hb.body);
     assert_ne!(r.body["hash"], empty.body["hash"]);
+}
+
+/// Pauses are part of the shared state: a secondary takes the primary's, and expiry needs no
+/// write.
+#[tokio::test(flavor = "multi_thread")]
+async fn pauses_move_between_nodes() {
+    use netronym_api::clustersync::{apply, gather, hash};
+    let a = Env::new(CONFIG).await;
+    let b = Env::new(
+        r#"listen = ["127.0.0.1:5301"]
+data_dir = "data"
+server_domain = "dns2.example"
+
+[filtering]
+hosts_files = []
+"#,
+    )
+    .await;
+    let (s, _) = a
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "Desk", "ids": ["192.0.2.50"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let h0 = hash(&gather(&a.client.state).await.unwrap());
+
+    a.call("POST", "/filtering/pause", Some(json!({"minutes": 10})))
+        .await;
+    let (s, _) = a
+        .call(
+            "POST",
+            "/filtering/clients/Desk/pause",
+            Some(json!({"minutes": 30})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let cfg = gather(&a.client.state).await.unwrap();
+    assert_ne!(hash(&cfg), h0);
+
+    let changed = apply(&b.client.state, cfg.clone()).await.unwrap();
+    assert_eq!(changed, ["filtering", "pauses", "users"]);
+    let (_, status) = b.call("GET", "/filtering", None).await;
+    assert!(status["paused_until"].is_string(), "{status}");
+    let (_, desk) = b.call("GET", "/filtering/clients/Desk", None).await;
+    assert!(desk["paused_until"].is_string(), "{desk}");
+    assert!(b.data_dir.join("pauses.json").exists());
+    assert!(apply(&b.client.state, cfg).await.unwrap().is_empty());
+
+    a.call("POST", "/filtering/pause", Some(json!({"minutes": 0})))
+        .await;
+    a.call(
+        "POST",
+        "/filtering/clients/Desk/pause",
+        Some(json!({"minutes": 0})),
+    )
+    .await;
+    let changed = apply(&b.client.state, gather(&a.client.state).await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(changed, ["pauses"]);
+    let (_, desk) = b.call("GET", "/filtering/clients/Desk", None).await;
+    assert!(desk.get("paused_until").is_none());
+    assert!(!b.data_dir.join("pauses.json").exists());
 }

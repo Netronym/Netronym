@@ -722,11 +722,37 @@ export interface paths {
         };
         /** One persistent client. */
         get: operations["get_client"];
-        /** Replaces a persistent client. */
+        /** Replaces a persistent client. A new name keeps its pause. */
         put: operations["put_client"];
         post?: never;
-        /** Removes a persistent client. */
+        /** Removes a persistent client. Its pause ends. */
         delete: operations["delete_client"];
+        options?: never;
+        head?: never;
+        /**
+         * Changes some fields of a persistent client with a JSON merge patch (RFC 7386): objects
+         *     merge, `null` removes a field (inherit), other values replace. `paused_until` is ignored.
+         *     With `If-Match`, refused with 412 when the client changed since it was read.
+         */
+        patch: operations["patch_client"];
+        trace?: never;
+    };
+    "/filtering/clients/{name}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pauses protection for a persistent client (rules, blocked services and safe search; rewrites
+         *     and hosts files keep answering), or resumes it with 0 minutes. Saved and cluster-wide, like
+         *     the global pause.
+         */
+        post: operations["pause_client"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -767,7 +793,12 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Changes some of the global settings with a JSON merge patch (RFC 7386): objects merge, `null`
+         *     removes a setting (inherit the default), other values replace. With `If-Match`, refused with
+         *     412 when the settings changed since they were read.
+         */
+        patch: operations["patch_global"];
         trace?: never;
     };
     "/filtering/groups": {
@@ -797,11 +828,37 @@ export interface paths {
         };
         /** One group. */
         get: operations["get_group"];
-        /** Replaces a group. A new name is followed by the clients assigned to it. */
+        /** Replaces a group. A new name is followed by the clients assigned to it and by its pause. */
         put: operations["put_group"];
         post?: never;
-        /** Removes a group; refused while clients are assigned to it. */
+        /** Removes a group; refused while clients are assigned to it. Its pause ends. */
         delete: operations["delete_group"];
+        options?: never;
+        head?: never;
+        /**
+         * Changes some fields of a group with a JSON merge patch (RFC 7386): objects merge, `null`
+         *     removes a field (inherit), other values replace. `paused_until` is ignored. With `If-Match`,
+         *     refused with 412 when the group changed since it was read.
+         */
+        patch: operations["patch_group"];
+        trace?: never;
+    };
+    "/filtering/groups/{name}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pauses protection for a group (its members, and the unconfigured devices and clients without
+         *     a group on its networks): rules, blocked services and safe search stop; rewrites and hosts
+         *     files keep answering. `minutes` 0 resumes. Saved and cluster-wide, like the global pause.
+         */
+        post: operations["pause_group"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -891,7 +948,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Pauses protection for a while, or resumes it. Not saved: a restart resumes protection. */
+        /**
+         * Pauses protection for everyone for a while, or resumes it. Saved: survives a restart; in a
+         *     cluster it applies on every node.
+         */
         post: operations["pause_protection"];
         delete?: never;
         options?: never;
@@ -2322,9 +2382,16 @@ export interface components {
             cname?: string | null;
             /** @description The group whose settings apply. */
             group?: string | null;
+            paused_by?: null | components["schemas"]["PausedBy"];
+            /**
+             * Format: date-time
+             * @description When the pause ends, for `paused`.
+             */
+            paused_until?: string | null;
             /**
              * @description `not_filtered`, `allow_list`, `block_list`, `rewritten_rule`, `rewritten`,
-             *     `rewritten_hosts`, `blocked_service`, `safe_search`.
+             *     `rewritten_hosts`, `blocked_service`, `safe_search`, `paused` (a pause lets through what
+             *     would be blocked).
              */
             reason: string;
             /** @description A `$dnsrewrite` answer: response code and records. */
@@ -2375,6 +2442,12 @@ export interface components {
             ids: string[];
             /** @description Unique name; also what `$client` rules can name. */
             name: string;
+            /**
+             * Format: date-time
+             * @description While paused: when the pause ends (RFC 3339, UTC). Read-only: filled in API answers from
+             *     the pause table, ignored when read (API bodies, netronym.toml). Not part of the ETag.
+             */
+            readonly paused_until?: string | null;
             /** @description Tags for `$ctag` rules (besides the group's). */
             tags?: string[];
         };
@@ -2598,6 +2671,14 @@ export interface components {
             /** @description The filter lists that apply. */
             lists: number[];
             nxdomain_override: boolean;
+            /** @description A pause stops blocking for this level now (its own, its group's or everyone's). */
+            paused: boolean;
+            paused_by?: null | components["schemas"]["PausedBy"];
+            /**
+             * Format: date-time
+             * @description When that pause ends (the one that ends last).
+             */
+            paused_until?: string | null;
             query_log: boolean;
             rebinding_protection: boolean;
             safe_search: components["schemas"]["SafeSearch"];
@@ -2615,7 +2696,7 @@ export interface components {
         ErrorDetail: {
             /**
              * @description Stable, machine-readable: `bad_request`, `unauthorized`, `forbidden`, `not_found`,
-             *     `conflict`, `too_many_attempts`, `unavailable`, `internal`.
+             *     `conflict`, `precondition_failed`, `too_many_attempts`, `unavailable`, `internal`.
              */
             code: string;
             /** @description For people. */
@@ -2732,6 +2813,12 @@ export interface components {
             name: string;
             /** @description Networks whose unconfigured clients belong to the group. */
             networks?: string[];
+            /**
+             * Format: date-time
+             * @description While paused: when the pause ends (RFC 3339, UTC). Read-only: filled in API answers from
+             *     the pause table, ignored when read (API bodies, netronym.toml). Not part of the ETag.
+             */
+            readonly paused_until?: string | null;
             /** @description Tags for `$ctag` rules, given to every member. */
             tags?: string[];
         };
@@ -3294,6 +3381,11 @@ export interface components {
              */
             minutes?: number | null;
         };
+        /**
+         * @description Which pause stops blocking.
+         * @enum {string}
+         */
+        PausedBy: "client" | "group" | "global";
         /** @description One point of a summary's series. */
         Point: {
             /** Format: int64 */
@@ -4043,6 +4135,9 @@ export interface components {
             router: string;
         };
         Status: {
+            cluster?: null | components["schemas"]["StatusCluster"];
+            /** @description This installation's id: generated once, kept in `<data_dir>/instance-id`. */
+            instance_id: string;
             /** @description Setup needs the code printed in the server log (requests from the server itself don't). */
             setup_code_required: boolean;
             /** @description No user exists yet: `POST /setup` creates the first administrator. */
@@ -4051,6 +4146,15 @@ export interface components {
             sso: boolean;
             /** @description Netronym's version. */
             version: string;
+        };
+        /** @description The cluster a node belongs to. */
+        StatusCluster: {
+            /** @description The same on every node of the cluster. */
+            id: string;
+            /** @description The cluster domain. */
+            name: string;
+            /** @description This node's role. */
+            role: components["schemas"]["NodeRole"];
         };
         /** @description Counters over a span, with a series and the top lists. */
         Summary: {
@@ -6989,6 +7093,7 @@ export interface operations {
         responses: {
             201: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7042,6 +7147,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7069,7 +7175,10 @@ export interface operations {
     put_client: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description An ETag from a GET: refused with 412 when the client changed since. Absent: no check. */
+                "If-Match"?: string | null;
+            };
             path: {
                 name: string;
             };
@@ -7083,6 +7192,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7129,6 +7239,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     delete_client: {
@@ -7147,6 +7265,134 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    patch_client: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An ETag from a GET: refused with 412 when the client changed since. Absent: no check. */
+                "If-Match"?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description For example {"filtering": false, "safe_search": null} */
+        requestBody: {
+            content: {
+                "application/merge-patch+json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientConfig"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    pause_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientConfig"];
+                };
             };
             401: {
                 headers: {
@@ -7228,6 +7474,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7247,7 +7494,10 @@ export interface operations {
     put_global: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description An ETag from a GET: refused with 412 when the settings changed since. Absent: no check. */
+                "If-Match"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -7259,6 +7509,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7282,6 +7533,74 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    patch_global: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An ETag from a GET: refused with 412 when the settings changed since. Absent: no check. */
+                "If-Match"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description For example {"blocked_services": {"ids": ["tiktok"]}, "safe_search": null} */
+        requestBody: {
+            content: {
+                "application/merge-patch+json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Policy"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7333,6 +7652,7 @@ export interface operations {
         responses: {
             201: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7386,6 +7706,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7413,7 +7734,10 @@ export interface operations {
     put_group: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description An ETag from a GET: refused with 412 when the group changed since. Absent: no check. */
+                "If-Match"?: string | null;
+            };
             path: {
                 name: string;
             };
@@ -7427,6 +7751,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7466,6 +7791,14 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7518,6 +7851,134 @@ export interface operations {
             };
             /** @description Clients are assigned to the group */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    patch_group: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An ETag from a GET: refused with 412 when the group changed since. Absent: no check. */
+                "If-Match"?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description For example {"filtering": false, "safe_search": null} */
+        requestBody: {
+            content: {
+                "application/merge-patch+json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupConfig"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    pause_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupConfig"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

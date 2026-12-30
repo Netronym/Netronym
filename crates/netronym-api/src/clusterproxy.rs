@@ -8,6 +8,7 @@
 //! account's password, two-factor and API tokens, deleting API tokens, the shared keys of
 //! `PATCH /settings` (the rest applies here), new primary and forwarder zones and changes to
 //! the cluster's zones. On the primary, the same changes tell the secondaries to sync.
+//! `If-Match` goes to the primary and the answer's `ETag` comes back.
 
 use std::sync::Arc;
 
@@ -131,7 +132,29 @@ fn reply_response(r: client::Reply) -> Response {
     {
         resp.headers_mut().insert(header::CONTENT_TYPE, ct);
     }
+    if let Some(tag) = r.etag.and_then(|t| header::HeaderValue::from_str(&t).ok()) {
+        resp.headers_mut().insert(header::ETAG, tag);
+    }
     resp
+}
+
+/// The headers sent to the primary: the cluster token, the user, and the request's `If-Match`.
+fn forwarded_headers(
+    parts: &axum::http::request::Parts,
+    token: String,
+    user: &str,
+) -> Vec<(&'static str, String)> {
+    let mut headers = vec![(TOKEN_HEADER, token), (USER_HEADER, user.to_string())];
+    let if_match: Vec<&str> = parts
+        .headers
+        .get_all(header::IF_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    if !if_match.is_empty() {
+        headers.push(("if-match", if_match.join(", ")));
+    }
+    headers
 }
 
 /// Sends the request to the primary on behalf of `username`.
@@ -158,10 +181,7 @@ async fn forward(
         method: parts.method.as_str(),
         base: &primary.url,
         path,
-        headers: vec![
-            (TOKEN_HEADER, cs.token.clone()),
-            (USER_HEADER, username.to_string()),
-        ],
+        headers: forwarded_headers(parts, cs.token.clone(), username),
         body: (!body.is_empty()).then_some(body),
         content_type,
         pin: primary.certificate_sha256.as_deref(),
@@ -366,6 +386,31 @@ mod tests {
         ] {
             assert_eq!(is_shared_path(&m, p), shared, "{m} {p}");
         }
+    }
+
+    #[test]
+    fn if_match_goes_to_the_primary_and_the_etag_comes_back() {
+        let parts = |if_match: Option<&str>| {
+            let mut req = axum::http::Request::builder().method("PUT").uri("/x");
+            if let Some(v) = if_match {
+                req = req.header(header::IF_MATCH, v);
+            }
+            req.body(()).unwrap().into_parts().0
+        };
+        let with = forwarded_headers(&parts(Some("\"a\"")), "tok".into(), "bob");
+        assert!(with.contains(&("if-match", "\"a\"".to_string())));
+        assert!(with.contains(&(USER_HEADER, "bob".to_string())));
+        let without = forwarded_headers(&parts(None), "tok".into(), "bob");
+        assert!(without.iter().all(|(k, _)| *k != "if-match"));
+
+        let r = reply_response(client::Reply {
+            status: 200,
+            content_type: Some("application/json".into()),
+            etag: Some("\"x\"".into()),
+            body: Vec::new(),
+            certificate_sha256: String::new(),
+        });
+        assert_eq!(r.headers().get(header::ETAG).unwrap(), "\"x\"");
     }
 
     #[test]

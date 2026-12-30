@@ -12,6 +12,7 @@ import { useAuth } from "../auth";
 import { showError, when } from "../components/util";
 import { NodeSelect } from "../components/NodeSelect";
 import { PageHeader } from "../components/PageHeader";
+import { PAUSE_CHOICES } from "../components/pause";
 
 export function useFilteringStatus() {
   return useQuery({ queryKey: ["filtering"], queryFn: () => unwrap(api.GET("/filtering")) });
@@ -65,14 +66,9 @@ export function ProtectionCard() {
                 </Button>
               </Menu.Target>
               <Menu.Dropdown>
-                {[
-                  [10, t("10 minutes")],
-                  [60, t("1 hour")],
-                  [480, t("8 hours")],
-                  [1440, t("24 hours")],
-                ].map(([m, label]) => (
-                  <Menu.Item key={m} onClick={() => pause.mutate(m as number)}>
-                    {label}
+                {PAUSE_CHOICES.map(([m, label]) => (
+                  <Menu.Item key={m} onClick={() => pause.mutate(m)}>
+                    {t(label)}
                   </Menu.Item>
                 ))}
               </Menu.Dropdown>

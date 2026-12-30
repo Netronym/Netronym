@@ -1,7 +1,8 @@
 //! What a cluster shares besides zones, and keeping secondaries in step with the primary.
 //!
 //! Shared: the DNS settings in [`SHARED_KEYS`] (and the block page's texts), `[filtering]`,
-//! users, roles, per-zone access and API tokens. Everything else in `netronym.toml` (listeners,
+//! timed pauses of protection (for everyone, groups and clients), users, roles, per-zone access
+//! and API tokens. Everything else in `netronym.toml` (listeners,
 //! TLS, the web service, DHCP, notifications, log folders, TSIG keys, zone defaults) stays each
 //! node's own, and so do the GeoIP and DNSBL files: only the settings of the record types
 //! (`[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`) are shared. They are read
@@ -55,6 +56,8 @@ pub const NODE_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct SharedConfig {
     pub settings: serde_json::Map<String, Value>,
     pub filtering: Value,
+    #[serde(default)]
+    pub pauses: netronym_filter::Pauses,
     pub auth: SharedAuth,
 }
 
@@ -93,6 +96,8 @@ pub async fn gather(state: &ApiState) -> ApiResult<SharedConfig> {
     Ok(SharedConfig {
         settings,
         filtering,
+        // Ended pauses included: the hash only changes when the primary writes.
+        pauses: server.filters.pauses(),
         auth: state.auth.export_shared(),
     })
 }
@@ -193,6 +198,9 @@ pub async fn apply(state: &ApiState, c: SharedConfig) -> ApiResult<Vec<&'static 
         .map_err(edit_err)?;
     if filtering_changed {
         changed.push("filtering");
+    }
+    if server.filters.replace_pauses(c.pauses).map_err(internal)? {
+        changed.push("pauses");
     }
     if state.auth.import_shared(c.auth).map_err(internal)? {
         changed.push("users");

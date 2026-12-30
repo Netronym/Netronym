@@ -106,7 +106,7 @@ test("rewrites, groups and clients", async ({ page }) => {
   await ids.fill("198.51.100.7");
   await ids.press("Enter");
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(main.getByRole("cell", { name: "Tablet" })).toBeVisible();
+  await expect(main.getByRole("cell", { name: "Tablet", exact: true })).toBeVisible();
   await expect(main.getByRole("heading", { name: "Seen on the network" })).toBeVisible();
 
   // The group's rule applies to the client; others are not filtered.
@@ -133,6 +133,72 @@ test("rewrites, groups and clients", async ({ page }) => {
   await page.getByLabel("Client address").fill("198.51.100.7");
   await page.getByRole("button", { name: "Check" }).click();
   await expect(page.getByText("Not filtered")).toBeVisible();
+});
+
+test("pause a group and a client; edits made elsewhere meanwhile are kept", async ({ page }) => {
+  await login(page);
+  const api = "/api/v1/filtering";
+  expect((await page.request.post(`${api}/groups`, { data: { name: "e2e-pause", networks: ["203.0.113.0/24"], rules: ["||paused.e2e.test^"] } })).status()).toBe(201);
+  expect((await page.request.post(`${api}/clients`, { data: { name: "Pause Tablet", ids: ["203.0.113.5"], group: "e2e-pause" } })).status()).toBe(201);
+  const main = page.getByRole("main");
+  const check = async (client: string, verdict: string) => {
+    await page.getByRole("link", { name: "Check a name" }).click();
+    await page.getByLabel("Domain name").fill("paused.e2e.test");
+    await page.getByLabel("Client address").fill(client);
+    await page.getByRole("button", { name: "Check" }).click();
+    await expect(page.getByText(verdict, { exact: true })).toBeVisible();
+  };
+
+  // A client: pause for an hour, the checker says so, resume.
+  await page.getByRole("link", { name: "Clients" }).click();
+  await main.getByRole("button", { name: "Pause Pause Tablet" }).click();
+  await page.getByRole("menuitem", { name: "1 hour" }).click();
+  await expect(main.getByTestId("paused")).toHaveCount(1);
+  await check("203.0.113.5", "Not filtered: protection paused");
+  await page.getByRole("link", { name: "Clients" }).click();
+  await main.getByRole("button", { name: "Resume Pause Tablet" }).click();
+  await expect(main.getByTestId("paused")).toHaveCount(0);
+  await check("203.0.113.5", "Blocked by a rule");
+
+  // A group: its card, a device on its network, and its clients' rows.
+  await page.getByRole("link", { name: "Groups" }).click();
+  await main.getByRole("button", { name: "Pause e2e-pause" }).click();
+  await page.getByRole("menuitem", { name: "10 minutes" }).click();
+  await expect(main.getByTestId("paused")).toHaveCount(1);
+  await check("203.0.113.9", "Not filtered: protection paused");
+  await page.getByRole("link", { name: "Clients" }).click();
+  await expect(main.getByText("paused through group e2e-pause")).toBeVisible();
+  await page.getByRole("link", { name: "Groups" }).click();
+  await main.getByRole("button", { name: "Resume e2e-pause" }).click();
+  await expect(main.getByTestId("paused")).toHaveCount(0);
+
+  // A change made elsewhere to other fields is kept (the UI sends only what it changed).
+  const card = main.locator(".mantine-Card-root").filter({ hasText: "e2e-pause" });
+  const dialog = page.getByRole("dialog");
+  await card.getByRole("button", { name: "Edit" }).click();
+  await dialog.getByRole("textbox", { name: "Comment" }).fill("from the UI");
+  expect((await page.request.patch(`${api}/groups/e2e-pause`, { data: { safe_search: { enabled: true } } })).status()).toBe(200);
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved").last()).toBeVisible();
+  let group = await (await page.request.get(`${api}/groups/e2e-pause`)).json();
+  expect(group.comment).toBe("from the UI");
+  expect(group.safe_search.enabled).toBe(true);
+
+  // The same field changed elsewhere: a warning, the user's text kept for another try.
+  await card.getByRole("button", { name: "Edit" }).click();
+  await dialog.getByRole("textbox", { name: "Comment" }).fill("mine");
+  expect((await page.request.patch(`${api}/groups/e2e-pause`, { data: { comment: "theirs" } })).status()).toBe(200);
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Changed elsewhere", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("textbox", { name: "Comment" })).toHaveValue("mine");
+  expect((await (await page.request.get(`${api}/groups/e2e-pause`)).json()).comment).toBe("theirs");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved").last()).toBeVisible();
+  group = await (await page.request.get(`${api}/groups/e2e-pause`)).json();
+  expect(group.comment).toBe("mine");
+
+  expect((await page.request.delete(`${api}/clients/Pause%20Tablet`)).status()).toBe(204);
+  expect((await page.request.delete(`${api}/groups/e2e-pause`)).status()).toBe(204);
 });
 
 test("blocked services, pause, dark mode, API token, logout", async ({ page }) => {

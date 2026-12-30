@@ -322,9 +322,50 @@ async fn openapi_document_is_current() {
         "/session/password",
         "/session/tokens",
         "/session/tokens/{id}",
+        "/filtering/clients/{name}/pause",
+        "/filtering/groups/{name}/pause",
     ] {
         assert!(r.body["paths"].get(p).is_some(), "{p} documented");
     }
+}
+
+async fn id(c: &Client) -> String {
+    let r = c.send(REMOTE, "GET", "/status", None, None).await;
+    r.body["instance_id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn status_has_a_stable_instance_id() {
+    let c = Client::new();
+    let first = id(&c).await;
+    assert_eq!((first.len(), &first[14..15]), (36, "4"));
+    assert_eq!(id(&c).await, first);
+    let saved = std::fs::read_to_string(c.dir.path().join(netronym_api::INSTANCE_ID_FILE)).unwrap();
+    assert_eq!(saved, format!("{first}\n"));
+    assert!(
+        c.send(REMOTE, "GET", "/status", None, None)
+            .await
+            .body
+            .get("cluster")
+            .is_none()
+    );
+
+    // The same folder, opened again (a restart).
+    let again = Client::with_state(
+        tempfile::tempdir().unwrap(),
+        Arc::new(ApiState::open(c.dir.path()).unwrap()),
+    );
+    assert_eq!(id(&again).await, first);
+    // Another installation has its own; a broken file is replaced.
+    assert_ne!(id(&Client::new()).await, first);
+    std::fs::write(c.dir.path().join(netronym_api::INSTANCE_ID_FILE), "garbage").unwrap();
+    let repaired = Client::with_state(
+        tempfile::tempdir().unwrap(),
+        Arc::new(ApiState::open(c.dir.path()).unwrap()),
+    );
+    let new = id(&repaired).await;
+    assert_ne!(new, first);
+    assert_eq!(new.len(), 36);
 }
 
 fn plain(addrs: &[SocketAddr]) -> netronym_api::WebListeners {

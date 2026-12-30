@@ -42,9 +42,27 @@ pub struct ClientConfig {
     /// A note for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// While paused: when the pause ends (RFC 3339, UTC). Read-only: filled in API answers from
+    /// the pause table, ignored when read (API bodies, netronym.toml). Not part of the ETag.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_only"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(value_type = Option<String>, format = DateTime, read_only)
+    )]
+    pub paused_until: Option<jiff::Timestamp>,
     /// The client's own settings, over its group's.
     #[serde(flatten)]
     pub policy: Policy,
+}
+
+/// Accepts any value and keeps nothing (read-only fields sent back by clients).
+fn read_only<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<jiff::Timestamp>, D::Error> {
+    serde::de::IgnoredAny::deserialize(d)?;
+    Ok(None)
 }
 
 fn yes() -> bool {
@@ -74,6 +92,18 @@ pub struct GroupConfig {
     /// A note for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// While paused: when the pause ends (RFC 3339, UTC). Read-only: filled in API answers from
+    /// the pause table, ignored when read (API bodies, netronym.toml). Not part of the ETag.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_only"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(value_type = Option<String>, format = DateTime, read_only)
+    )]
+    pub paused_until: Option<jiff::Timestamp>,
     /// The group's settings, over the global ones.
     #[serde(flatten)]
     pub policy: Policy,
@@ -562,5 +592,24 @@ mod tests {
         assert_eq!(r.name(ip), Some(("from-hosts", RuntimeSource::HostsFile)));
         r.clear_source(RuntimeSource::HostsFile);
         assert_eq!(r.name(ip).map(|n| n.0), Some("host.lan"));
+    }
+
+    #[test]
+    fn paused_until_is_read_and_ignored() {
+        for v in [r#""2026-12-30T00:00:00Z""#, "null"] {
+            let c: ClientConfig =
+                serde_json::from_str(&format!(r#"{{"name":"a","ids":[],"paused_until":{v}}}"#))
+                    .unwrap();
+            assert_eq!(c.paused_until, None);
+            let g: GroupConfig =
+                serde_json::from_str(&format!(r#"{{"name":"a","paused_until":{v}}}"#)).unwrap();
+            assert_eq!(g.paused_until, None);
+        }
+        assert!(
+            serde_json::from_str::<ClientConfig>(r#"{"name":"a","ids":[],"bogus":1}"#).is_err()
+        );
+        let c: ClientConfig =
+            toml::from_str("name = \"a\"\nids = []\npaused_until = \"x\"\n").unwrap();
+        assert!(!toml::to_string(&c).unwrap().contains("paused_until"));
     }
 }

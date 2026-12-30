@@ -35,7 +35,7 @@ interface later need a restart.
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `listen` | list of addresses | `["0.0.0.0:53", "[::]:53"]` | Addresses to serve plain DNS on, UDP and TCP on each. `[]` serves encrypted DNS only, when one of the encrypted listeners is set (`netronymd healthcheck` needs a plain listener). |
-| `data_dir` | string (path) | `"/var/lib/netronym"` | Server state: the zone store (`<data_dir>/zones`), filter lists, query log, cache file, DHCP leases, users. |
+| `data_dir` | string (path) | `"/var/lib/netronym"` | Server state: the zone store (`<data_dir>/zones`), filter lists, query log, cache file, DHCP leases, users, pauses (`pauses.json`), the instance id (`instance-id`). |
 | `server_domain` | string | none | The server's own domain name, used as the SOA MNAME of zones it creates and as the default TLS server name. Unset: the host name in lower case, or `dns-server-1` when that is not a valid domain name. |
 | `udp_payload_size` | integer | `1232` | EDNS UDP payload size advertised and used. At least 512. |
 | `tcp_receive_timeout_ms` | integer | `10000` | Idle time allowed between requests on a TCP connection, milliseconds. |
@@ -761,6 +761,45 @@ protection is on.
 
 Downloads are cleaned (comments dropped, HTML and binary data refused) and kept in
 `<data_dir>/filters/`. A list that fails to refresh keeps its previous copy.
+
+### Pauses
+
+Protection can be paused for a while: for everyone (`POST /api/v1/filtering/pause`), for one
+group or for one persistent client
+(`POST /api/v1/filtering/{groups|clients}/{name}/pause` with `{"minutes": N}`). `0` resumes at
+once (resuming something that is not paused is fine); at most 525600 minutes. All need Filtering
+Modify; the web UI's Groups and Clients pages and the MCP tool `pause_protection` do the same.
+
+- A pause turns off what the global pause turns off for the clients it covers: filter lists and
+  custom rules, blocked services and safe search. `$dnsrewrite` rules, the rewrite table and
+  hosts files keep answering, and so do the response features (DNS64, rebinding protection,
+  AAAA filtering, NXDOMAIN override).
+- A client is paused when its own pause, its group's pause or the pause for everyone is running.
+  Its group is the one it names or, for a client without a group and for devices that are not
+  configured, the group whose network the request comes from.
+- Pauses are kept in `<data_dir>/pauses.json`, not in `netronym.toml`: pausing does not reload the
+  rules or touch the configuration file. They **survive a restart** (the pause for everyone too),
+  and end by themselves: the end time is compared with the clock at each query, nothing needs to
+  call the API.
+- Clients and groups show a running pause as the read-only `paused_until` (RFC 3339, UTC);
+  it is ignored when sent back in a `PUT` or `PATCH` and when written in `netronym.toml`.
+  `GET /api/v1/filtering/effective` has `paused`, `paused_until` and `paused_by` (`client`, `group`
+  or `global`), and `GET /api/v1/filtering/check` answers `reason: "paused"` when a pause lets
+  through a name that would be blocked (the query log still says "not filtered").
+- Renaming a group or client keeps its pause; deleting it ends the pause.
+- In a cluster the pauses are shared like the filtering settings: a pause sent to any node is
+  saved on the primary and applied on every node. Each node compares with its own clock, so keep
+  the clocks in sync (NTP).
+
+### Concurrent changes (API)
+
+`GET /api/v1/filtering/clients/{name}`, `/groups/{name}` and `/global` answer with an `ETag`
+(it does not change when a pause starts or ends). `PUT` and `PATCH` on them accept `If-Match`:
+when the object changed since that tag was read the answer is `412` and nothing changes; without
+`If-Match` the change is made as before. `PATCH` takes a JSON merge patch (RFC 7386,
+`application/merge-patch+json`): objects merge, `null` removes a setting, other values replace,
+so `{"filtering": false}` changes one setting and nothing else. The web UI saves only what you
+changed and warns when the same fields changed elsewhere in the meantime.
 
 `[[filtering.filter_list]]`:
 

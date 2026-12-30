@@ -287,7 +287,7 @@ enabled = false
     let meta = service.store().meta(1).unwrap();
     assert!(meta.error.is_some() && meta.rule_lines == 2);
 
-    // A protection pause survives a rebuild; a fresh service loads the copies, unpaused.
+    // Pauses survive a rebuild (in memory), and when saved, a restart.
     let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
     service.current().pause_protection(Some(until));
     service.rebuild();
@@ -295,9 +295,31 @@ enabled = false
         service.current().paused_until().map(|t| t.as_second()),
         Some(until.as_second())
     );
+    service.current().pause_protection(None);
+    let until2 = until + jiff::SignedDuration::from_mins(5);
+    service.set_pause(PauseTarget::Global, Some(until)).unwrap();
+    service
+        .set_pause(PauseTarget::Client("Tablet"), Some(until2))
+        .unwrap();
+    let pauses_file = dir.path().join("pauses.json");
+    assert!(pauses_file.exists());
     let fresh =
         FilterService::new(dir.path(), service.section(), netronym_proto::Name::root()).unwrap();
-    assert!(fresh.current().paused_until().is_none() && blocked(&fresh, "other.example"));
+    assert_eq!(
+        fresh.current().paused_until().map(|t| t.as_second()),
+        Some(until.as_second())
+    );
+    assert_eq!(
+        fresh.pauses().clients["Tablet"].as_second(),
+        until2.as_second()
+    );
+    assert!(!blocked(&fresh, "other.example"));
+    fresh.set_pause(PauseTarget::Global, None).unwrap();
+    assert!(blocked(&fresh, "other.example"));
+    fresh
+        .set_pause(PauseTarget::Client("tablet"), None)
+        .unwrap();
+    assert!(!pauses_file.exists());
 
     // A changed URL starts over without the old validators.
     let mut moved = service.section();
@@ -356,5 +378,77 @@ rewrites = [{ domain = "nas.lan", answer = "192.168.1.10" }, { domain = "*.lan",
         f.decide(eff, &info, "use-application-dns.net", Rtype::A, now)
             .reason,
         Reason::NotFiltered
+    );
+}
+
+fn plain_service(dir: &Path) -> FilterService {
+    FilterService::new(
+        dir,
+        section("[filtering]\nhosts_files = []"),
+        netronym_proto::Name::root(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn pauses_file_problems_do_not_stop_the_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pauses.json");
+    std::fs::write(&file, "not json").unwrap();
+    assert!(plain_service(dir.path()).pauses().is_empty());
+    let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    std::fs::write(
+        &file,
+        format!(r#"{{"clients":{{"Old":"2020-01-01T00:00:00Z","New":"{later}"}}}}"#),
+    )
+    .unwrap();
+    let pauses = plain_service(dir.path()).pauses();
+    assert_eq!(pauses.clients.keys().collect::<Vec<_>>(), ["New"]);
+}
+
+#[test]
+fn replace_pauses_reports_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = plain_service(dir.path());
+    let file = dir.path().join("pauses.json");
+    let mut p = Pauses::default();
+    assert!(!service.replace_pauses(p.clone()).unwrap());
+    assert!(!file.exists());
+    p.set(
+        PauseTarget::Group("Kids"),
+        Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)),
+    );
+    assert!(service.replace_pauses(p.clone()).unwrap());
+    assert!(file.exists());
+    let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert!(!service.replace_pauses(p).unwrap());
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        written
+    );
+    assert!(service.replace_pauses(Pauses::default()).unwrap());
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_reconfiguration_keeps_client_pauses() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = plain_service(dir.path());
+    let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    service
+        .set_pause(PauseTarget::Client("Tablet"), Some(until))
+        .unwrap();
+    service
+        .rename_pause(PauseTarget::Client("Tablet"), "Pad")
+        .unwrap();
+    let mut changed = service.section();
+    changed.config.global.rules = vec!["||x.example^".into()];
+    assert!(service.reconfigure(changed).unwrap());
+    let kept = service.current().pauses().get();
+    assert_eq!(kept.clients.keys().collect::<Vec<_>>(), ["Pad"]);
+    assert!(
+        service
+            .pause_until(PauseTarget::Client("pad"), jiff::Timestamp::now())
+            .is_some()
     );
 }

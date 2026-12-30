@@ -440,22 +440,32 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "pause_protection",
         title: "Pause protection",
-        description: "Pauses blocking for some minutes (0 resumes at once).",
+        description: "Pauses blocking for some minutes (0 resumes at once): for everyone, or only for one group or persistent client.",
         section: Section::Filtering,
         access: Access::Modify,
         read_only: false,
         destructive: false,
         schema: || {
             schema(
-                json!({"minutes": {"type": "integer", "minimum": 0, "maximum": 1440}}),
+                json!({
+                    "minutes": {"type": "integer", "minimum": 0, "maximum": 1440},
+                    "client": {"type": "string", "description": "A persistent client's name"},
+                    "group": {"type": "string", "description": "A group's name"},
+                }),
                 &["minutes"],
             )
         },
         plan: |a| {
             let m = int(a, "minutes")?.ok_or("minutes is required")?;
+            let path = match (text(a, "client"), text(a, "group")) {
+                (Some(_), Some(_)) => return Err("give a client or a group, not both".into()),
+                (Some(c), None) => format!("/filtering/clients/{}/pause", path_part(&c)),
+                (None, Some(g)) => format!("/filtering/groups/{}/pause", path_part(&g)),
+                (None, None) => "/filtering/pause".to_string(),
+            };
             Ok(vec![(
                 "",
-                ApiCall::with(Method::POST, "/filtering/pause", json!({"minutes": m})),
+                ApiCall::with(Method::POST, path, json!({"minutes": m})),
             )])
         },
     },

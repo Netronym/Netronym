@@ -25,6 +25,7 @@ pub mod filtering;
 pub mod hosts;
 pub mod listfile;
 mod pattern;
+pub mod pause;
 pub mod policy;
 pub mod rewrite;
 pub mod rewrites;
@@ -59,6 +60,7 @@ pub use clients::{
 pub use engine::{Engine, EngineStats, ListSet, MatchResult, Request, TracedRule};
 pub use filtering::{Effective, Filtering, FilteringConfig, ListContent, ListKind};
 pub use hosts::HostsTable;
+pub use pause::{Pause, PauseTable, PauseTarget, PausedBy, Pauses};
 pub use policy::{BlockedServices, BlockingMode, Policy};
 pub use rewrite::DnsRewrite;
 pub use rule::{HostRule, ListId, NetworkRule, Rule, RuleError};

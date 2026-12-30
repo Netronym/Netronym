@@ -64,6 +64,16 @@ pub struct ClusterState {
 }
 
 impl ClusterState {
+    /// The cluster's id: the same on every node, stable across promotion and restarts (derived
+    /// from the domain and the creation time, which joining nodes copy).
+    pub fn id(&self) -> String {
+        let text = format!("netronym-cluster\n{}\n{}", self.domain, self.created);
+        let d = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+        let mut b = [0u8; 16];
+        b.copy_from_slice(&d.as_ref()[..16]);
+        uuid(b, 8)
+    }
+
     pub fn self_node(&self) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == self.self_id)
     }
@@ -111,6 +121,21 @@ impl ClusterState {
 /// `cluster-catalog.<domain>`.
 pub fn catalog_name(domain: &str) -> String {
     format!("cluster-catalog.{}", domain.trim_end_matches('.'))
+}
+
+/// 16 bytes as an RFC 9562 UUID string with the given version (4: random, 8: custom).
+pub fn uuid(mut b: [u8; 16], version: u8) -> String {
+    b[6] = (b[6] & 0x0f) | (version << 4);
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex = data_encoding::HEXLOWER.encode(&b);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 fn random_bytes(buf: &mut [u8]) {
@@ -263,6 +288,35 @@ mod tests {
             config_interval_secs: CONFIG_INTERVAL_SECS,
             created: 1,
         }
+    }
+
+    #[test]
+    fn uuid_format() {
+        let u = uuid([0xff; 16], 4);
+        assert_eq!(u.len(), 36);
+        for i in [8, 13, 18, 23] {
+            assert_eq!(&u[i..=i], "-");
+        }
+        assert_eq!(&u[14..15], "4");
+        assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"));
+        assert_eq!(&uuid([0; 16], 8)[14..15], "8");
+    }
+
+    #[test]
+    fn the_cluster_id_is_shared_by_every_node() {
+        let a = state();
+        let mut b = a.clone();
+        b.self_id = 9;
+        b.token = new_token();
+        b.nodes.pop();
+        assert_eq!(a.id(), b.id());
+        assert_eq!(&a.id()[14..15], "8");
+        let mut c = a.clone();
+        c.created = 2;
+        assert_ne!(a.id(), c.id());
+        let mut d = a.clone();
+        d.domain = "other.example".into();
+        assert_ne!(a.id(), d.id());
     }
 
     #[test]

@@ -6,13 +6,14 @@
 //!
 //! 1. the DNS rewrite table, then hosts files, then the rules (allowlists, block lists and
 //!    custom rules), when filtering is on;
-//! 2. blocked services, then safe search, when protection is on.
+//! 2. blocked services, then safe search, when protection is on and no pause covers the client
+//!    (a pause for everyone, for the client's group or for the client; see [`crate::pause`]).
 //!
 //! Effective settings are resolved once per client and group when the configuration loads.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use netronym_proto::Rtype;
@@ -25,6 +26,7 @@ use crate::clients::{ClientConfig, ClientIndex, ClientInfo, GroupConfig, validat
 use crate::engine::{Engine, ListSet, Request};
 use crate::features::{Dns64, FilterAaaa, NxdomainOverride, Rebinding};
 use crate::hosts::{HostsAnswer, HostsTable};
+use crate::pause::{Pause, PauseTable, PauseTarget};
 use crate::policy::{BlockingMode, DEFAULT_BLOCKED_TTL, Policy};
 use crate::rewrites::Rewrites;
 use crate::rule::ListId;
@@ -159,8 +161,8 @@ pub struct Filtering {
     /// index), used when the request comes from that group's networks. Empty otherwise.
     client_in_group: Vec<Vec<Effective>>,
     protection: bool,
-    /// Unix seconds until which protection is paused; 0: not paused.
-    paused_until: AtomicI64,
+    /// Timed pauses; the server shares one table across rebuilds.
+    pauses: Arc<PauseTable>,
 }
 
 impl Filtering {
@@ -283,7 +285,7 @@ impl Filtering {
             clients,
             client_in_group,
             protection: config.protection,
-            paused_until: AtomicI64::new(0),
+            pauses: Arc::new(PauseTable::default()),
         })
     }
 
@@ -365,23 +367,48 @@ impl Filtering {
         self.hosts.name_of(ip)
     }
 
-    /// Pauses protection until `until` (`None` resumes it).
+    /// Uses `pauses` (shared by every rebuild of the service) instead of an empty table.
+    pub fn with_pauses(mut self, pauses: Arc<PauseTable>) -> Filtering {
+        self.pauses = pauses;
+        self
+    }
+
+    /// The timed pauses.
+    pub fn pauses(&self) -> &PauseTable {
+        &self.pauses
+    }
+
+    /// Pauses protection for everyone until `until` (`None` resumes it). In memory only (tests,
+    /// in-process tools); the server saves pauses through `FilterService::set_pause`.
     pub fn pause_protection(&self, until: Option<Timestamp>) {
-        self.paused_until
-            .store(until.map_or(0, |t| t.as_second().max(1)), Ordering::Relaxed);
+        self.pauses.update(|p| {
+            p.set(
+                PauseTarget::Global,
+                until.and_then(|t| Timestamp::from_second(t.as_second().max(1)).ok()),
+            )
+        });
     }
 
-    /// Until when protection is paused.
+    /// Until when protection is paused for everyone.
     pub fn paused_until(&self) -> Option<Timestamp> {
-        match self.paused_until.load(Ordering::Relaxed) {
-            0 => None,
-            s => Timestamp::from_second(s).ok(),
-        }
+        self.pauses.get().global
     }
 
-    /// Whether protection applies at `now`.
+    /// Whether protection applies at `now` (the global switch and the pause for everyone).
     pub fn protection_at(&self, now: Timestamp) -> bool {
-        self.protection && now.as_second() >= self.paused_until.load(Ordering::Relaxed)
+        self.protection && self.pauses.pause_of(None, None, now).is_none()
+    }
+
+    /// The pause that stops blocking for the client with settings `eff` at `now`: its own, its
+    /// group's or everyone's, whichever ends last.
+    pub fn pause_of(&self, eff: &Effective, now: Timestamp) -> Option<Pause> {
+        self.pauses
+            .pause_of(eff.client.as_deref(), eff.group.as_deref(), now)
+    }
+
+    /// Whether protection applies to the client with settings `eff` at `now`.
+    pub fn protection_for(&self, eff: &Effective, now: Timestamp) -> bool {
+        self.protection && self.pause_of(eff, now).is_none()
     }
 
     /// The rule engines (for statistics and checks).
@@ -398,11 +425,34 @@ impl Filtering {
         qtype: Rtype,
         now: Timestamp,
     ) -> Verdict {
+        self.decide_with(eff, client, host, qtype, now, self.protection_for(eff, now))
+    }
+
+    /// [`Filtering::decide`] as if no pause were running (what a pause lets through).
+    pub fn decide_unpaused(
+        &self,
+        eff: &Effective,
+        client: &ClientInfo<'_>,
+        host: &str,
+        qtype: Rtype,
+        now: Timestamp,
+    ) -> Verdict {
+        self.decide_with(eff, client, host, qtype, now, self.protection)
+    }
+
+    fn decide_with(
+        &self,
+        eff: &Effective,
+        client: &ClientInfo<'_>,
+        host: &str,
+        qtype: Rtype,
+        now: Timestamp,
+        protection: bool,
+    ) -> Verdict {
         let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
         if host.is_empty() {
             return Verdict::default();
         }
-        let protection = self.protection_at(now);
         if eff.filtering {
             if let Some(v) = rewrite_table(eff, &host, qtype) {
                 return v;
@@ -488,7 +538,7 @@ impl Filtering {
         qtype: Rtype,
         now: Timestamp,
     ) -> Verdict {
-        if !eff.filtering || !self.protection_at(now) {
+        if !eff.filtering || !self.protection_for(eff, now) {
             return Verdict::default();
         }
         let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();

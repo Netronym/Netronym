@@ -3653,6 +3653,13 @@
         "responses": {
           "201": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3732,6 +3739,13 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3774,7 +3788,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "Replaces a persistent client.",
+        "summary": "Replaces a persistent client. A new name keeps its pause.",
         "operationId": "put_client",
         "parameters": [
           {
@@ -3783,6 +3797,18 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "An ETag from a GET: refused with 412 when the client changed since. Absent: no check.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -3799,6 +3825,13 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3856,6 +3889,16 @@
                 }
               }
             }
+          },
+          "412": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3871,7 +3914,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "Removes a persistent client.",
+        "summary": "Removes a persistent client. Its pause ends.",
         "operationId": "delete_client",
         "parameters": [
           {
@@ -3886,6 +3929,219 @@
         "responses": {
           "204": {
             "description": ""
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Changes some fields of a persistent client with a JSON merge patch (RFC 7386): objects\nmerge, `null` removes a field (inherit), other values replace. `paused_until` is ignored.\nWith `If-Match`, refused with 412 when the client changed since it was read.",
+        "operationId": "patch_client",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "An ETag from a GET: refused with 412 when the client changed since. Absent: no check.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "For example {\"filtering\": false, \"safe_search\": null}",
+          "content": {
+            "application/merge-patch+json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/clients/{name}/pause": {
+      "post": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Pauses protection for a persistent client (rules, blocked services and safe search; rewrites\nand hosts files keep answering), or resumes it with 0 minutes. Saved and cluster-wide, like\nthe global pause.",
+        "operationId": "pause_client",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientConfig"
+                }
+              }
+            }
           },
           "401": {
             "description": "",
@@ -4007,6 +4263,13 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4041,6 +4304,20 @@
         ],
         "summary": "Replaces the global settings.",
         "operationId": "put_global",
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "An ETag from a GET: refused with 412 when the settings changed since. Absent: no check.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4054,6 +4331,13 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4083,6 +4367,115 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Changes some of the global settings with a JSON merge patch (RFC 7386): objects merge, `null`\nremoves a setting (inherit the default), other values replace. With `If-Match`, refused with\n412 when the settings changed since they were read.",
+        "operationId": "patch_global",
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "An ETag from a GET: refused with 412 when the settings changed since. Absent: no check.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "For example {\"blocked_services\": {\"ids\": [\"tiktok\"]}, \"safe_search\": null}",
+          "content": {
+            "application/merge-patch+json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
             "description": "",
             "content": {
               "application/json": {
@@ -4163,6 +4556,13 @@
         "responses": {
           "201": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4242,6 +4642,13 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4284,7 +4691,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "Replaces a group. A new name is followed by the clients assigned to it.",
+        "summary": "Replaces a group. A new name is followed by the clients assigned to it and by its pause.",
         "operationId": "put_group",
         "parameters": [
           {
@@ -4293,6 +4700,18 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "An ETag from a GET: refused with 412 when the group changed since. Absent: no check.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -4309,6 +4728,13 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4366,6 +4792,16 @@
                 }
               }
             }
+          },
+          "412": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4381,7 +4817,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "Removes a group; refused while clients are assigned to it.",
+        "summary": "Removes a group; refused while clients are assigned to it. Its pause ends.",
         "operationId": "delete_group",
         "parameters": [
           {
@@ -4429,6 +4865,219 @@
           },
           "409": {
             "description": "Clients are assigned to the group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Changes some fields of a group with a JSON merge patch (RFC 7386): objects merge, `null`\nremoves a field (inherit), other values replace. `paused_until` is ignored. With `If-Match`,\nrefused with 412 when the group changed since it was read.",
+        "operationId": "patch_group",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "An ETag from a GET: refused with 412 when the group changed since. Absent: no check.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "For example {\"filtering\": false, \"safe_search\": null}",
+          "content": {
+            "application/merge-patch+json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/groups/{name}/pause": {
+      "post": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Pauses protection for a group (its members, and the unconfigured devices and clients without\na group on its networks): rules, blocked services and safe search stop; rewrites and hosts\nfiles keep answering. `minutes` 0 resumes. Saved and cluster-wide, like the global pause.",
+        "operationId": "pause_group",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupConfig"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
@@ -4908,7 +5557,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "Pauses protection for a while, or resumes it. Not saved: a restart resumes protection.",
+        "summary": "Pauses protection for everyone for a while, or resumes it. Saved: survives a restart; in a\ncluster it applies on every node.",
         "operationId": "pause_protection",
         "requestBody": {
           "content": {
@@ -12059,9 +12708,28 @@
             ],
             "description": "The group whose settings apply."
           },
+          "paused_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PausedBy",
+                "description": "Whose pause, for `paused`: `client`, `group` or `global`."
+              }
+            ]
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the pause ends, for `paused`."
+          },
           "reason": {
             "type": "string",
-            "description": "`not_filtered`, `allow_list`, `block_list`, `rewritten_rule`, `rewritten`,\n`rewritten_hosts`, `blocked_service`, `safe_search`."
+            "description": "`not_filtered`, `allow_list`, `block_list`, `rewritten_rule`, `rewritten`,\n`rewritten_hosts`, `blocked_service`, `safe_search`, `paused` (a pause lets through what\nwould be blocked)."
           },
           "rewrite_rcode": {
             "type": [
@@ -12181,6 +12849,15 @@
               "name": {
                 "type": "string",
                 "description": "Unique name; also what `$client` rules can name."
+              },
+              "paused_until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "While paused: when the pause ends (RFC 3339, UTC). Read-only: filled in API answers from\nthe pause table, ignored when read (API bodies, netronym.toml). Not part of the ETag.",
+                "readOnly": true
               },
               "tags": {
                 "type": "array",
@@ -12816,7 +13493,8 @@
           "dns64",
           "rebinding_protection",
           "filter_aaaa",
-          "nxdomain_override"
+          "nxdomain_override",
+          "paused"
         ],
         "properties": {
           "blocked_response_ttl": {
@@ -12871,6 +13549,29 @@
           },
           "nxdomain_override": {
             "type": "boolean"
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "A pause stops blocking for this level now (its own, its group's or everyone's)."
+          },
+          "paused_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PausedBy",
+                "description": "Whose pause: `client`, `group` or `global`."
+              }
+            ]
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When that pause ends (the one that ends last)."
           },
           "query_log": {
             "type": "boolean"
@@ -12929,7 +13630,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable, machine-readable: `bad_request`, `unauthorized`, `forbidden`, `not_found`,\n`conflict`, `too_many_attempts`, `unavailable`, `internal`."
+            "description": "Stable, machine-readable: `bad_request`, `unauthorized`, `forbidden`, `not_found`,\n`conflict`, `precondition_failed`, `too_many_attempts`, `unavailable`, `internal`."
           },
           "message": {
             "type": "string",
@@ -13251,6 +13952,15 @@
                   "type": "string"
                 },
                 "description": "Networks whose unconfigured clients belong to the group."
+              },
+              "paused_until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "While paused: when the pause ends (RFC 3339, UTC). Read-only: filled in API answers from\nthe pause table, ignored when read (API bodies, netronym.toml). Not part of the ETag.",
+                "readOnly": true
               },
               "tags": {
                 "type": "array",
@@ -14903,6 +15613,15 @@
             "minimum": 0
           }
         }
+      },
+      "PausedBy": {
+        "type": "string",
+        "description": "Which pause stops blocking.",
+        "enum": [
+          "client",
+          "group",
+          "global"
+        ]
       },
       "Point": {
         "type": "object",
@@ -17098,9 +17817,25 @@
           "version",
           "setup_required",
           "setup_code_required",
-          "sso"
+          "sso",
+          "instance_id"
         ],
         "properties": {
+          "cluster": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StatusCluster",
+                "description": "The cluster this node belongs to."
+              }
+            ]
+          },
+          "instance_id": {
+            "type": "string",
+            "description": "This installation's id: generated once, kept in `<data_dir>/instance-id`."
+          },
           "setup_code_required": {
             "type": "boolean",
             "description": "Setup needs the code printed in the server log (requests from the server itself don't)."
@@ -17116,6 +17851,29 @@
           "version": {
             "type": "string",
             "description": "Netronym's version."
+          }
+        }
+      },
+      "StatusCluster": {
+        "type": "object",
+        "description": "The cluster a node belongs to.",
+        "required": [
+          "id",
+          "name",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The same on every node of the cluster."
+          },
+          "name": {
+            "type": "string",
+            "description": "The cluster domain."
+          },
+          "role": {
+            "$ref": "#/components/schemas/NodeRole",
+            "description": "This node's role."
           }
         }
       },

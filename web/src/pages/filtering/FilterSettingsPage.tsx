@@ -6,6 +6,7 @@ import { api, unwrap } from "../../api/client";
 import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy, type Policy } from "../../components/PolicyEditor";
+import { mergePatch } from "../../components/patch";
 import { showError, showSaved } from "../../components/util";
 import { ProtectionCard } from "../DashboardPage";
 import { ListInput } from "../../components/ListInput";
@@ -36,11 +37,16 @@ export function FilterSettingsPage() {
     }
   }, [status.data]);
   const savePolicy = useMutation({
-    // Rules, rewrites and blocked services have their own pages: keep the server's current ones.
+    // Only what changed goes to the server: rules, rewrites and blocked services have their own
+    // pages and stay as they are there.
     mutationFn: async () => {
-      const current = await unwrap(api.GET("/filtering/global"));
-      const body = { ...policy, rules: current.rules, rewrites: current.rewrites, blocked_services: current.blocked_services };
-      return unwrap(api.PUT("/filtering/global", { body: cleanPolicy(body) }));
+      const current = global.data ?? {};
+      const patch = mergePatch(
+        cleanPolicy(current),
+        cleanPolicy({ ...policy, rules: current.rules, rewrites: current.rewrites, blocked_services: current.blocked_services }),
+      );
+      if (Object.keys(patch).length === 0) return current;
+      return unwrap(api.PATCH("/filtering/global", { body: patch as never }));
     },
     onSuccess: (data) => {
       qc.setQueryData(["global"], data);

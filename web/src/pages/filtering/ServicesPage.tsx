@@ -7,6 +7,7 @@ import { useAuth } from "../../auth";
 import { PageHeader } from "../../components/PageHeader";
 import { ScheduleEditor } from "../../components/PolicyEditor";
 import { ServicePicker } from "../../components/ServicePicker";
+import { mergePatch } from "../../components/patch";
 import { showError, showSaved } from "../../components/util";
 
 type Blocked = Schemas["BlockedServices"] & { ids: string[] };
@@ -24,7 +25,8 @@ export function ServicesPage() {
   const save = useMutation({
     mutationFn: () => {
       const g = global.data ?? {};
-      return unwrap(api.PUT("/filtering/global", { body: { ...g, blocked_services: blocked.ids.length ? blocked : null } }));
+      const patch = mergePatch(g, { ...g, blocked_services: blocked.ids.length ? blocked : null });
+      return unwrap(api.PATCH("/filtering/global", { body: patch as never }));
     },
     onSuccess: (data) => {
       qc.setQueryData(["global"], data);

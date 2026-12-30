@@ -263,6 +263,22 @@ pub struct Status {
     setup_code_required: bool,
     /// Single sign-on is available (`GET /session/oidc/login`).
     sso: bool,
+    /// This installation's id: generated once, kept in `<data_dir>/instance-id`.
+    instance_id: String,
+    /// The cluster this node belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cluster: Option<StatusCluster>,
+}
+
+/// The cluster a node belongs to.
+#[derive(Serialize, ToSchema)]
+pub struct StatusCluster {
+    /// The same on every node of the cluster.
+    id: String,
+    /// The cluster domain.
+    name: String,
+    /// This node's role.
+    role: crate::routes::cluster::NodeRole,
 }
 
 /// Server status; needs no login.
@@ -270,11 +286,20 @@ pub struct Status {
     responses((status = 200, body = Status)))]
 async fn status(State(s): State<Arc<ApiState>>, ClientAddr(ip): ClientAddr) -> Json<Status> {
     let setup_required = s.auth.needs_setup();
+    let cluster = s.cluster.state().and_then(|c| {
+        Some(StatusCluster {
+            id: c.id(),
+            name: c.domain.clone(),
+            role: crate::routes::cluster::role(c.self_node()?.kind),
+        })
+    });
     Json(Status {
         version: env!("CARGO_PKG_VERSION"),
         setup_required,
         setup_code_required: setup_required && !ip.is_loopback(),
         sso: s.oidc.is_some(),
+        instance_id: s.instance_id.clone(),
+        cluster,
     })
 }
 

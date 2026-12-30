@@ -16,7 +16,7 @@ pub struct ErrorBody {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ErrorDetail {
     /// Stable, machine-readable: `bad_request`, `unauthorized`, `forbidden`, `not_found`,
-    /// `conflict`, `too_many_attempts`, `unavailable`, `internal`.
+    /// `conflict`, `precondition_failed`, `too_many_attempts`, `unavailable`, `internal`.
     pub code: &'static str,
     /// For people.
     pub message: String,

@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { api, unwrap } from "../../api/client";
 import { PageHeader } from "../../components/PageHeader";
-import { showError } from "../../components/util";
+import { showError, when } from "../../components/util";
 
 const REASONS: Record<string, { color: string; label: string }> = {
   not_filtered: { color: "gray", label: "Not filtered" },
@@ -17,6 +17,7 @@ const REASONS: Record<string, { color: string; label: string }> = {
   rewritten_hosts: { color: "blue", label: "Answered from a hosts file" },
   blocked_service: { color: "red", label: "Blocked service" },
   safe_search: { color: "yellow", label: "Safe search" },
+  paused: { color: "orange", label: "Not filtered: protection paused" },
 };
 
 export function CheckPage() {
@@ -71,6 +72,9 @@ export function CheckPage() {
               </Badge>
               {r.blocked && <Text c="red" fw={500}>{t("The query is blocked")}</Text>}
             </Group>
+            {r.reason === "paused" && (
+              <Text size="sm">{t("Paused for this {{by}} until {{time}}", { by: t(r.paused_by ?? "global"), time: when(r.paused_until) })}</Text>
+            )}
             <Text size="sm">
               {t("Client")}: <b>{r.client ?? t("not a persistent client")}</b> · {t("Group")}: <b>{r.group ?? t("none (global settings)")}</b>
             </Text>
@@ -138,6 +142,11 @@ export function CheckPage() {
               {t("upstreams")}: {effective.data.upstreams?.join(", ") || t("the server's forwarders")}
             </Badge>
             {!effective.data.query_log && <Badge variant="light" color="gray">{t("not logged")}</Badge>}
+            {effective.data.paused && (
+              <Badge variant="light" color="orange">
+                {t("paused until {{time}} ({{by}})", { time: when(effective.data.paused_until), by: t(effective.data.paused_by ?? "global") })}
+              </Badge>
+            )}
           </Group>
         </Card>
       )}

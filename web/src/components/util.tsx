@@ -13,6 +13,11 @@ export function showError(e: unknown) {
   });
 }
 
+/** A warning that stays until dismissed. */
+export function showWarning(title: string, message: string) {
+  notifications.show({ color: "yellow", title, message, autoClose: false });
+}
+
 export function showSaved(message?: string) {
   notifications.show({ color: "green", message: message ?? i18n.t("Saved") });
 }

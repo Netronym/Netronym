@@ -34,6 +34,11 @@ fn edit_err(e: EditError) -> ApiError {
         EditError::NotFound(m) => ApiError::not_found(m),
         EditError::Conflict(m) => ApiError::conflict(m),
         EditError::Io(m) => ApiError::internal(m),
+        EditError::PreconditionFailed(m) => ApiError::new(
+            axum::http::StatusCode::PRECONDITION_FAILED,
+            "precondition_failed",
+            m,
+        ),
     }
 }
 

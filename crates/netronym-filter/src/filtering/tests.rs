@@ -1,4 +1,5 @@
 use super::*;
+use crate::PausedBy;
 
 const CONFIG: &str = r#"
 rules = ["||global-custom.example^", "@@||allowed-by-custom.example^"]
@@ -402,4 +403,131 @@ fn disabled_groups_and_clients_are_ignored() {
     );
     assert_eq!(who("192.168.1.2", None).client, None, "Admin is disabled");
     assert_eq!(who("192.168.60.5", None).group.as_deref(), Some("iot"));
+}
+
+const MAC: &[u8] = &[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+
+fn decide_as(
+    f: &Filtering,
+    ip: &str,
+    client_id: Option<&str>,
+    mac: Option<&[u8]>,
+    host: &str,
+    now: &str,
+) -> Reason {
+    let info = ClientInfo {
+        ip: Some(ip.parse().unwrap()),
+        client_id,
+        mac,
+        name: None,
+    };
+    f.decide(f.identify(&info), &info, host, Rtype::A, at(now))
+        .reason
+}
+
+#[test]
+fn client_pause_covers_only_that_client() {
+    let f = filtering();
+    let until = "2026-12-21T13:00:00Z";
+    f.pauses()
+        .update(|p| p.set(PauseTarget::Client("kid tablet"), Some(at(until))));
+    let tablet =
+        |host: &str, now: &str| decide_as(&f, "10.9.9.9", Some("kid-tablet"), None, host, now);
+    assert_eq!(tablet("www.youtube.com", WEEKDAY), Reason::NotFiltered);
+    assert_eq!(tablet("www.google.com", WEEKDAY), Reason::NotFiltered);
+    assert_eq!(tablet("nas.lan", WEEKDAY), Reason::Rewritten);
+    assert_eq!(tablet("router.lan", WEEKDAY), Reason::RewrittenHosts);
+    // Another device of the kids' group is still filtered.
+    let other = |host: &str| decide_as(&f, "192.168.50.8", None, None, host, WEEKDAY);
+    assert_eq!(other("games.example"), Reason::BlockList);
+    assert_eq!(other("www.tiktok.com"), Reason::BlockedService);
+    // The pause ends by itself.
+    assert_eq!(tablet("www.youtube.com", until), Reason::BlockedService);
+    assert_eq!(tablet("www.google.com", until), Reason::SafeSearch);
+    // Rules for everyone apply to a client that isn't paused.
+    assert_eq!(
+        decide_as(&f, "8.8.8.8", None, None, "global-custom.example", WEEKDAY),
+        Reason::BlockList
+    );
+}
+
+#[test]
+fn group_pause_covers_members_and_network() {
+    let f = filtering();
+    f.pauses()
+        .update(|p| p.set(PauseTarget::Group("KIDS"), Some(at("2026-12-21T13:00:00Z"))));
+    for (ip, id, mac) in [
+        ("10.9.9.9", Some("kid-tablet"), None),
+        ("192.168.50.8", None, None),
+        ("192.168.50.40", None, Some(MAC)),
+    ] {
+        assert_eq!(
+            decide_as(&f, ip, id, mac, "games.example", WEEKDAY),
+            Reason::NotFiltered,
+            "{ip}"
+        );
+        assert_eq!(
+            decide_as(&f, ip, id, mac, "www.tiktok.com", WEEKDAY),
+            Reason::NotFiltered,
+            "{ip}"
+        );
+    }
+    // Admin outside the kids' network, and everyone else, keep their protection.
+    assert_eq!(
+        decide_as(
+            &f,
+            "192.168.1.2",
+            None,
+            Some(MAC),
+            "global-custom.example",
+            WEEKDAY
+        ),
+        Reason::BlockList
+    );
+    assert_eq!(
+        decide_as(&f, "8.8.8.8", None, None, "global-custom.example", WEEKDAY),
+        Reason::BlockList
+    );
+    assert_eq!(
+        decide_as(
+            &f,
+            "192.168.50.8",
+            None,
+            None,
+            "games.example",
+            "2026-12-21T13:00:00Z"
+        ),
+        Reason::BlockList
+    );
+}
+
+#[test]
+fn pause_of_and_unpaused_decision() {
+    let f = filtering();
+    let info = ClientInfo {
+        ip: Some("10.9.9.9".parse().unwrap()),
+        client_id: Some("kid-tablet"),
+        ..Default::default()
+    };
+    let eff = f.identify(&info);
+    let now = at(WEEKDAY);
+    assert_eq!(f.pause_of(eff, now), None);
+    f.pauses().update(|p| {
+        p.set(
+            PauseTarget::Client("Kid Tablet"),
+            Some(at("2026-12-21T12:30:00Z")),
+        );
+        p.set(PauseTarget::Group("kids"), Some(at("2026-12-21T13:00:00Z")));
+    });
+    let pause = f.pause_of(eff, now).unwrap();
+    assert_eq!(
+        (pause.by, pause.until),
+        (PausedBy::Group, at("2026-12-21T13:00:00Z"))
+    );
+    let v = f.decide(eff, &info, "www.youtube.com", Rtype::A, now);
+    assert_eq!(v.reason, Reason::NotFiltered);
+    let v = f.decide_unpaused(eff, &info, "www.youtube.com", Rtype::A, now);
+    assert_eq!(v.reason, Reason::BlockedService);
+    assert!(f.protection_at(now));
+    assert!(!f.protection_for(eff, now));
 }
