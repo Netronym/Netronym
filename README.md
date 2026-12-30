@@ -146,6 +146,12 @@ provider are in `scripts/*-interop.sh`; end-to-end UI tests are in `scripts/ui-e
 
 [ROADMAP.md](ROADMAP.md) lists what may come next.
 
+## AI Assistance & Governance
+
+Netronym uses AI assistance (Qwen4, multiple Gemini models, and Sonnet 5.x) to accelerate implementation, tests, and docs against the repo spec. Human oversight remains final: the maintainer owns roadmap decisions, code review, and release sign-off.
+
+It's very early days—the project just went public with a single maintainer—and community contributions are 100% welcome, whether human-written or AI-assisted.
+
 ## License
 
 GPL-3.0-or-later ([LICENSE](LICENSE)). Netronym contains code derived from Technitium DNS Server and
