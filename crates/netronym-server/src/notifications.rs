@@ -72,6 +72,15 @@ pub const EVENTS: &[(&str, &str)] = &[
     ("health_check_down", "A health check failed"),
     ("health_check_up", "A health check passed again"),
     ("device_anomaly", "A device shows unusual activity"),
+    (
+        "listener_probe_failed",
+        "A listener does not answer its own probe",
+    ),
+    ("watchdog_restarted", "The watchdog restarted the server"),
+    (
+        "watchdog_stalled",
+        "The server is stuck and was not restarted",
+    ),
 ];
 
 pub const DEFAULT_DHCP_TITLE: &str = "{KIND} in DHCP scope {SCOPE_NAME}";

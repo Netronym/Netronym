@@ -462,7 +462,7 @@ fn ms(d: std::time::Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-fn health_report(
+pub(crate) fn health_report(
     snapshots: Vec<netronym_client::HealthSnapshot>,
     strategy: &str,
 ) -> UpstreamHealthReport {

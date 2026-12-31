@@ -10671,6 +10671,188 @@
         ]
       }
     },
+    "/system/operations": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "The probes of this server's own listeners, its certificates and the watchdog (this node\nonly).",
+        "operationId": "operations",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationsStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/system/probes/run": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Probes every listener now (also when the regular probes are off) and returns the same body\nas `GET /system/operations`.",
+        "operationId": "probes_run",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationsStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/system/support-package": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "A support package: one `.tar.gz` with the version, the configuration without secrets,\nchecks, the state of the probes, certificates and watchdog, counts and the end of the log,\nfor a bug report. A `MANIFEST.txt` lists what is inside and what was left out; it holds no\nquery log, client statistics, DHCP leases, zone contents, users or tokens. Review it before\nattaching it anywhere.",
+        "operationId": "support_package",
+        "parameters": [
+          {
+            "name": "logs",
+            "in": "query",
+            "description": "Add the end of the server log (default yes; needs Logs access).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "addresses",
+            "in": "query",
+            "description": "What to do with IP and MAC addresses in log lines, dumps and message texts:\n`pseudonymize` (default; replaced by labels such as `lan4-1`) or `keep`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/system/update": {
       "get": {
         "tags": [
@@ -17048,6 +17230,115 @@
         },
         "additionalProperties": false
       },
+      "ListenerProbe": {
+        "type": "object",
+        "description": "One listener's latest probe.",
+        "required": [
+          "protocol",
+          "address",
+          "failures_in_row",
+          "failures_total"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address asked (a wildcard listener is asked on loopback)."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failures_in_row": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "failures_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_checked": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds of the last probe.",
+            "minimum": 0
+          },
+          "last_success": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds of the last success.",
+            "minimum": 0
+          },
+          "latency_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "ok": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the last probe answered; absent while pending or skipped."
+          },
+          "protocol": {
+            "type": "string",
+            "description": "`udp`, `tcp`, `dot`, `doh`, `doh3`, `doq`, `proxy` or `doh_plain`."
+          },
+          "skipped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why this listener is not probed."
+          }
+        }
+      },
+      "ListenerProbeStatus": {
+        "type": "object",
+        "description": "The probes at a glance.",
+        "required": [
+          "enabled",
+          "interval_secs",
+          "results"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "interval_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_round": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds of the last round.",
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListenerProbe"
+            }
+          }
+        }
+      },
       "Listeners": {
         "type": "object",
         "required": [
@@ -18022,6 +18313,36 @@
           "secret": {
             "type": "boolean",
             "description": "A secret changed (the values are `********`)."
+          }
+        }
+      },
+      "OperationsStatus": {
+        "type": "object",
+        "description": "The listener probes, the certificates and the watchdog.",
+        "required": [
+          "probes",
+          "certificates",
+          "cert_warn_days",
+          "watchdog"
+        ],
+        "properties": {
+          "cert_warn_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Certificates closer to expiry than this many days raise a message (`[probes]\ncert_warn_days`).",
+            "minimum": 0
+          },
+          "certificates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CertificateStatus"
+            }
+          },
+          "probes": {
+            "$ref": "#/components/schemas/ListenerProbeStatus"
+          },
+          "watchdog": {
+            "$ref": "#/components/schemas/WatchdogStatus"
           }
         }
       },
@@ -22376,6 +22697,101 @@
           "role": {
             "type": "string",
             "description": "`primary` or `secondary`."
+          }
+        }
+      },
+      "WatchdogCheck": {
+        "type": "object",
+        "description": "One check's age in [`WatchdogStatus`].",
+        "required": [
+          "check",
+          "age_secs"
+        ],
+        "properties": {
+          "age_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since it last passed.",
+            "minimum": 0
+          },
+          "check": {
+            "type": "string",
+            "description": "`runtime` or `listener`."
+          }
+        }
+      },
+      "WatchdogStatus": {
+        "type": "object",
+        "description": "The watchdog at a glance.",
+        "required": [
+          "enabled",
+          "action",
+          "stall_secs",
+          "max_restarts_per_hour",
+          "checks",
+          "stalled",
+          "restarts_last_hour",
+          "cap_reached_total",
+          "systemd_watchdog"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`restart` or `log`."
+          },
+          "cap_reached_total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stalls of this run that found the restart limit used up.",
+            "minimum": 0
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WatchdogCheck"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "last_dump": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The newest dump's file name, in `<data_dir>/watchdog/`."
+          },
+          "last_restart": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds of the last restart the watchdog made.",
+            "minimum": 0
+          },
+          "max_restarts_per_hour": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "restarts_last_hour": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "stall_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stalled": {
+            "type": "boolean",
+            "description": "A check has not passed for `stall_secs` and the server was not restarted."
+          },
+          "systemd_watchdog": {
+            "type": "boolean",
+            "description": "systemd's watchdog is asked for pings."
           }
         }
       },

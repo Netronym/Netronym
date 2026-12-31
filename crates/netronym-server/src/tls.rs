@@ -207,6 +207,9 @@ pub struct CertificateInfo {
     pub names: Vec<String>,
     /// Issued by itself.
     pub self_signed: bool,
+    /// When it expires, in Unix seconds.
+    #[serde(skip)]
+    pub not_after_unix: i64,
 }
 
 /// Reads the first certificate of a PEM file.
@@ -258,5 +261,6 @@ pub fn describe(path: &Path) -> Result<CertificateInfo, String> {
         days_left: (not_after - now).div_euclid(86_400),
         names,
         self_signed: cert.subject() == cert.issuer(),
+        not_after_unix: not_after,
     })
 }

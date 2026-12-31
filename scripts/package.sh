@@ -109,6 +109,32 @@ test_in() {
   check "the configuration was written" "test -s /etc/netronym/netronym.toml"
   check "reload (SIGHUP) keeps it running" \
     "systemctl reload netronym && sleep 1 && systemctl is-active --quiet netronym"
+  # The in-place restart (the API's, which re-executes the process under the same PID) must not
+  # be taken for a stop: with STOPPING=1 systemd waits TimeoutStopSec (20 s), then signals the
+  # new process. So wait longer than that and look at the journal.
+  podman exec -i "$name" sh -c 'cat > /tmp/inplace.sh' <<'INPLACE'
+set -e
+body='{"username":"admin","password":"package test password","cookie":false}'
+tok=$(curl -sf http://127.0.0.1:8053/api/v1/session -H 'content-type: application/json' -d "$body" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+[ -n "$tok" ]
+pid=$(systemctl show -p MainPID --value netronym)
+since=$(date '+%Y-%m-%d %H:%M:%S')
+curl -sf -o /dev/null -X POST -H "Authorization: Bearer $tok" http://127.0.0.1:8053/api/v1/server/restart
+for _ in $(seq 60); do
+  journalctl -u netronym --since "$since" --no-pager | grep -q 'restarting' && break
+  sleep 0.5
+done
+sleep 30
+[ "$(systemctl show -p ActiveState --value netronym)" = active ]
+[ "$(systemctl show -p SubState --value netronym)" = running ]
+[ "$(systemctl show -p MainPID --value netronym)" = "$pid" ]
+curl -sf http://127.0.0.1:8053/api/v1/status | grep -q '"setup_required":false'
+dig +short +time=2 @127.0.0.1 localhost A | grep -qx 127.0.0.1
+journalctl -u netronym --since "$since" --no-pager | grep -q 'restarting'
+! journalctl -u netronym --since "$since" --no-pager | grep -Ei "SIGKILL|SIGTERM|timed out|Killing|Stopping|Stopped|Failed with result"
+INPLACE
+  check "an in-place restart (API) is no stop: the unit stays active, same PID, nothing killed" \
+    "sh /tmp/inplace.sh"
   check "restart keeps the data" \
     "systemctl restart netronym && sleep 2 && curl -sf http://127.0.0.1:8053/api/v1/status | grep -q '\"setup_required\":false'"
   [ $failed = 0 ] || podman exec "$name" journalctl -u netronym --no-pager -n 30

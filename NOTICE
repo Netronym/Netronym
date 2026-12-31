@@ -50,7 +50,8 @@ option of its Apache-2.0 OR MIT dual license:
     detectors, their formulas, thresholds and bounds, the finding identifiers and the
     random-looking-name score), forwarder strategies, circuit breakers and backup upstreams
     (the strategy rules, breaker thresholds and backoff, the latency EWMA and the upstream
-    health figures), and the dnsmasq lease file test data.
+    health figures), the watchdog (its two checks, the stall tracker, the restart cap and
+    the dump layout), synthetic listener probes, and the dnsmasq lease file test data.
 
 Bundled data (compiled into the program):
 

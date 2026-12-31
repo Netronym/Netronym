@@ -15,6 +15,11 @@ systemd, the configuration in `/etc/netronym/netronym.toml`, the data in
 `http://HOST:8053`. Downloads are on the
 [releases page](https://github.com/Netronym/Netronym/releases).
 
+The unit is `Type=notify` with `WatchdogSec=120`: systemd marks the service started once the
+listeners are up, and restarts it (with a core dump) if the process stops pinging, while
+Netronym's own watchdog restarts a stuck runtime or listener (see
+[`[watchdog]`](../docs/CONFIGURATION.md#watchdog)).
+
 ## One-line installer
 
 ```sh

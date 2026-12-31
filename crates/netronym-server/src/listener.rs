@@ -4,7 +4,7 @@
 //! and `AcceptConnectionAsync`, `ReadStreamRequestAsync` and `ProcessStreamRequestAsync`:
 //!
 //! - UDP: one receive loop per socket; each request runs in its own task, bounded by a global
-//!   semaphore (requests over the limit are dropped). Responses are fitted to the client's EDNS
+//!   semaphore (requests over the limit are dropped, except the server's own probes). Responses are fitted to the client's EDNS
 //!   payload size with the UDP truncation rules.
 //! - TCP (RFC 7766): 2-byte length framing, pipelined requests processed concurrently (bounded per
 //!   connection), responses written in completion order through one writer, an idle timeout
@@ -112,7 +112,34 @@ pub struct Running {
     tasks: JoinSet<()>,
 }
 
+/// The addresses the listeners bound, by transport.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ListenerAddresses {
+    pub udp: Vec<SocketAddr>,
+    pub tcp: Vec<SocketAddr>,
+    pub dot: Vec<SocketAddr>,
+    pub doh: Vec<SocketAddr>,
+    pub doh_plain: Vec<SocketAddr>,
+    pub doq: Vec<SocketAddr>,
+    pub doh3: Vec<SocketAddr>,
+    pub proxy: Vec<SocketAddr>,
+}
+
 impl Running {
+    /// The addresses bound, as a value that outlives the listeners.
+    pub fn addresses(&self) -> ListenerAddresses {
+        ListenerAddresses {
+            udp: self.udp.clone(),
+            tcp: self.tcp.clone(),
+            dot: self.dot.clone(),
+            doh: self.doh.clone(),
+            doh_plain: self.doh_plain.clone(),
+            doq: self.doq.clone(),
+            doh3: self.doh3.clone(),
+            proxy: self.proxy.clone(),
+        }
+    }
+
     /// Stops accepting new requests and waits briefly for the listener tasks to exit.
     pub async fn shutdown(mut self) {
         let _ = self.stop.send(true);
@@ -491,9 +518,16 @@ async fn udp_loop(
                 }
             },
         };
-        let Ok(permit) = requests.clone().try_acquire_owned() else {
-            tracing::debug!(%remote, "dropping UDP request: concurrency limit reached");
-            continue;
+        // The probe is cheap and answered at the top of the pipeline: it takes no permit, so a
+        // server that is busy but working still passes its own probes.
+        let permit = if crate::probes::is_probe_packet(&buf[..len]) {
+            None
+        } else {
+            let Ok(permit) = requests.clone().try_acquire_owned() else {
+                tracing::debug!(%remote, "dropping UDP request: concurrency limit reached");
+                continue;
+            };
+            Some(permit)
         };
         let data = buf[..len].to_vec();
         let sock = sock.clone();
@@ -590,8 +624,13 @@ async fn proxy_udp_loop(
                 continue;
             }
         };
-        let Ok(permit) = requests.clone().try_acquire_owned() else {
-            continue;
+        let permit = if crate::probes::is_probe_packet(&buf[header.len..len]) {
+            None
+        } else {
+            let Ok(permit) = requests.clone().try_acquire_owned() else {
+                continue;
+            };
+            Some(permit)
         };
         let data = buf[header.len..len].to_vec();
         let (sock, pipeline) = (sock.clone(), pipeline.clone());
@@ -730,6 +769,19 @@ pub(crate) async fn serve_connection<S>(
                 _ => break,
             },
         };
+        if crate::probes::is_probe_packet(&msg) {
+            // Answered without waiting for a slot or a permit (see `udp_loop`).
+            let pipeline = pipeline.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let out = match pipeline.handle_all(&ctx, &msg).await {
+                    Some(resp) => Outgoing::Response(resp),
+                    None => Outgoing::Close,
+                };
+                let _ = tx.send(out).await;
+            });
+            continue;
+        }
         let Ok(slot) = in_flight.clone().acquire_owned().await else {
             break;
         };

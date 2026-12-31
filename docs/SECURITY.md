@@ -26,6 +26,11 @@ vulnerabilities privately to the maintainer, not in public issues.
   (shown as `********`) stays with its source only while the type, the URL's scheme, host and
   port, `tls_verify` and `tls_ca` are unchanged; after any change it has to be typed again, so
   editing a source cannot send its secret over plain HTTP, to another host or with weaker TLS.
+- **The probe name** (`<random>.probe.netronym.invalid`, see
+  [CONFIGURATION.md](CONFIGURATION.md#probes)): a secret label made at each start and written
+  to `<data_dir>/probe.token` (0600). The pipeline answers only that exact name locally and
+  skips the log and the limits for it, so someone who learned it could send unlogged queries
+  from a listener they can already reach; nobody else can guess it.
 
 ## Amplification and abuse (DNS)
 
@@ -131,6 +136,48 @@ from where and the difference (see [CONFIGURATION.md](CONFIGURATION.md#audit)).
 - **What it cannot see:** changes made by editing files while the server is stopped are noticed
   at the next start as a difference, without an author; a secret changed by hand in
   `netronym.toml` shows no difference.
+
+## Support package
+
+`netronymd support-package`, or System → Support package in the web UI
+(`POST /api/v1/system/support-package`), builds one `.tar.gz` for a bug report. It is never
+uploaded anywhere; you attach it yourself, so **review it first**: `MANIFEST.txt` lists every
+file with its size and meaning, what was left out and why, and how many values were masked.
+
+- **What is inside:** `version.txt`; `config.toml` (the configuration); `checks.txt`;
+  `system.json` (host figures); `data-dir.txt` (the data directory's top level with sizes);
+  `certificates.json`; `watchdog.json` and the newest two watchdog dumps (`watchdog/`). From the
+  running server also: `listeners.json`, `probes.json`, `counts.json` (how many zones, rules,
+  lists, clients, groups, scopes and leases, never which), `cluster.json`, `upstreams.json`,
+  `messages.json`, `metrics.txt`, `log.txt` (the last 2000 log lines kept in memory) and
+  `log-file.txt` (the end of the newest `[log] dir` files).
+- **What is never included:** the query log, per-client statistics, DHCP leases, zone
+  contents, users and tokens. **Left out of `config.toml`** and replaced by counts (a closing
+  `# 12 [[filtering.client]]` comment): `[[filtering.client]]` and `[[filtering.group]]`,
+  DHCP `reservations`, the `rules` and `rewrites` of `[filtering]`, `[[default_records]]`
+  records and the client names of `[[anomalies.mute]]`.
+- **Secrets** are masked as `diagnose` masks them (the same code): values under keys named
+  `secret`, `password`, `passwd`, `token`, `psk`, `private`, `credential`, `api_key` or
+  `webhook_url`, HTTP header values, an ntfy channel's `topic`, and credentials in URLs; the
+  query string and fragment of every URL (`https://host/list.txt?key=...` becomes
+  `https://host/list.txt?********`) and the path of a webhook channel's `url` and of
+  `[log_export.http] url`; in log lines also `key=value` and `"key": "value"` forms of those
+  names.
+- **Addresses:** in free text (log lines, dumps, message texts) IPv4, IPv6 and MAC addresses are
+  replaced by labels (`lan4-1`, `pub4-2`, `lan6-1`, `pub6-1`, `mac-3`), the same address having
+  the same label within one package; the labels cannot be turned back into addresses from the
+  package. Loopback, unspecified, documentation and multicast addresses, ports and `/prefix`
+  lengths stay. Structured files (configuration, listeners, upstreams, cluster) keep the
+  server's own addresses, because triage needs them. `addresses=keep` (`--keep-addresses`)
+  keeps them everywhere.
+- **Not removed:** host, client and domain names in log lines; zone names, networks and
+  e-mail addresses in `config.toml`.
+- **Who may build it:** Settings: View; the log needs Logs: View as well (`logs=false`
+  without); `cluster.json` needs Administration: View, and `upstreams.json`, `messages.json`
+  and `metrics.txt` need Dashboard: View. Building one is recorded in the change history
+  (`system.support_package`).
+- **Offline:** when the server cannot be asked (stopped, web service off, `--offline`) the
+  command builds a package from the files alone and says so in the manifest.
 
 ## Secrets on disk
 

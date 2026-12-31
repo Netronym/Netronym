@@ -83,7 +83,7 @@ pub struct Gauges {
 }
 
 /// A label value in the text format: `\`, `"` and newlines escaped.
-fn escape_label(v: &str) -> String {
+pub fn escape_label(v: &str) -> String {
     v.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")

@@ -642,6 +642,20 @@ const RULES: &[(&str, &str, &str, Rule, bool)] = &[
         IfChanged,
         false,
     ),
+    (
+        "POST",
+        "/system/support-package",
+        "system.support_package",
+        Record,
+        false,
+    ),
+    (
+        "POST",
+        "/system/probes/run",
+        "system.probes_run",
+        IfChanged,
+        false,
+    ),
 ];
 
 /// Request paths no row names, which never change anything an entry is about.

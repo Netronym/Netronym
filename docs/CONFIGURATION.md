@@ -599,8 +599,8 @@ With `[tls]` set, the server announces its encrypted listeners through Discovery
 Resolvers (RFC 9462): SVCB records at `_dns.resolver.arpa` name `server_name` with the ALPN,
 port and DoH path of each listener, so clients that support DDR (Windows 11, iOS, Android)
 upgrade to encrypted DNS by themselves. The Encrypted DNS settings tab shows the certificates
-in use and when they expire (`GET /api/v1/settings/tls-status`); the dashboard warns 14 days
-before a certificate that is not self-signed expires. The Setup guide page
+in use and when they expire (`GET /api/v1/settings/tls-status`); the dashboard warns
+`[probes] cert_warn_days` (14) days before a certificate that is not self-signed expires. The Setup guide page
 (`GET /api/v1/setup-guide`) lists the addresses and names to give devices and downloads Apple
 configuration profiles for DoH or DoT (`GET /api/v1/setup-guide/mobileconfig?protocol=doh&client_id=...`).
 
@@ -1753,6 +1753,103 @@ updates" (`POST /api/v1/system/update/check`) checks at once. Reload: applies li
 enabled = false
 ```
 
+## [watchdog]
+
+A server that stops answering writes a dump of why and restarts. One OS thread,
+`netronym-watchdog`, outside the async runtime (a check that runs on what is stuck cannot see
+it), makes two checks every 5 seconds: the runtime runs a task within 2 seconds, and the first
+`listen` UDP address answers the probe name within 2 seconds (see [`[probes]`](#probes) for the
+name). A check that has not passed for `stall_secs` means the server is stuck. The thread then
+writes a dump and, with `action = "restart"`, exits the process with status **70** (`EX_SOFTWARE`)
+so the supervisor starts it again: systemd (`Restart=on-failure` in the package unit) or the
+container runtime's restart policy (`--restart unless-stopped`; the compose file has it). A stuck
+runtime cannot shut down, so the exit is immediate: the query log can lose its last buffered
+entries. Dumps are kept in `<data_dir>/watchdog/` (`dump-<unix time>.txt`, the newest 5): why,
+version, uptime, process figures from `/proc`, the runtime's workers, tasks alive and global
+queue, a table of every thread (name, state, kernel wait, system call, CPU ticks), and the last
+200 log lines. Stacks are not captured; with `action = "log"` the dump says to run
+`gdb -p PID -batch -ex 'thread apply all bt'`.
+
+At most `max_restarts_per_hour` watchdog restarts happen in an hour (counted from
+`<data_dir>/watchdog/restarts`). A stall that finds the limit used up gets the dump (its first
+line says "restart cap reached; not restarting"), one error line, the same line once an hour
+while it lasts, and one line when it ends by itself; the server is left running, not silent. The
+dashboard shows the server messages `watchdog_restarted` (a restart in the last 24 hours) and
+`watchdog_stalled` (a stall going on without a restart), and the next start logs a warning when
+the previous run was restarted by the watchdog.
+
+Under systemd the thread also answers the service watchdog: the package unit is `Type=notify`
+with `WatchdogSec=120`, `READY=1` is sent once the DNS listeners, the web service and the block
+page are up and `STOPPING=1` when the process is about to exit. A restart in place (the
+web UI's or `POST /api/v1/server/restart`, the same process id re-executed) sends `RELOADING=1`
+instead, which the new process's `READY=1` completes, so systemd never waits for an exit that does
+not come. `WATCHDOG=1` goes out with every round
+(so a process frozen altogether is stopped by systemd with a core dump). Without `NOTIFY_SOCKET`
+(containers, a terminal) none of this happens. With `enabled = false` the thread only answers
+systemd. The status is on the System page and in `GET /api/v1/system/operations`; metrics:
+`netronym_watchdog_enabled`, `netronym_watchdog_check_age_seconds{check}`,
+`netronym_watchdog_last_action_timestamp_seconds` and
+`netronym_watchdog_restart_cap_reached_total`. Reload: needs a restart.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Run the checks. |
+| `stall_secs` | integer | `60` | Seconds a check may go without passing (10 to 3600). |
+| `action` | string | `"restart"` | `restart`: dump, then exit with status 70. `log`: dump and keep running. |
+| `max_restarts_per_hour` | integer | `3` | Restarts the watchdog may make in an hour (0 to 100); 0 never restarts. |
+
+```toml
+[watchdog]
+stall_secs = 30
+action = "restart"
+max_restarts_per_hour = 3
+```
+
+## [probes]
+
+Every `interval_secs` (the first round 10 seconds after the listeners start) the server asks
+each of its own DNS listeners a question through that listener's own protocol: UDP, TCP, DoT,
+DoH (HTTPS, `/dns-query`), DoH3 and DoQ, at the addresses actually bound (a wildcard bind is
+asked on loopback). A probe is a real client of the listener with a fresh connection each round
+and certificate checks off (it connects by IP), so it proves the socket, TLS, HTTP/2 or QUIC and
+the pipeline. Any well-formed response to its question counts. PROXY protocol listeners
+(`proxy_listen`, which need a PROXY header) and plain-HTTP DoH (`doh_plain_listen`, behind a
+reverse proxy: probe the proxy instead) are listed as skipped, with the reason. The web UI's
+HTTPS is not probed (its certificate is still shown and warned about).
+
+The probe name is `<16 random hex digits>.probe.netronym.invalid`: the label is made at each
+start, so nobody else can send queries that skip the log. The pipeline answers it NXDOMAIN at
+the very top, before access rules and rate limits, and it never reaches the query log, the
+statistics, the metrics counters, the client list, unusual-activity detection or log export. Any
+other name under `probe.netronym.invalid` is an ordinary query (the special-use `invalid` zone
+answers NXDOMAIN) and is logged. The label is also written to `<data_dir>/probe.token` (mode
+0600), which `netronymd healthcheck` reads, so the container health check does not appear in the
+query log either (without the file it asks `localhost.`).
+
+A target that fails 2 rounds in a row raises the server message `listener_probe_failed` (and
+the notification event of that name); the System page lists every target with its status,
+latency, last success and error, and "Probe now" runs a round at once
+(`POST /api/v1/system/probes/run`; `GET /api/v1/system/operations` has the same data).
+Metrics: `netronym_probe_up{protocol,address}`, `netronym_probe_duration_seconds{...}`,
+`netronym_probe_failures_total{...}` and `netronym_certificate_expiry_timestamp_seconds{purpose}`.
+The certificates themselves are read once, for the Encrypted DNS settings tab, the System page and
+the messages `certificate_expiring` (closer than `cert_warn_days`, not for self-signed
+certificates), `certificate_expired` and `certificate_unreadable`. Reload: applies live (read at
+each round).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Probe the listeners (the System page can still run a round). |
+| `interval_secs` | integer | `60` | Seconds between rounds (10 to 86400). |
+| `timeout_ms` | integer | `2000` | How long one probe waits (100 to 30000). |
+| `cert_warn_days` | integer | `14` | Warn when a certificate expires in fewer days (1 to 365). |
+
+```toml
+[probes]
+interval_secs = 30
+cert_warn_days = 21
+```
+
 ## [notifications]
 
 Notification channels, used by DHCP scopes (`notify`, `notify_channels` in
@@ -1804,7 +1901,8 @@ What each sends (title, message and fields such as scope, host name, IP and MAC 
 `{ enabled = true, channels = [...] }` (`channels` empty: every enabled channel). Codes:
 `restart_needed`, `filter_list_failed`, `filter_list_duplicates`, `filter_list_stale`, `low_disk`, `low_memory`,
 `rate_limited`, `queries_not_logged`, `certificate_expired`, `certificate_expiring`,
-`certificate_unreadable`, `update_available`, `client_source_failed`, `trust_anchor_refresh_failed`. The messages are
+`certificate_unreadable`, `update_available`, `client_source_failed`, `trust_anchor_refresh_failed`,
+`listener_probe_failed`, `watchdog_restarted`, `watchdog_stalled`. The messages are
 checked every minute and a notification goes out when one appears (numbers in its text, such as
 free space, aside; a newer release is news). The messages present are remembered in
 `<data_dir>/notified-messages.json`, so a restart does not announce them again.

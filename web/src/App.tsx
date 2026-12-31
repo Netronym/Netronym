@@ -11,6 +11,7 @@ import { SetupGuidePage } from "./pages/SetupGuidePage";
 import { QueryLogPage } from "./pages/QueryLogPage";
 import { AnomaliesPage } from "./pages/AnomaliesPage";
 import { ServerLogPage } from "./pages/ServerLogPage";
+import { SystemPage } from "./pages/SystemPage";
 import { AccountPage } from "./pages/AccountPage";
 import { RulesPage } from "./pages/filtering/RulesPage";
 import { ListsPage } from "./pages/filtering/ListsPage";
@@ -71,6 +72,7 @@ export function App() {
         <Route index element={<DashboardPage />} />
         <Route path="querylog" element={<QueryLogPage />} />
         <Route path="anomalies" element={<AnomaliesPage />} />
+        <Route path="system" element={<SystemPage />} />
         <Route path="logs" element={<ServerLogPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="dhcp" element={<DhcpPage />} />

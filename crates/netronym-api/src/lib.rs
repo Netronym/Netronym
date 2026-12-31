@@ -17,6 +17,7 @@ mod mcp;
 pub mod notifywatch;
 pub mod oui;
 pub mod routes;
+pub mod support;
 pub mod tools;
 mod web;
 
@@ -71,6 +72,8 @@ pub struct Server {
     pub log_dir: Option<std::path::PathBuf>,
     /// The DHCP server, when running.
     pub dhcp: Option<Arc<netronym_server::dhcp::DhcpService>>,
+    /// The probes of the server's own listeners.
+    pub probes: Arc<netronym_server::probes::ProbeService>,
 }
 
 /// What the handlers share.

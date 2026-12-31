@@ -1,12 +1,13 @@
 //! `netronymd healthcheck`: exits 0 when the server answers a DNS query on its first listen
 //! address (the loopback address for a wildcard one), for container health checks without
-//! curl or dig.
+//! curl or dig. It asks the probe name the running server wrote to `<data_dir>/probe.token`
+//! (answered locally and kept out of the query log), or `localhost.` when there is none.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
-use netronym_proto::{Message, Name, Question, Rtype};
+use netronym_proto::Name;
 
 pub const USAGE: &str = "netronymd [-c FILE] healthcheck
     Exits 0 when the server answers a DNS query on its first listen address (127.0.0.1 or ::1
@@ -24,28 +25,18 @@ pub fn target(listen: &[SocketAddr]) -> Option<SocketAddr> {
     Some(a)
 }
 
+/// The name to ask: the running server's probe name, else `localhost.`.
+pub fn name(data_dir: &Path) -> Name {
+    netronym_server::probes::read_token_file(data_dir)
+        .and_then(|t| netronym_server::probes::name_for(&t))
+        .or_else(|| Name::parse("localhost.").ok())
+        .unwrap_or_else(Name::root)
+}
+
 /// Any well-formed answer with our id counts: the server is up, whatever its policy says.
-pub fn ask(addr: SocketAddr, timeout: Duration) -> Result<(), String> {
-    let bind: SocketAddr = if addr.is_ipv4() {
-        "0.0.0.0:0".parse().map_err(|_| "address")?
-    } else {
-        "[::]:0".parse().map_err(|_| "address")?
-    };
-    let sock = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
-    sock.set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    let id = (std::process::id() as u16) ^ 0x5a5a;
-    let name = Name::parse("localhost.").map_err(|e| e.to_string())?;
-    let mut q = Message::query(id, Question::new(name, Rtype::A));
-    q.header.rd = false;
-    let wire = q.to_wire().map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 4096];
+pub fn ask(addr: SocketAddr, name: &Name, timeout: Duration) -> Result<(), String> {
     for _ in 0..3 {
-        sock.send_to(&wire, addr).map_err(|e| e.to_string())?;
-        if let Ok((len, from)) = sock.recv_from(&mut buf)
-            && from == addr
-            && Message::from_wire(&buf[..len]).is_ok_and(|m| m.header.id == id)
-        {
+        if netronym_server::probes::ask_udp_blocking(addr, name, timeout) {
             return Ok(());
         }
     }
@@ -56,12 +47,13 @@ pub fn run(config_path: &Path) -> Result<(), String> {
     let cfg = netronym_server::Config::from_file(config_path).map_err(|e| e.to_string())?;
     let addr = target(&cfg.listen)
         .ok_or("no plain DNS listener (listen) to check; check the encrypted ones another way")?;
-    ask(addr, Duration::from_secs(1))
+    ask(addr, &name(&cfg.data_dir), Duration::from_secs(1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::UdpSocket;
 
     #[test]
     fn wildcard_addresses_become_loopback() {
@@ -77,6 +69,21 @@ mod tests {
         let free = UdpSocket::bind("127.0.0.1:0").unwrap();
         let addr = free.local_addr().unwrap();
         drop(free);
-        assert!(ask(addr, Duration::from_millis(100)).is_err());
+        assert!(
+            ask(
+                addr,
+                &name(Path::new("/nonexistent")),
+                Duration::from_millis(100)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_probe_token_is_used_when_there_is_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(name(dir.path()), Name::parse("localhost.").unwrap());
+        netronym_server::probes::write_token_file(dir.path()).unwrap();
+        assert_eq!(name(dir.path()), netronym_server::probes::probe_name());
     }
 }

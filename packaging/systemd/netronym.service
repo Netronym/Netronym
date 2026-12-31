@@ -5,7 +5,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+# READY once the listeners are up; the watchdog thread pings WatchdogSec. Exit status 70 is
+# Netronym's own watchdog restarting a stuck server. An in-place restart (same PID, re-exec)
+# announces RELOADING=1 and the new process's READY=1 ends it; STOPPING=1 is only for exits.
+Type=notify
+NotifyAccess=main
+WatchdogSec=120
+TimeoutStartSec=300
 User=netronym
 Group=netronym
 # /etc/netronym (the web UI writes settings back), /var/lib/netronym and /var/log/netronym,

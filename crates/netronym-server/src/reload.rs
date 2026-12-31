@@ -9,7 +9,7 @@
 //! - `rate_limit`, `trusted_proxies`, `locally_served_zones`, `access`, `default_records`,
 //!   `[[tsig_key]]`, `runtime_clients`;
 //! - `query_log`, `statistics`, `anomalies`, `log_export`, `[dhcp]` scopes (turning DHCP on or
-//!   off needs a restart), `[notifications]`;
+//!   off needs a restart), `[notifications]`, `[probes]` (read at each round);
 //! - `[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`: the record types reading them
 //!   restart (see `recordtypes.rs`).
 //!
@@ -141,6 +141,7 @@ fn restart_fields(old: &Config, new: &Config, out: &mut Vec<&'static str>) {
             http,
             block_page,
             log,
+            watchdog,
         ]
     );
 }
@@ -350,6 +351,9 @@ impl Reloader {
             && a.reconfigure(&new.anomalies, &new.query_log)
         {
             report.applied.push("anomalies");
+        }
+        if current.probes != new.probes {
+            report.applied.push("probes");
         }
         if let Some(records) = self.records.get() {
             let changed =

@@ -270,7 +270,9 @@ path = [
     "crates/netronym-server/src/listhealth.rs",
     "crates/netronym-server/src/preview.rs",
     "crates/netronym-server/src/preview/tests.rs",
+    "crates/netronym-server/src/probes.rs",
     "crates/netronym-server/src/trial.rs",
+    "crates/netronym-server/src/watchdog.rs",
 ]
 precedence = "override"
 SPDX-FileComment = "provenance:telltale"

@@ -169,7 +169,8 @@ async fn lists_download_a_few_at_a_time_in_order() {
         })
         .collect();
     let s = section(&format!("[filtering]\nhosts_files = []\n{lists}"));
-    let service = FilterService::new(dir.path(), s, netronym_proto::Name::root()).unwrap();
+    let service =
+        Arc::new(FilterService::new(dir.path(), s, netronym_proto::Name::root()).unwrap());
     let started = std::time::Instant::now();
     let report = service.refresh(&http(), true).await;
     let ids: Vec<u32> = report.iter().map(|(id, _)| *id).collect();
@@ -215,7 +216,8 @@ enabled = false
         base = srv.base,
         local = local.display()
     ));
-    let service = FilterService::new(dir.path(), s, netronym_proto::Name::root()).unwrap();
+    let service =
+        Arc::new(FilterService::new(dir.path(), s, netronym_proto::Name::root()).unwrap());
     let blocked = |svc: &FilterService, host: &str| {
         let f = svc.current();
         let info = ClientInfo::default();
@@ -324,7 +326,8 @@ enabled = false
     // A changed URL starts over without the old validators.
     let mut moved = service.section();
     moved.lists[0].url = format!("{}/list?v=2", srv.base);
-    let moved = FilterService::new(dir.path(), moved, netronym_proto::Name::root()).unwrap();
+    let moved =
+        Arc::new(FilterService::new(dir.path(), moved, netronym_proto::Name::root()).unwrap());
     *srv.body.lock().unwrap() = "||other.example^\n||more.example^\n".to_string();
     assert!(
         moved
@@ -716,4 +719,31 @@ fn a_failed_write_leaves_no_temporary_file() {
     std::fs::remove_dir(&target).unwrap();
     store.write_atomic(&target, b"ok").unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"ok");
+}
+
+// The lock is held across awaits on purpose: it stands for a rebuild that takes a long time.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_async_rebuild_leaves_the_runtime_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Arc::new(plain_service(dir.path()));
+    // A rebuild in progress, held on a lock the test owns. One runtime thread only: a rebuild
+    // run on it would stop the sleep below (and, here, deadlock on the lock).
+    let held = service.rebuilding.lock().unwrap();
+    let rebuild = tokio::spawn({
+        let service = service.clone();
+        async move { service.rebuild_async().await }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::time::sleep(Duration::from_millis(50)),
+    )
+    .await
+    .expect("the runtime keeps running timers while a rebuild is under way");
+    assert!(!rebuild.is_finished());
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(10), rebuild)
+        .await
+        .expect("the rebuild finishes")
+        .unwrap();
 }

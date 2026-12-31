@@ -26,6 +26,9 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(update_check))
         .routes(routes!(messages))
         .routes(routes!(metrics))
+        .routes(routes!(operations))
+        .routes(routes!(probes_run))
+        .routes(routes!(support_package))
         .routes(routes!(tls_status))
         .routes(routes!(setup_guide))
         .routes(routes!(mobileconfig))
@@ -323,7 +326,15 @@ pub struct CertificateStatus {
 
 /// The certificates in use: the encrypted DNS one (`[tls]`) and the web service's.
 pub fn certificates(server: &Server) -> Vec<CertificateStatus> {
-    let c = server.reloader.config();
+    certificates_of(&server.reloader.config(), &server.data_dir)
+}
+
+/// [`certificates`] for a configuration and data directory (the offline support package has no
+/// running server).
+pub fn certificates_of(
+    c: &netronym_server::Config,
+    data_dir: &std::path::Path,
+) -> Vec<CertificateStatus> {
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
     if let Some(t) = &c.tls {
         files.push((
@@ -335,7 +346,7 @@ pub fn certificates(server: &Server) -> Vec<CertificateStatus> {
         let web = match (&c.http.certificate, &c.tls) {
             (Some(p), _) => Some(p.clone()),
             (None, Some(_)) => None,
-            (None, None) => Some(server.data_dir.join("web-tls").join("cert.pem")),
+            (None, None) => Some(data_dir.join("web-tls").join("cert.pem")),
         };
         if let Some(p) = web {
             files.push(("Web service (HTTPS)".into(), p));
@@ -594,6 +605,25 @@ pub struct ServerMessage {
 
 const LOW_DISK_BYTES: u64 = 512 << 20;
 
+/// The message about listeners failing their probes. Which listener and why change from round to
+/// round and are on the System page; this text (a notification's key) holds only the count.
+fn probe_failure_text(failing: usize) -> String {
+    match failing {
+        1 => "1 listener does not answer its own probe; the System page has the details".into(),
+        n => {
+            format!("{n} listeners do not answer their own probes; the System page has the details")
+        }
+    }
+}
+
+/// What a watchdog check failing means.
+fn check_means(check: &str) -> &'static str {
+    match check {
+        "runtime" => "the runtime did not run a task",
+        _ => "the UDP listener did not answer its own probe",
+    }
+}
+
 /// The UTC date of Unix seconds.
 fn day(secs: u64) -> String {
     i64::try_from(secs)
@@ -753,6 +783,7 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             Some("/querylog"),
         );
     }
+    let warn_days = i64::from(server.reloader.config().probes.cert_warn_days);
     for c in certificates(server) {
         match (&c.certificate, &c.error) {
             (Some(info), _) if info.days_left < 0 => add(
@@ -764,7 +795,7 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
                 ),
                 Some("/settings"),
             ),
-            (Some(info), _) if info.days_left < 14 && !info.self_signed => add(
+            (Some(info), _) if info.days_left < warn_days && !info.self_signed => add(
                 Level::Warning,
                 "certificate_expiring",
                 format!(
@@ -829,6 +860,48 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             Some("/settings?tab=devices"),
         ),
     }
+    let failing = server.probes.failing();
+    if !failing.is_empty() {
+        add(
+            Level::Warning,
+            "listener_probe_failed",
+            probe_failure_text(failing.len()),
+            Some("/system"),
+        );
+    }
+    if let Some((last, count)) = netronym_server::watchdog::recent_restart(
+        &server.data_dir,
+        std::time::Duration::from_secs(24 * 3600),
+    ) {
+        add(
+            Level::Warning,
+            "watchdog_restarted",
+            format!(
+                "The watchdog restarted Netronym at {} ({count} in the last 24 hours); its dump is \
+                 on the System page",
+                i64::try_from(last)
+                    .ok()
+                    .and_then(|s| jiff::Timestamp::from_second(s).ok())
+                    .map_or_else(|| last.to_string(), |t| t.to_string())
+            ),
+            Some("/system"),
+        );
+    }
+    let dog = netronym_server::watchdog::status();
+    if dog.stalled
+        && let Some(worst) = dog.checks.iter().max_by_key(|c| c.age_secs)
+    {
+        add(
+            Level::Error,
+            "watchdog_stalled",
+            format!(
+                "The server has not answered its own checks for {} s and was not restarted ({})",
+                worst.age_secs,
+                check_means(&worst.check)
+            ),
+            Some("/system"),
+        );
+    }
     if let Some(e) = netronym_server::trustanchors::last_failure() {
         add(
             Level::Warning,
@@ -878,7 +951,22 @@ async fn metrics(
             .ok_or_else(|| ApiError::unauthorized("the session ended or the token is invalid"))?;
         Auth(principal).require(Section::Dashboard, Access::View)?;
     }
-    let server = s.server()?;
+    let server = s.server()?.clone();
+    let text = netronym_server::audit::spawn_blocking(move || metrics_text(&server))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        text,
+    )
+        .into_response())
+}
+
+/// The metrics in the Prometheus text format.
+pub fn metrics_text(server: &Server) -> String {
     let f = server.filters.current();
     let gauges = netronym_server::metrics::Gauges {
         cache_entries: server.pipeline.cache_entries(),
@@ -893,12 +981,174 @@ async fn metrics(
         protection_active: f.protection_at(jiff::Timestamp::now()),
         upstreams: server.pipeline.upstream_health(),
     };
+    let mut out = server.pipeline.metrics().render(&gauges);
+    server.probes.render_metrics(&mut out);
+    netronym_server::watchdog::render_metrics(&mut out);
+    render_certificate_expiry(&mut out, &certificates(server));
+    out
+}
+
+fn render_certificate_expiry(out: &mut String, certs: &[CertificateStatus]) {
+    use std::fmt::Write as _;
+    let known: Vec<(&str, i64)> = certs
+        .iter()
+        .filter_map(|c| Some((c.purpose.as_str(), c.certificate.as_ref()?.not_after_unix)))
+        .collect();
+    if known.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "# HELP netronym_certificate_expiry_timestamp_seconds Unix time a certificate in use expires.\n\
+         # TYPE netronym_certificate_expiry_timestamp_seconds gauge"
+    );
+    for (purpose, at) in known {
+        let _ = writeln!(
+            out,
+            "netronym_certificate_expiry_timestamp_seconds{{purpose=\"{}\"}} {at}",
+            netronym_server::metrics::escape_label(purpose)
+        );
+    }
+}
+
+/// The listener probes, the certificates and the watchdog.
+#[derive(Serialize, ToSchema)]
+pub struct OperationsStatus {
+    probes: netronym_server::probes::ListenerProbeStatus,
+    certificates: Vec<CertificateStatus>,
+    /// Certificates closer to expiry than this many days raise a message (`[probes]
+    /// cert_warn_days`).
+    cert_warn_days: u32,
+    watchdog: netronym_server::watchdog::WatchdogStatus,
+}
+
+/// What `GET /system/operations` returns.
+pub fn operations_of(server: &Server) -> OperationsStatus {
+    let config = server.reloader.config();
+    server.probes.set_config(&config.probes);
+    OperationsStatus {
+        probes: server.probes.status(),
+        certificates: certificates_of(&config, &server.data_dir),
+        cert_warn_days: config.probes.cert_warn_days,
+        watchdog: netronym_server::watchdog::status(),
+    }
+}
+
+/// The probes of this server's own listeners, its certificates and the watchdog (this node
+/// only).
+#[utoipa::path(get, path = "/system/operations", tag = "system",
+    responses((status = 200, body = OperationsStatus), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn operations(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+) -> ApiResult<Json<OperationsStatus>> {
+    auth.require(Section::Settings, Access::View)?;
+    let server = s.server()?.clone();
+    let out = netronym_server::audit::spawn_blocking(move || operations_of(&server))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(out))
+}
+
+/// Probes every listener now (also when the regular probes are off) and returns the same body
+/// as `GET /system/operations`.
+#[utoipa::path(post, path = "/system/probes/run", tag = "system",
+    responses((status = 200, body = OperationsStatus), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn probes_run(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+) -> ApiResult<Json<OperationsStatus>> {
+    auth.require(Section::Settings, Access::View)?;
+    let server = s.server()?.clone();
+    server.probes.round(&server.reloader.config().probes).await;
+    let out = netronym_server::audit::spawn_blocking(move || operations_of(&server))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(out))
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SupportQuery {
+    /// Add the end of the server log (default yes; needs Logs access).
+    #[serde(default = "yes")]
+    logs: bool,
+    /// What to do with IP and MAC addresses in log lines, dumps and message texts:
+    /// `pseudonymize` (default; replaced by labels such as `lan4-1`) or `keep`.
+    #[serde(default)]
+    addresses: Option<String>,
+}
+
+/// A support package: one `.tar.gz` with the version, the configuration without secrets,
+/// checks, the state of the probes, certificates and watchdog, counts and the end of the log,
+/// for a bug report. A `MANIFEST.txt` lists what is inside and what was left out; it holds no
+/// query log, client statistics, DHCP leases, zone contents, users or tokens. Review it before
+/// attaching it anywhere.
+#[utoipa::path(post, path = "/system/support-package", tag = "system", params(SupportQuery),
+    responses((status = 200, content_type = "application/gzip", body = Vec<u8>),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 503, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn support_package(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    axum::extract::Query(q): axum::extract::Query<SupportQuery>,
+) -> ApiResult<Response> {
+    auth.require(Section::Settings, Access::View)?;
+    if q.logs {
+        auth.require(Section::Logs, Access::View)?;
+    }
+    let keep_addresses = match q.addresses.as_deref() {
+        None | Some("pseudonymize") => false,
+        Some("keep") => true,
+        Some(other) => {
+            return Err(ApiError::bad_request(format!(
+                "addresses must be pseudonymize or keep, not {other:?}"
+            )));
+        }
+    };
+    let server = s.server()?.clone();
+    let state = s.clone();
+    let opts = crate::support::SupportOptions {
+        logs: q.logs,
+        keep_addresses,
+    };
+    let (bytes, name) = netronym_server::audit::spawn_blocking(move || {
+        crate::support::build_live(&server, &state, &auth, &opts)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(ApiError::internal)?;
     Ok((
-        [(
-            header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
-        server.pipeline.metrics().render(&gauges),
+        [
+            (header::CONTENT_TYPE, "application/gzip".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        bytes,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe_failure_text;
+
+    #[test]
+    fn the_probe_message_holds_a_count_and_no_details() {
+        let one = probe_failure_text(1);
+        let three = probe_failure_text(3);
+        assert!(one.starts_with("1 listener does not answer"), "{one}");
+        assert!(three.starts_with("3 listeners do not answer"), "{three}");
+        // Only the count differs, so the notification key is stable while the details change.
+        assert_eq!(one.matches(char::is_numeric).count(), 1);
+        assert_eq!(three.matches(char::is_numeric).count(), 1);
+        assert!(!one.contains(':') && !three.contains(':'));
+    }
 }

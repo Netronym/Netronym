@@ -626,6 +626,13 @@ impl Pipeline {
 
     async fn handle_all_inner(&self, ctx: &RequestContext, raw: &[u8]) -> Option<Vec<Vec<u8>>> {
         let parsed = Message::from_wire_info(raw);
+        // Probes are answered here and kept out of the log, statistics, metrics and rate limits.
+        if let Ok((m, _)) = &parsed
+            && crate::probes::is_probe(m)
+        {
+            let r = self.error(m, Opcode::QUERY, Rcode::NXDOMAIN, false, None);
+            return Some(vec![self.encode(m.edns.as_ref(), &r, ctx.protocol, 0)?]);
+        }
         let ctx = &match &parsed {
             Ok((m, _)) => self.client_context(ctx, m),
             Err(_) => *ctx,

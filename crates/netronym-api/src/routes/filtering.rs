@@ -919,7 +919,7 @@ async fn refresh_one(server: &Server, id: u32) {
         .iter()
         .any(|(_, o)| matches!(o, RefreshOutcome::Updated { .. }))
     {
-        server.filters.rebuild();
+        server.filters.rebuild_async().await;
     }
 }
 
@@ -1374,7 +1374,7 @@ async fn refresh_lists(
         .iter()
         .any(|(_, o)| matches!(o, RefreshOutcome::Updated { .. }))
     {
-        server.filters.rebuild();
+        server.filters.rebuild_async().await;
     }
     Ok(Json(
         report

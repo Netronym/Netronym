@@ -26,6 +26,7 @@ token*. To let it change filtering too, give the role Modify on Filtering.
 | `server_status` | Dashboard View | Version, uptime, listeners, protection state, alerts. |
 | `get_statistics` | Dashboard View | Counters, series and top lists (`span`, `limit`, `node`). |
 | `get_upstream_health` | Dashboard View | Per-upstream latency percentiles, error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes (`node`). |
+| `get_operations_status` | Settings View | This node's probes of its own listeners, its certificates with expiry and the watchdog (checks, restarts, newest dump). |
 | `search_query_log` | Logs View | Recent queries (`name`, `client`, `group`, `kind`, `qtype`, `rcode`, `minutes`, `limit`, `node`). |
 | `list_anomalies` | Logs View | Unusual activity per device with its evidence (`state`, `kind`, `node`); never changes anything. |
 | `list_changes` | Administration View | The change history, newest first, with the difference (`actor`, `action`, `target`, `since`, `limit`, `node`). Secrets are never shown. |

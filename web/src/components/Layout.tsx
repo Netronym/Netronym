@@ -3,7 +3,7 @@ import { useDisclosure } from "@mantine/hooks";
 import {
   IconBan, IconBell, IconChecklist, IconHelpCircle, IconDashboard, IconDatabaseExport, IconDevices, IconListCheck, IconLogout, IconMoon, IconRoute,
   IconSearch, IconServer, IconSettings, IconShieldCheck, IconSitemap, IconSun, IconTerminal2, IconUser, IconUsersGroup,
-  IconAlertTriangle, IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork, IconHistory,
+  IconAlertTriangle, IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork, IconHistory, IconActivityHeartbeat,
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -160,6 +160,7 @@ export function Layout() {
           {link({ to: "/setup-guide", label: t("Setup guide"), icon: IconHelpCircle })}
           {can("dhcp") && link({ to: "/dhcp", label: t("DHCP"), icon: IconNetwork })}
           {can("dns_client") && link({ to: "/tools/dns-client", label: t("DNS client"), icon: IconTerminal2 })}
+          {can("settings") && link({ to: "/system", label: t("System"), icon: IconActivityHeartbeat })}
           {can("logs") && link({ to: "/logs", label: t("Server log"), icon: IconFileText })}
           {can("administration") && (
             <>

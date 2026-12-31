@@ -41,6 +41,7 @@ crates/netronym-api/src/routes/stats.rs	original
 crates/netronym-api/src/routes/system.rs	original
 crates/netronym-api/src/routes/tools.rs	original
 crates/netronym-api/src/routes/zones.rs	original
+crates/netronym-api/src/support.rs	original
 crates/netronym-api/src/tools.rs	original
 crates/netronym-api/src/web.rs	original
 crates/netronym-api/tests/admin.rs	original
@@ -58,6 +59,7 @@ crates/netronym-api/tests/session.rs	original
 crates/netronym-api/tests/settings.rs	original
 crates/netronym-api/tests/sso.rs	original
 crates/netronym-api/tests/stats.rs	original
+crates/netronym-api/tests/support.rs	original
 crates/netronym-api/tests/zones.rs	original
 crates/netronym-client/src/address.rs	derived:technitium
 crates/netronym-client/src/client.rs	derived:technitium+telltale
@@ -245,6 +247,7 @@ crates/netronym-server/src/listhealth.rs	derived:telltale
 crates/netronym-server/src/listhealth/tests.rs	original
 crates/netronym-server/src/localroot.rs	original
 crates/netronym-server/src/logexport.rs	derived:technitium	2025 Zafer Balkan <zafer@zaferbalkan.com>
+crates/netronym-server/src/logring.rs	original
 crates/netronym-server/src/metrics.rs	original
 crates/netronym-server/src/nameservers.rs	derived:technitium
 crates/netronym-server/src/notifications.rs	original
@@ -258,6 +261,7 @@ crates/netronym-server/src/pipeline/recordtypes.rs	derived:technitium
 crates/netronym-server/src/pipeline/tests.rs	original
 crates/netronym-server/src/preview.rs	derived:telltale
 crates/netronym-server/src/preview/tests.rs	derived:telltale
+crates/netronym-server/src/probes.rs	derived:telltale
 crates/netronym-server/src/proxyproto.rs	derived:technitium
 crates/netronym-server/src/quic.rs	original
 crates/netronym-server/src/ratelimit.rs	derived:technitium
@@ -267,8 +271,10 @@ crates/netronym-server/src/recordtypes/kinds.rs	original
 crates/netronym-server/src/recordtypes/settings.rs	original
 crates/netronym-server/src/recordtypes/urls.rs	original
 crates/netronym-server/src/recursion.rs	derived:technitium
+crates/netronym-server/src/redact.rs	original
 crates/netronym-server/src/refresh.rs	derived:technitium
 crates/netronym-server/src/reload.rs	original
+crates/netronym-server/src/sdnotify.rs	original
 crates/netronym-server/src/special.rs	derived:technitium
 crates/netronym-server/src/system.rs	original
 crates/netronym-server/src/tls.rs	original
@@ -278,6 +284,7 @@ crates/netronym-server/src/trustanchors.rs	original
 crates/netronym-server/src/trustanchors/tests.rs	original
 crates/netronym-server/src/tsigcmd.rs	original
 crates/netronym-server/src/updatecheck.rs	original
+crates/netronym-server/src/watchdog.rs	derived:telltale
 crates/netronym-server/src/zonecmd.rs	original
 crates/netronym-server/src/zoneops.rs	original
 crates/netronym-server/src/zones.rs	derived:technitium
@@ -285,6 +292,7 @@ crates/netronym-server/tests/client_sources.rs	original
 crates/netronym-server/tests/dhcp.rs	original
 crates/netronym-server/tests/dnssec.rs	original
 crates/netronym-server/tests/encrypted.rs	original
+crates/netronym-server/tests/probes.rs	original
 crates/netronym-server/tests/proxy.rs	original
 crates/netronym-server/tests/recursion.rs	original
 crates/netronym-server/tests/secondary.rs	original
@@ -333,6 +341,7 @@ crates/netronymd/src/querylogcmd.rs	original
 crates/netronymd/src/remote.rs	original
 crates/netronymd/src/remotecmd.rs	original
 crates/netronymd/src/seed.rs	original
+crates/netronymd/src/supportcmd.rs	original
 crates/netronymd/src/usercmd.rs	original
 crates/netronymd/tests/binary.rs	original
 fuzz/fuzz_targets/cache_response.rs	original

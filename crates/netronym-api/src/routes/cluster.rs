@@ -117,7 +117,7 @@ pub(crate) fn role(k: NodeKind) -> NodeRole {
     }
 }
 
-fn status_of(state: Option<&ClusterState>) -> ClusterStatus {
+pub(crate) fn status_of(state: Option<&ClusterState>) -> ClusterStatus {
     let Some(s) = state else {
         return ClusterStatus {
             initialized: false,

@@ -56,6 +56,7 @@ Pi-hole installations.
   - a query log and statistics;
   - unusual activity per device: query rate spikes, heavy traffic to one domain, many new domains, regular phone-home, NXDOMAIN storms and random-looking names, learned per device, explained, with acknowledge, mute and notifications;
   - change history: who changed what, when, with the difference, for settings, filtering, zones and users;
+  - operations: a watchdog that restarts a stuck server and keeps a dump, probes of every listener with certificate expiry warnings, and a support package for bug reports (`netronymd support-package`, or System → Support package);
   - clustering (shared zones and settings over the cluster catalog);
   - users, roles, per-zone access lists, two-factor login, single sign-on (OpenID Connect),
     LDAP and API tokens;

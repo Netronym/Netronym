@@ -20,6 +20,7 @@ www.example.org. 300 IN A 192.0.2.1
 ";
 
 struct Server {
+    pipeline: Arc<Pipeline>,
     running: Running,
     ca: CertificateDer<'static>,
     _dir: tempfile::TempDir,
@@ -86,10 +87,11 @@ async fn server(filtering: Option<&str>, trusted_proxies: &[&str]) -> Server {
         certificates: Some(certs.clone()),
         ..ListenerSettings::default()
     };
-    let running = netronym_server::start(pipeline, &[any], settings)
+    let running = netronym_server::start(pipeline.clone(), &[any], settings)
         .await
         .unwrap();
     Server {
+        pipeline,
         running,
         ca,
         _dir: dir,
@@ -539,4 +541,68 @@ async fn doh_over_http3() {
     }
     // The ClientID came from the server name.
     assert_eq!(addresses(&Message::from_wire(&body).unwrap()), ["10.9.9.9"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probes_answer_on_every_listener() {
+    use netronym_server::probes::{ProbeService, ProbesConfig};
+    let s = server(None, &[]).await;
+    let counters = || {
+        s.pipeline
+            .metrics()
+            .render(&netronym_server::metrics::Gauges::default())
+            .lines()
+            .filter(|l| {
+                l.starts_with("netronym_queries_total") || l.starts_with("netronym_responses")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let before = counters();
+    let probes = ProbeService::new();
+    probes.set_listeners(&s.running);
+    probes.round(&ProbesConfig::default()).await;
+    let status = probes.status();
+    let mut seen: Vec<String> = status
+        .results
+        .iter()
+        .filter(|r| r.skipped.is_none())
+        .map(|r| {
+            assert_eq!(r.ok, Some(true), "{}: {:?}", r.protocol, r.error);
+            assert!(r.latency_ms.is_some() && r.last_success.is_some());
+            r.protocol.clone()
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(seen, ["doh", "doh3", "doq", "dot", "tcp", "udp"]);
+    let skipped: Vec<(&str, &str)> = status
+        .results
+        .iter()
+        .filter_map(|r| Some((r.protocol.as_str(), r.skipped.as_deref()?)))
+        .collect();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].0, "doh_plain");
+    assert!(skipped[0].1.contains("reverse proxy"));
+    assert!(probes.failing().is_empty());
+    assert_eq!(counters(), before, "the probes are not counted as queries");
+
+    // A listener that stops answering is noticed, after two rounds.
+    let mut gone = s.running.addresses();
+    gone.udp = vec!["127.0.0.1:9".parse().unwrap()];
+    let probes = ProbeService::new();
+    probes.set_addresses(&gone);
+    let quick = ProbesConfig {
+        timeout_ms: 300,
+        ..ProbesConfig::default()
+    };
+    probes.round(&quick).await;
+    assert!(probes.failing().is_empty());
+    probes.round(&quick).await;
+    let failing = probes.failing();
+    assert_eq!(failing.len(), 1);
+    assert_eq!(
+        (failing[0].protocol.as_str(), failing[0].ok),
+        ("udp", Some(false))
+    );
+    assert!(failing[0].error.is_some());
 }

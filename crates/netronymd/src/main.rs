@@ -18,6 +18,7 @@ const USAGE: &str =
        netronymd tsig generate NAME [ALGORITHM]
        netronymd [--config FILE] healthcheck
        netronymd [--config FILE] diagnose [-o FILE] [--no-logs]
+       netronymd [--config FILE] support-package [-o FILE] [--no-logs] [--keep-addresses] [--offline]
 
   -c, --config FILE   configuration file (default: /etc/netronym/netronym.toml)
       --check         validate the configuration, zone store and zone files, then exit
@@ -78,6 +79,7 @@ mod querylogcmd;
 mod remote;
 mod remotecmd;
 mod seed;
+mod supportcmd;
 mod usercmd;
 
 /// Records an import in the change history (what it wrote is noticed again at the next start
@@ -198,6 +200,10 @@ fn main() -> ExitCode {
                 let rest: Vec<String> = args.by_ref().collect();
                 return finish(diagnose::run(&config_path, &rest, &mut std::io::stdout()));
             }
+            "support-package" => {
+                let rest: Vec<String> = args.by_ref().collect();
+                return finish(supportcmd::run(&config_path, &rest, &mut std::io::stdout()));
+            }
             "tsig" => {
                 let rest: Vec<String> = args.by_ref().collect();
                 return match tsigcmd::run(&rest, &mut std::io::stdout()) {
@@ -214,7 +220,7 @@ fn main() -> ExitCode {
             }
             "-h" | "--help" => {
                 println!(
-                    "{USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}",
+                    "{USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}",
                     zonecmd::USAGE,
                     filtercmd::USAGE,
                     remotecmd::FILTER_USAGE,
@@ -226,7 +232,8 @@ fn main() -> ExitCode {
                     netronym_import::adguard::USAGE,
                     netronym_import::pihole::USAGE,
                     health::USAGE,
-                    diagnose::USAGE
+                    diagnose::USAGE,
+                    supportcmd::USAGE
                 );
                 return ExitCode::SUCCESS;
             }
@@ -333,6 +340,15 @@ fn main() -> ExitCode {
         },
         _ => None,
     };
+    // Only the instance that owns the zone store writes probe.token and starts the watchdog (a
+    // second one fails above and leaves the running one's alone). Both start before the zones
+    // and filter lists load.
+    let watchdog = (!check).then(|| {
+        if let Err(e) = netronym_server::probes::write_token_file(&config.data_dir) {
+            tracing::warn!(error = %e, "the probe name could not be written to probe.token");
+        }
+        netronym_server::watchdog::spawn(&config.watchdog, &config.data_dir)
+    });
     let (zones, file_zones) = match config.load_all_zones(store.as_ref()) {
         Ok(z) => z,
         Err(e) => return fail(&e),
@@ -368,6 +384,11 @@ fn main() -> ExitCode {
         Ok(rt) => rt,
         Err(e) => return fail(&e),
     };
+    if let Some(w) = &watchdog {
+        w.attach(runtime.handle().clone());
+    }
+    #[cfg(debug_assertions)]
+    netronym_server::watchdog::test_wedge(runtime.handle());
     let restart = Arc::new(tokio::sync::Notify::new());
     let restart_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let code = runtime.block_on(async {
@@ -557,6 +578,7 @@ fn main() -> ExitCode {
                 None
             }
         };
+        let probes = netronym_server::probes::ProbeService::new();
         let api_server = netronym_api::Server {
             pipeline: pipeline.clone(),
             filters: filters.clone(),
@@ -568,6 +590,7 @@ fn main() -> ExitCode {
             record_types: record_types.clone(),
             log_dir: config.log.dir.clone(),
             dhcp: dhcp.as_ref().map(|d| d.service()),
+            probes: probes.clone(),
         };
         reloader.notifier().set_vendor_lookup(netronym_api::oui::vendor);
         pipeline.identifier().set_vendor_lookup(netronym_api::oui::vendor);
@@ -583,6 +606,14 @@ fn main() -> ExitCode {
             Ok(r) => r,
             Err(e) => return fail(&e),
         };
+        probes.set_listeners(&running);
+        let _probes = probes.spawn({
+            let reloader = reloader.clone();
+            move || reloader.config().probes
+        });
+        if let (Some(w), Some(a)) = (&watchdog, running.udp.first()) {
+            w.set_udp(*a);
+        }
         let web = if config.http.listen.is_empty() && config.http.https_listen.is_empty() {
             None
         } else {
@@ -653,6 +684,7 @@ fn main() -> ExitCode {
         // Zones loaded at startup notify their secondaries.
         pipeline.notifier().trigger_all();
         pipeline.refresher().trigger_all();
+        netronym_server::sdnotify::notify("READY=1");
         tokio::select! {
             _ = wait_for_signal() => tracing::info!("shutting down"),
             _ = restart.notified() => {
@@ -660,6 +692,13 @@ fn main() -> ExitCode {
                 tracing::warn!("restarting");
             }
         }
+        // A shutdown that takes a while is never a stall.
+        if let Some(w) = &watchdog {
+            w.stop();
+        }
+        netronym_server::sdnotify::notify(&netronym_server::sdnotify::shutdown_notice(
+            restart_requested.load(std::sync::atomic::Ordering::Relaxed),
+        ));
         running.shutdown().await;
         if let Some(b) = block_page {
             b.shutdown().await;

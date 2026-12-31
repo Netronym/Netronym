@@ -299,6 +299,7 @@ impl Env {
                 record_types,
                 log_dir: config.log.dir.clone(),
                 dhcp: dhcp.clone(),
+                probes: netronym_server::probes::ProbeService::new(),
             },
         ));
         let client = Client::with_state(dir, state);

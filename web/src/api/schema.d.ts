@@ -2010,6 +2010,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The probes of this server's own listeners, its certificates and the watchdog (this node
+         *     only).
+         */
+        get: operations["operations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/probes/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Probes every listener now (also when the regular probes are off) and returns the same body
+         *     as `GET /system/operations`.
+         */
+        post: operations["probes_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/support-package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A support package: one `.tar.gz` with the version, the configuration without secrets,
+         *     checks, the state of the probes, certificates and watchdog, counts and the end of the log,
+         *     for a bug report. A `MANIFEST.txt` lists what is inside and what was left out; it holds no
+         *     query log, client statistics, DHCP leases, zone contents, users or tokens. Review it before
+         *     attaching it anywhere.
+         */
+        post: operations["support_package"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/update": {
         parameters: {
             query?: never;
@@ -3708,6 +3771,46 @@ export interface components {
             stale_after_days?: number | null;
             url: string;
         };
+        /** @description One listener's latest probe. */
+        ListenerProbe: {
+            /** @description The address asked (a wildcard listener is asked on loopback). */
+            address: string;
+            error?: string | null;
+            /** Format: int32 */
+            failures_in_row: number;
+            /** Format: int64 */
+            failures_total: number;
+            /**
+             * Format: int64
+             * @description Unix seconds of the last probe.
+             */
+            last_checked?: number | null;
+            /**
+             * Format: int64
+             * @description Unix seconds of the last success.
+             */
+            last_success?: number | null;
+            /** Format: double */
+            latency_ms?: number | null;
+            /** @description Whether the last probe answered; absent while pending or skipped. */
+            ok?: boolean | null;
+            /** @description `udp`, `tcp`, `dot`, `doh`, `doh3`, `doq`, `proxy` or `doh_plain`. */
+            protocol: string;
+            /** @description Why this listener is not probed. */
+            skipped?: string | null;
+        };
+        /** @description The probes at a glance. */
+        ListenerProbeStatus: {
+            enabled: boolean;
+            /** Format: int64 */
+            interval_secs: number;
+            /**
+             * Format: int64
+             * @description Unix seconds of the last round.
+             */
+            last_round?: number | null;
+            results: components["schemas"]["ListenerProbe"][];
+        };
         Listeners: {
             dns: string[];
             doh: string[];
@@ -4034,6 +4137,18 @@ export interface components {
             reordered?: boolean;
             /** @description A secret changed (the values are `********`). */
             secret?: boolean;
+        };
+        /** @description The listener probes, the certificates and the watchdog. */
+        OperationsStatus: {
+            /**
+             * Format: int32
+             * @description Certificates closer to expiry than this many days raise a message (`[probes]
+             *     cert_warn_days`).
+             */
+            cert_warn_days: number;
+            certificates: components["schemas"]["CertificateStatus"][];
+            probes: components["schemas"]["ListenerProbeStatus"];
+            watchdog: components["schemas"]["WatchdogStatus"];
         };
         /**
          * @description Which DHCP server an OPNsense box runs.
@@ -5537,6 +5652,45 @@ export interface components {
             name: string;
             /** @description `primary` or `secondary`. */
             role: string;
+        };
+        /** @description One check's age in [`WatchdogStatus`]. */
+        WatchdogCheck: {
+            /**
+             * Format: int64
+             * @description Seconds since it last passed.
+             */
+            age_secs: number;
+            /** @description `runtime` or `listener`. */
+            check: string;
+        };
+        /** @description The watchdog at a glance. */
+        WatchdogStatus: {
+            /** @description `restart` or `log`. */
+            action: string;
+            /**
+             * Format: int64
+             * @description Stalls of this run that found the restart limit used up.
+             */
+            cap_reached_total: number;
+            checks: components["schemas"]["WatchdogCheck"][];
+            enabled: boolean;
+            /** @description The newest dump's file name, in `<data_dir>/watchdog/`. */
+            last_dump?: string | null;
+            /**
+             * Format: int64
+             * @description Unix seconds of the last restart the watchdog made.
+             */
+            last_restart?: number | null;
+            /** Format: int32 */
+            max_restarts_per_hour: number;
+            /** Format: int32 */
+            restarts_last_hour: number;
+            /** Format: int64 */
+            stall_secs: number;
+            /** @description A check has not passed for `stall_secs` and the server was not restarted. */
+            stalled: boolean;
+            /** @description systemd's watchdog is asked for pings. */
+            systemd_watchdog: boolean;
         };
         /**
          * @description Who may do what in one zone, replacing the Zones section permissions for it. Members of
@@ -12617,6 +12771,127 @@ export interface operations {
                 };
                 content: {
                     "text/plain": string;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    operations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationsStatus"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    probes_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationsStatus"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    support_package: {
+        parameters: {
+            query?: {
+                /** @description Add the end of the server log (default yes; needs Logs access). */
+                logs?: boolean;
+                /**
+                 * @description What to do with IP and MAC addresses in log lines, dumps and message texts:
+                 *     `pseudonymize` (default; replaced by labels such as `lan4-1`) or `keep`.
+                 */
+                addresses?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": number[];
                 };
             };
             401: {

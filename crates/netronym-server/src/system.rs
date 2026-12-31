@@ -26,6 +26,40 @@ pub struct HostInfo {
     pub disk_total_bytes: Option<u64>,
 }
 
+/// The top level of `dir`: its path, then each entry with its size (a folder ends in `/`).
+pub fn listing(dir: &Path) -> String {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return format!("{}: cannot read", dir.display());
+    };
+    let mut lines: Vec<String> = entries
+        .flatten()
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            match e.metadata() {
+                Ok(m) if m.is_dir() => format!("{name}/"),
+                Ok(m) => format!("{name}  {} bytes", m.len()),
+                Err(_) => name,
+            }
+        })
+        .collect();
+    lines.sort();
+    format!("{}\n{}", dir.display(), lines.join("\n"))
+}
+
+/// The newest `netronym*.log` in `dir`.
+pub fn newest_log_file(dir: &Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with("netronym") && n.ends_with(".log")
+        })
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
 /// When the process started (set at first use, early in `main`).
 pub fn started() -> Instant {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();

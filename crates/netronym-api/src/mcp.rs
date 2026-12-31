@@ -202,6 +202,17 @@ static TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "get_operations_status",
+        title: "Operations status",
+        description: "This node's probes of its own listeners (protocol, address, status, latency), its certificates with expiry, and the watchdog (checks, restarts, newest dump).",
+        section: Section::Settings,
+        access: Access::View,
+        read_only: true,
+        destructive: false,
+        schema: || schema(json!({}), &[]),
+        plan: |_| Ok(vec![("", ApiCall::get("/system/operations"))]),
+    },
+    Tool {
         name: "search_query_log",
         title: "Search the query log",
         description: "Recent DNS queries, newest first, with the client, the answer, and why a query was blocked (rule, list or service).",

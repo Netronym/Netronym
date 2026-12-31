@@ -59,6 +59,11 @@ the container (the volumes stay).
 - **SELinux:** mount host folders and files with `:Z`, for example
   `-v ./config:/etc/netronym:Z`. Named volumes need nothing.
 - **Health:** `netronymd healthcheck` asks the server's first DNS address.
+- **Watchdog:** a server that stops answering writes a dump to `/var/lib/netronym/watchdog/` and
+  exits with status 70 for the runtime to restart it, at most three times an hour
+  (`[watchdog]` in [CONFIGURATION.md](../../docs/CONFIGURATION.md#watchdog)). Run it with
+  `--restart unless-stopped` or `on-failure` (the compose file already does); without a restart
+  policy the container stays stopped.
 - **Verify an image:** the images are signed with cosign; see
   [RELEASING.md](../../docs/RELEASING.md#verifying-a-download).
 

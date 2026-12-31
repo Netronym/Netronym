@@ -10,8 +10,6 @@ pub const USAGE: &str = "netronymd [-c FILE] diagnose [-o FILE] [--no-logs] [--l
   the server answers DNS, the data directory and the end of the newest log file (which can
   contain client addresses and names; --no-logs leaves it out). -o writes it to a file.";
 
-const REDACTED: &str = "********";
-
 struct Options {
     out: Option<PathBuf>,
     logs: bool,
@@ -87,7 +85,7 @@ fn report(config_path: &Path, o: &Options) -> String {
     section(
         "configuration (secrets removed)",
         &match &text {
-            Ok(t) => redacted_config(t),
+            Ok(t) => netronym_server::redact::config(t).0,
             Err(e) => format!("cannot read: {e}"),
         },
     );
@@ -99,7 +97,11 @@ fn report(config_path: &Path, o: &Options) -> String {
     }
     if let Ok(c) = &config {
         checks.push(match crate::health::target(&c.listen) {
-            Some(addr) => match crate::health::ask(addr, Duration::from_secs(2)) {
+            Some(addr) => match crate::health::ask(
+                addr,
+                &crate::health::name(&c.data_dir),
+                Duration::from_secs(2),
+            ) {
                 Ok(()) => format!("DNS on {addr}: answers"),
                 Err(e) => format!("DNS on {addr}: NO ANSWER ({e})"),
             },
@@ -108,7 +110,10 @@ fn report(config_path: &Path, o: &Options) -> String {
     }
     section("checks", &checks.join("\n"));
     if let Ok(c) = &config {
-        section("data directory", &listing(&c.data_dir));
+        section(
+            "data directory",
+            &netronym_server::system::listing(&c.data_dir),
+        );
         if o.logs {
             section(
                 &format!("log (last {} lines)", o.lines),
@@ -122,172 +127,24 @@ fn report(config_path: &Path, o: &Options) -> String {
     r
 }
 
-/// The configuration with the values of secret-looking keys, credentials in URLs and HTTP
-/// header values replaced.
-pub fn redacted_config(text: &str) -> String {
-    match toml::from_str::<toml::Table>(text) {
-        Ok(mut t) => {
-            redact_table(&mut t, false);
-            toml::to_string(&t).unwrap_or_else(|e| format!("cannot show: {e}"))
-        }
-        Err(e) => format!("cannot parse ({e}); not shown"),
-    }
-}
-
-fn secret_key(key: &str) -> bool {
-    let k = key.to_ascii_lowercase();
-    [
-        "secret",
-        "password",
-        "passwd",
-        "token",
-        "psk",
-        "private",
-        "credential",
-        "api_key",
-        "webhook_url",
-    ]
-    .iter()
-    .any(|s| k.contains(s))
-}
-
-fn redact_table(t: &mut toml::Table, all: bool) {
-    for (k, v) in t.iter_mut() {
-        redact_value(v, all || secret_key(k) || k.eq_ignore_ascii_case("headers"));
-    }
-}
-
-fn redact_value(v: &mut toml::Value, secret: bool) {
-    match v {
-        toml::Value::Table(t) => redact_table(t, secret),
-        toml::Value::Array(a) => a.iter_mut().for_each(|v| redact_value(v, secret)),
-        toml::Value::String(s) if secret => *s = REDACTED.into(),
-        toml::Value::String(s) => {
-            if let Some(clean) = url_without_credentials(s) {
-                *s = clean;
-            }
-        }
-        _ if secret => *v = toml::Value::String(REDACTED.into()),
-        _ => {}
-    }
-}
-
-/// `https://user:pass@host/x` becomes `https://********@host/x`.
-fn url_without_credentials(s: &str) -> Option<String> {
-    let (scheme, rest) = s.split_once("://")?;
-    let authority_end = rest.find('/').unwrap_or(rest.len());
-    let at = rest[..authority_end].rfind('@')?;
-    Some(format!("{scheme}://{REDACTED}{}", &rest[at..]))
-}
-
-fn listing(dir: &Path) -> String {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return format!("{}: cannot read", dir.display());
-    };
-    let mut lines: Vec<String> = entries
-        .flatten()
-        .map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            match e.metadata() {
-                Ok(m) if m.is_dir() => format!("{name}/"),
-                Ok(m) => format!("{name}  {} bytes", m.len()),
-                Err(_) => name,
-            }
-        })
-        .collect();
-    lines.sort();
-    format!("{}\n{}", dir.display(), lines.join("\n"))
-}
-
 fn log_tail(dir: &Path, lines: usize) -> String {
-    let newest = std::fs::read_dir(dir).ok().and_then(|entries| {
-        entries
-            .flatten()
-            .filter(|e| {
-                let n = e.file_name();
-                let n = n.to_string_lossy();
-                n.starts_with("netronym") && n.ends_with(".log")
-            })
-            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
-    });
+    let newest = netronym_server::system::newest_log_file(dir);
     let Some(file) = newest else {
         return format!("no log files in {}", dir.display());
     };
-    match std::fs::read_to_string(file.path()) {
+    match std::fs::read_to_string(&file) {
         Ok(text) => {
             let all: Vec<&str> = text.lines().collect();
             let start = all.len().saturating_sub(lines);
-            format!("{}\n{}", file.path().display(), all[start..].join("\n"))
+            format!("{}\n{}", file.display(), all[start..].join("\n"))
         }
-        Err(e) => format!("{}: {e}", file.path().display()),
+        Err(e) => format!("{}: {e}", file.display()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn secrets_are_removed() {
-        let text = r#"
-listen = ["0.0.0.0:53"]
-forwarders = ["https://user:hunter2@dns.example/dns-query", "1.1.1.1"]
-[http]
-cookie_secret = "abc"
-[proxy]
-address = "proxy.example:1080"
-password = "p"
-[[tsig_key]]
-name = "k"
-secret = "c2VjcmV0"
-[log_export.http]
-url = "https://logs.example/in"
-headers = { Authorization = "Bearer xyz" }
-[cluster]
-shared_secret = 12345
-[[runtime_clients.source]]
-name = "fw"
-type = "opnsense"
-url = "https://192.0.2.1"
-api_key = "opn-key"
-api_secret = "opn-secret"
-[[runtime_clients.source]]
-name = "udm"
-type = "unifi"
-url = "https://192.0.2.2"
-username = "ro"
-password = "unifi-pass"
-[[runtime_clients.source]]
-name = "dns"
-type = "technitium"
-url = "http://192.0.2.3:5380"
-token = "tech-token"
-"#;
-        let out = redacted_config(text);
-        for secret in [
-            "hunter2",
-            "abc",
-            "\"p\"",
-            "c2VjcmV0",
-            "Bearer xyz",
-            "12345",
-            "opn-key",
-            "opn-secret",
-            "unifi-pass",
-            "tech-token",
-        ] {
-            assert!(!out.contains(secret), "{secret} left in:\n{out}");
-        }
-        assert!(
-            out.contains("https://********@dns.example/dns-query"),
-            "{out}"
-        );
-        assert!(
-            out.contains("proxy.example:1080") && out.contains("1.1.1.1"),
-            "{out}"
-        );
-        assert!(out.contains("https://logs.example/in"), "{out}");
-    }
 
     #[test]
     fn report_has_every_section() {

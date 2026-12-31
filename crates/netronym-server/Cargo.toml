@@ -46,7 +46,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "tokio1", "tokio1-rustls", "builder", "ring", "webpki-roots"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.32", features = ["socket", "net", "uio", "fs"] }
+nix = { version = "0.32", features = ["socket", "net", "uio", "fs", "time"] }
 
 [features]
 openapi = ["dep:utoipa", "netronym-filter/openapi", "netronym-zone/openapi", "netronym-stats/openapi", "netronym-dhcp/openapi"]

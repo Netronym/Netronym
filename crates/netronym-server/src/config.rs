@@ -89,6 +89,8 @@
 //!                                      #   (routers, DHCP servers, lease files), identify (device
 //!                                      #   types); see clients.rs and identify.rs
 //! [update_check]                       # enabled = true, url: daily check for a newer release
+//! [watchdog]                           # restarts a stuck server (restart needed); see watchdog.rs
+//! [probes]                             # the server asks its own listeners now and then; see probes.rs
 //! [notifications]                      # [[notifications.channel]] (smtp, gotify, ntfy, webhook,
 //!                                      #   discord, slack, mattermost, telegram), events (server
 //!                                      #   messages), templates (DHCP leases); see notifications.rs
@@ -599,6 +601,12 @@ pub struct Config {
     /// Daily check for a newer release (nothing is installed).
     #[serde(default)]
     pub update_check: crate::updatecheck::UpdateCheckConfig,
+    /// A stuck server writes a dump and restarts (see `watchdog.rs`).
+    #[serde(default)]
+    pub watchdog: crate::watchdog::WatchdogConfig,
+    /// The server asks each of its listeners a question now and then (see `probes.rs`).
+    #[serde(default)]
+    pub probes: crate::probes::ProbesConfig,
     /// Notification channels, and the server messages that use them (see `notifications.rs`).
     #[serde(default)]
     pub notifications: crate::notifications::NotificationsConfig,
@@ -1358,6 +1366,8 @@ impl Config {
             .resolve(base)
             .map_err(ConfigError::Invalid)?;
         cfg.update_check.validate().map_err(ConfigError::Invalid)?;
+        cfg.watchdog.validate().map_err(ConfigError::Invalid)?;
+        cfg.probes.validate().map_err(ConfigError::Invalid)?;
         cfg.anomalies.validate().map_err(ConfigError::Invalid)?;
         cfg.audit.validate().map_err(ConfigError::Invalid)?;
         cfg.notifications

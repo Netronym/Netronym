@@ -381,3 +381,65 @@ mod tsig {
         assert!(m.tsig().is_none());
     }
 }
+
+/// The counters of the metrics text (the rest changes with time).
+fn counters(p: &Pipeline) -> String {
+    p.metrics()
+        .render(&crate::metrics::Gauges::default())
+        .lines()
+        .filter(|l| l.starts_with("netronym_queries") || l.starts_with("netronym_responses"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_probe_name_is_answered_and_leaves_no_trace() {
+    let p = pipeline_with(PipelineSettings {
+        locally_served_zones: true,
+        recursion: crate::recursion::RecursionSettings {
+            mode: crate::recursion::RecursionMode::Allow,
+            ..Default::default()
+        },
+        ..PipelineSettings::default()
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let stats =
+        netronym_stats::Stats::open(dir.path(), netronym_stats::Settings::default()).unwrap();
+    p.set_stats(stats.clone());
+    let before = counters(&p);
+    assert!(before.contains("netronym_queries"), "{before}");
+
+    let probe = format!("{}.probe.netronym.invalid.", crate::probes::token());
+    let mut req = query(&probe, Rtype::A);
+    req.header.rd = true;
+    for proto in [Protocol::Udp, Protocol::Tcp, Protocol::Https] {
+        let r = run(&p, &req, proto);
+        assert_eq!(r.rcode, Rcode::NXDOMAIN);
+        assert!(r.header.qr && !r.header.ra && r.header.id == 0x1234);
+    }
+    stats.flush();
+    assert_eq!(counters(&p), before, "not counted");
+    assert!(p.clients().list(None).is_empty(), "not a client");
+    assert!(
+        stats
+            .search(&netronym_stats::Search::default())
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+
+    // Any other name under the special-use domain is an ordinary query: answered, counted, logged.
+    let mut other = query("x.probe.netronym.invalid.", Rtype::A);
+    other.header.rd = true;
+    let r = run(&p, &other, Protocol::Udp);
+    assert_eq!(r.rcode, Rcode::NXDOMAIN);
+    stats.flush();
+    assert_ne!(counters(&p), before, "counted");
+    let page = stats.search(&netronym_stats::Search::default()).unwrap();
+    assert_eq!(page.entries.len(), 1);
+    assert!(
+        page.entries[0]
+            .qname
+            .starts_with("x.probe.netronym.invalid")
+    );
+}

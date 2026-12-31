@@ -81,11 +81,17 @@ fn start(extra: &str) -> Server {
 }
 
 fn launch(dir: PathBuf, port: u16) -> Server {
+    launch_with(dir, port, &[], Stdio::null())
+}
+
+/// [`launch`] with extra environment variables and a place for standard error.
+fn launch_with(dir: PathBuf, port: u16, env: &[(&str, &str)], stderr: Stdio) -> Server {
     let child = Command::new(env!("CARGO_BIN_EXE_netronymd"))
         .arg("--config")
         .arg(dir.join("netronym.toml"))
+        .envs(env.iter().copied())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .unwrap();
     let server = Server {
@@ -851,4 +857,220 @@ fn start_moves_the_old_apps_folder_aside() {
         original
     );
     drop(server);
+}
+
+/// The files of the `.tar.gz` at `path`, as `(path inside, text)`.
+fn archive(path: &std::path::Path) -> Vec<(String, String)> {
+    let names = Command::new("tar").arg("-tzf").arg(path).output().unwrap();
+    assert!(names.status.success(), "tar -t failed");
+    String::from_utf8(names.stdout)
+        .unwrap()
+        .lines()
+        .map(|name| {
+            let out = Command::new("tar")
+                .arg("-xzOf")
+                .arg(path)
+                .arg(name)
+                .output()
+                .unwrap();
+            (
+                name.to_string(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+            )
+        })
+        .collect()
+}
+
+fn wait_for_exit(server: &mut Server, secs: u64) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    None
+}
+
+#[test]
+fn watchdog_restarts_a_stuck_server() {
+    let (dir, port) = prepare("[watchdog]\nstall_secs = 10\n");
+    let mut server = launch_with(
+        dir.clone(),
+        port,
+        &[("NETRONYM_TEST_WEDGE_AFTER_SECS", "2")],
+        Stdio::null(),
+    );
+    let status = wait_for_exit(&mut server, 45).expect("the watchdog restarts the stuck server");
+    assert_eq!(status.code(), Some(70), "{status:?}");
+    let watchdog = dir.join("data/watchdog");
+    let dumps: Vec<PathBuf> = std::fs::read_dir(&watchdog)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("dump-")
+        })
+        .collect();
+    assert_eq!(dumps.len(), 1, "{dumps:?}");
+    let text = std::fs::read_to_string(&dumps[0]).unwrap();
+    assert!(text.contains("runtime"), "{text}");
+    assert!(text.contains("== threads"), "{text}");
+    assert!(text.contains("runtime workers:"), "{text}");
+    let restarts = std::fs::read_to_string(watchdog.join("restarts")).unwrap();
+    assert_eq!(restarts.lines().count(), 1, "{restarts}");
+}
+
+#[test]
+fn watchdog_cap_keeps_the_server_running() {
+    let (dir, port) = prepare("[watchdog]\nstall_secs = 10\nmax_restarts_per_hour = 0\n");
+    let log = dir.join("stderr.log");
+    let server = launch_with(
+        dir.clone(),
+        port,
+        &[
+            ("NETRONYM_TEST_WEDGE_AFTER_SECS", "2"),
+            ("NETRONYM_TEST_WEDGE_SECS", "24"),
+        ],
+        Stdio::from(std::fs::File::create(&log).unwrap()),
+    );
+    // Stuck from 2 s to 26 s. A round takes up to 9 s while both checks time out, so the stall is
+    // reported at the round after 10 s (14 s) and the recovery at the first round after 26 s.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut seen = String::new();
+    while Instant::now() < deadline {
+        seen = std::fs::read_to_string(&log).unwrap_or_default();
+        if seen.contains("the server answers again") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(
+        seen.contains("restart cap reached; not restarting"),
+        "{seen}"
+    );
+    assert!(seen.contains("the server answers again"), "{seen}");
+    let dumps = std::fs::read_dir(dir.join("data/watchdog"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("dump-"))
+        .count();
+    assert_eq!(dumps, 1);
+    let text = std::fs::read_dir(dir.join("data/watchdog"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("dump-"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .unwrap();
+    assert!(
+        text.starts_with("Netronym watchdog dump: restart cap reached; not restarting"),
+        "{text}"
+    );
+    assert!(!dir.join("data/watchdog/restarts").exists());
+    let a = udp(&server, &q(7, "www.example.com.", Rtype::A));
+    assert_eq!(Message::from_wire(&a).unwrap().rcode, Rcode::NOERROR);
+    let mut server = server;
+    assert!(server.child.try_wait().unwrap().is_none(), "still running");
+}
+
+#[test]
+fn support_package_offline() {
+    let (dir, _) = prepare("cookie_secret = \"super-secret-cookie-value-1234\"\n");
+    let out = dir.join("out.tar.gz");
+    let o = netronymd(
+        &dir,
+        &["support-package", "--offline", "-o", out.to_str().unwrap()],
+    );
+    let said =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{said}");
+    assert!(
+        said.contains("(") && said.contains("offline). Review it before attaching it"),
+        "{said}"
+    );
+    let files = archive(&out);
+    let get = |n: &str| {
+        files
+            .iter()
+            .find(|(p, _)| p.ends_with(&format!("/{n}")))
+            .map(|(_, t)| t.as_str())
+    };
+    let manifest = get("MANIFEST.txt").expect("manifest");
+    assert!(manifest.contains("mode: offline"), "{manifest}");
+    let config = get("config.toml").expect("config");
+    assert!(
+        config.contains("********") && !config.contains("super-secret-cookie"),
+        "{config}"
+    );
+    assert!(get("probes.json").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn support_package_falls_back_to_offline_with_the_reason() {
+    let (dir, _) = prepare("");
+    let out = dir.join("fallback.tar.gz");
+    let o = netronymd(
+        &dir,
+        &["support-package", "-o", out.to_str().unwrap(), "--no-logs"],
+    );
+    let said =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{said}");
+    assert!(
+        said.contains("the running server could not be asked"),
+        "{said}"
+    );
+    let files = archive(&out);
+    assert!(
+        files
+            .iter()
+            .any(|(p, t)| p.ends_with("/MANIFEST.txt") && t.contains("could not be asked")),
+        "{files:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn healthcheck_uses_the_probe_name() {
+    let server = start("");
+    let token = std::fs::read_to_string(server.dir.join("data/probe.token")).unwrap();
+    assert_eq!(token.trim().len(), 16, "{token}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(server.dir.join("data/probe.token"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let o = netronymd(&server.dir, &["healthcheck"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // The probe name is answered NXDOMAIN, whatever the zones hold; a guess is an ordinary query.
+    let probe = format!("{}.probe.netronym.invalid.", token.trim());
+    let a = Message::from_wire(&udp(&server, &q(9, &probe, Rtype::A))).unwrap();
+    assert_eq!(a.rcode, Rcode::NXDOMAIN);
+}
+
+#[test]
+fn a_second_instance_leaves_the_probe_name_alone() {
+    let server = start("");
+    let file = server.dir.join("data/probe.token");
+    let before = std::fs::read_to_string(&file).unwrap();
+    // The zone store is locked by the running server, so this one gives up.
+    let o = netronymd(&server.dir, &[]);
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("in use by a running netronymd"),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    let o = netronymd(&server.dir, &["healthcheck"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }

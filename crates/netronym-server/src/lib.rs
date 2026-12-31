@@ -19,19 +19,23 @@ pub mod listener;
 pub mod listhealth;
 pub mod localroot;
 pub mod logexport;
+pub mod logring;
 pub mod metrics;
 pub mod nameservers;
 pub mod notifications;
 pub mod notify;
 pub mod pipeline;
 pub mod preview;
+pub mod probes;
 pub mod proxyproto;
 pub mod quic;
 pub mod ratelimit;
 pub mod recordtypes;
 pub mod recursion;
+pub mod redact;
 pub mod refresh;
 pub mod reload;
+pub mod sdnotify;
 pub mod special;
 pub mod system;
 pub mod tls;
@@ -40,12 +44,13 @@ pub mod trial;
 pub mod trustanchors;
 pub mod tsigcmd;
 pub mod updatecheck;
+pub mod watchdog;
 pub mod zonecmd;
 pub mod zoneops;
 pub mod zones;
 
 pub use config::Config;
-pub use listener::{ListenerSettings, Running, start};
+pub use listener::{ListenerAddresses, ListenerSettings, Running, start};
 pub use pipeline::{Pipeline, PipelineSettings, Protocol, RequestContext};
 
 impl From<&Config> for ListenerSettings {

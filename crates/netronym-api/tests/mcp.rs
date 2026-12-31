@@ -169,6 +169,14 @@ async fn mcp_server() {
     let r = call(&e, &admin, "get_upstream_health", json!({})).await;
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(r["structuredContent"]["window_seconds"], 600, "{r}");
+    let r = call(&e, &admin, "get_operations_status", json!({})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    for part in ["probes", "certificates", "watchdog"] {
+        assert!(
+            r["structuredContent"][part].is_object() || r["structuredContent"][part].is_array(),
+            "{part}: {r}"
+        );
+    }
     let r = call(&e, &admin, "check_domain", json!({"name": "x.ads.test"})).await;
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(r["structuredContent"]["blocked"], true, "{r}");

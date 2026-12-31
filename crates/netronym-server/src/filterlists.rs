@@ -1083,19 +1083,33 @@ impl FilterService {
 
     /// Refreshes the lists that are due and rebuilds the state if anything changed (the pauses
     /// carry over).
-    pub async fn refresh(&self, http: &HttpSettings, force: bool) -> Vec<(u32, RefreshOutcome)> {
+    pub async fn refresh(
+        self: &Arc<Self>,
+        http: &HttpSettings,
+        force: bool,
+    ) -> Vec<(u32, RefreshOutcome)> {
         let config = self.config();
         let report = config.1.refresh(http, force, None).await;
         if report
             .iter()
             .any(|(_, o)| matches!(o, RefreshOutcome::Updated { .. }))
         {
-            self.rebuild();
+            self.rebuild_async().await;
         }
         report
     }
 
-    /// Rebuilds from the cached lists and the hosts files.
+    /// [`rebuild`](Self::rebuild) on a blocking thread, for callers on the async runtime: a
+    /// rebuild takes seconds with large lists and would keep a runtime worker from serving.
+    pub async fn rebuild_async(self: &Arc<Self>) {
+        let this = self.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || this.rebuild()).await {
+            tracing::warn!(error = %e, "filtering not reloaded");
+        }
+    }
+
+    /// Rebuilds from the cached lists and the hosts files. Blocks: async callers use
+    /// [`rebuild_async`](Self::rebuild_async).
     pub fn rebuild(&self) {
         // One rebuild at a time: each holds the lists' text and a new engine next to the
         // current one.
@@ -1150,7 +1164,7 @@ impl FilterService {
                 let hosts_now = read_hosts(&config.0.hosts_paths()).1;
                 if lists_changed || hosts_now != hosts_seen {
                     hosts_seen = hosts_now;
-                    this.rebuild();
+                    this.rebuild_async().await;
                 }
             }
         })

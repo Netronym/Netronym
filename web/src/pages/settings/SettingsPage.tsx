@@ -11,6 +11,7 @@ import { apiFetch, saveBlob } from "../../components/download";
 import { showError, showSaved } from "../../components/util";
 import { cleanList, ListInput } from "../../components/ListInput";
 import { ForwarderQuickSelect } from "../../components/ForwarderQuickSelect";
+import { TlsStatus } from "../../components/TlsStatus";
 import { NotificationSettings } from "./NotificationSettings";
 import { ClientSourceSettings } from "./ClientSourceSettings";
 import { GeoIpSettings } from "./GeoIpSettings";
@@ -47,6 +48,20 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["trusted_proxies"], label: "Trusted proxies", kind: "list", sort: true, description: "Load balancers and reverse proxies whose client address is believed" },
       { path: ["update_check", "enabled"], label: "Check for updates daily", kind: "bool", description: "Asks GitHub for the latest release and shows it on the dashboard; nothing is installed" },
       { path: ["update_check", "url"], label: "Update check URL", kind: "text", placeholder: "https://api.github.com/repos/Netronym/Netronym/releases/latest" },
+    ],
+  },
+  {
+    id: "operations",
+    title: "Watchdog and probes",
+    fields: [
+      { path: ["watchdog", "enabled"], label: "Watchdog", kind: "bool", description: "Restarts a server that stops answering and keeps a dump (restart needed)" },
+      { path: ["watchdog", "stall_secs"], label: "Stall limit (seconds)", kind: "number", placeholder: "60", description: "Seconds without an answer before the server counts as stuck (restart needed)" },
+      { path: ["watchdog", "action"], label: "Watchdog action", kind: "select", options: ["restart", "log"], description: "restart: dump, then exit with status 70 for the supervisor; log: dump only (restart needed)" },
+      { path: ["watchdog", "max_restarts_per_hour"], label: "Watchdog restarts per hour", kind: "number", placeholder: "3", description: "0 never restarts (restart needed)" },
+      { path: ["probes", "enabled"], label: "Probe the listeners", kind: "bool", description: "The server asks each of its own listeners a question now and then" },
+      { path: ["probes", "interval_secs"], label: "Probe interval (seconds)", kind: "number", placeholder: "60" },
+      { path: ["probes", "timeout_ms"], label: "Probe timeout (milliseconds)", kind: "number", placeholder: "2000" },
+      { path: ["probes", "cert_warn_days"], label: "Warn before a certificate expires (days)", kind: "number", placeholder: "14" },
     ],
   },
   {
@@ -326,45 +341,6 @@ function FieldInput({ f, value, onChange, disabled }: { f: Field; value: unknown
         </Stack>
       );
   }
-}
-
-/** The certificates in use and when they expire. */
-function TlsStatus() {
-  const { t } = useTranslation();
-  const status = useQuery({ queryKey: ["tls-status"], queryFn: () => unwrap(api.GET("/settings/tls-status")) });
-  const list = status.data ?? [];
-  if (list.length === 0) return null;
-  return (
-    <Stack mt="lg" gap="xs">
-      <Title order={5}>{t("Certificates in use")}</Title>
-      {list.map((c) => (
-        <Card key={c.purpose} withBorder padding="sm">
-          <Text size="sm" fw={500}>
-            {t(c.purpose)}
-          </Text>
-          {c.error ? (
-            <Text size="sm" c="red">
-              {c.error}
-            </Text>
-          ) : (
-            c.certificate && (
-              <>
-                <Text size="xs" c="dimmed">
-                  {c.certificate.names.join(", ") || c.certificate.subject}
-                  {c.certificate.self_signed ? ` · ${t("self-signed")}` : ` · ${t("issued by {{issuer}}", { issuer: c.certificate.issuer })}`}
-                </Text>
-                <Badge mt={4} color={c.certificate.days_left < 0 ? "red" : c.certificate.days_left < 14 ? "orange" : "green"} variant="light">
-                  {c.certificate.days_left < 0
-                    ? t("expired")
-                    : t("expires in {{n}} days ({{date}})", { n: c.certificate.days_left, date: new Date(c.certificate.not_after).toLocaleDateString() })}
-                </Badge>
-              </>
-            )
-          )}
-        </Card>
-      ))}
-    </Stack>
-  );
 }
 
 /** Asks each upstream server for example.com and shows how it went. */
