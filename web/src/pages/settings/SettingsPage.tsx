@@ -48,6 +48,10 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["trusted_proxies"], label: "Trusted proxies", kind: "list", sort: true, description: "Load balancers and reverse proxies whose client address is believed" },
       { path: ["update_check", "enabled"], label: "Check for updates daily", kind: "bool", description: "Asks GitHub for the latest release and shows it on the dashboard; nothing is installed" },
       { path: ["update_check", "url"], label: "Update check URL", kind: "text", placeholder: "https://api.github.com/repos/Netronym/Netronym/releases/latest" },
+      { path: ["catalog", "enabled"], label: "Download list and service catalogs", kind: "bool", description: "Daily from Netronym/Catalog on GitHub, through the forwarders and proxy; the built-in copy is used otherwise" },
+      { path: ["catalog", "lists_url"], label: "List catalog URL", kind: "text", placeholder: "https://raw.githubusercontent.com/Netronym/Catalog/main/lists.json" },
+      { path: ["catalog", "services_url"], label: "Service catalog URL", kind: "text", placeholder: "https://raw.githubusercontent.com/Netronym/Catalog/main/services.json" },
+      { path: ["catalog", "update_interval_hours"], label: "Catalog refresh (hours)", kind: "number", placeholder: "24" },
     ],
   },
   {

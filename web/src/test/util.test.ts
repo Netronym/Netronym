@@ -6,7 +6,7 @@ import { additive, groupByAddress, inherited } from "../components/inherit";
 import { duplicateCount } from "../pages/filtering/ListsPage";
 import { cleanList } from "../components/ListInput";
 import { matchUrls, nameFromUrl, sortLists } from "../components/FilterListPicker";
-import { groupServices, sanitizeSvg, toggle } from "../components/ServicePicker";
+import { groupServices, iconSrc, sanitizeSvg, toggle, visibleServices } from "../components/ServicePicker";
 import { checkLink, queryLogLink } from "../components/querylinks";
 import { fwdData, presetLabel, PRESETS } from "../components/forwarders";
 
@@ -17,9 +17,33 @@ describe("cleanPolicy", () => {
   });
 });
 
+describe("iconSrc", () => {
+  it("makes a data URL with a namespace and the colour for currentColor", () => {
+    const src = iconSrc('<svg viewBox="0 0 1 1"><path fill="currentColor" d="M0"/></svg>', "#fff");
+    expect(src.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+    const svg = decodeURIComponent(src.slice(src.indexOf(",") + 1));
+    expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svg).toContain('fill="#fff"');
+    expect(svg).not.toContain("currentColor");
+  });
+  it("does not repeat the size of an icon that has one, so the XML stays well-formed", () => {
+    const src = iconSrc('<svg width="24" height="24" viewBox="0 0 24 24"><path d="M0"/></svg>', "#000");
+    const svg = decodeURIComponent(src.slice(src.indexOf(",") + 1));
+    expect(svg.match(/width=/g)).toHaveLength(1);
+    expect(svg.match(/height=/g)).toHaveLength(1);
+    expect(new DOMParser().parseFromString(svg, "image/svg+xml").querySelector("parsererror")).toBeNull();
+  });
+  it("keeps an existing namespace once, and shows nothing for unsafe icons", () => {
+    const svg = decodeURIComponent(iconSrc('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0"/></svg>', "#000").split(",")[1]);
+    expect(svg.match(/xmlns=/g)).toHaveLength(1);
+    expect(iconSrc('<svg onload="alert(1)"></svg>', "#000")).toBe("");
+    expect(iconSrc("", "#000")).toBe("");
+  });
+});
+
 describe("sanitizeSvg", () => {
   it("passes plain SVG and sizes it", () => {
-    expect(sanitizeSvg('<svg viewBox="0 0 1 1"><path d="M0"/></svg>')).toBe('<svg width="20" height="20" viewBox="0 0 1 1"><path d="M0"/></svg>');
+    expect(sanitizeSvg('<svg viewBox="0 0 1 1"><path d="M0"/></svg>')).toBe('<svg viewBox="0 0 1 1"><path d="M0"/></svg>');
   });
   it("refuses scripts and event handlers", () => {
     expect(sanitizeSvg("<svg><script>alert(1)</script></svg>")).toBe("");
@@ -27,15 +51,27 @@ describe("sanitizeSvg", () => {
     expect(sanitizeSvg('<svg><a href="javascript:alert(1)"/></svg>')).toBe("");
     expect(sanitizeSvg("<img src=x>")).toBe("");
   });
+  it("refuses styles, links, references and embedded content", () => {
+    expect(sanitizeSvg("<svg><style>*{fill:red}</style></svg>")).toBe("");
+    expect(sanitizeSvg('<svg><path href="https://example.org"/></svg>')).toBe("");
+    expect(sanitizeSvg('<svg><use xlink:href="#a"/></svg>')).toBe("");
+    expect(sanitizeSvg("<svg><image/></svg>")).toBe("");
+    expect(sanitizeSvg('<svg><path fill="data:text/plain,x"/></svg>')).toBe("");
+  });
 });
 
 describe("service picker", () => {
-  const svc = (id: string, group: string) => ({ id, name: id.toUpperCase(), group, icon_svg: "", rules: 0 });
+  const svc = (id: string, group: string, deprecated = false) => ({ id, name: id.toUpperCase(), group, icon_svg: "", rules: 0, deprecated, source: "adguard" });
   const list = [svc("tiktok", "social_network"), svc("steam", "gaming"), svc("facebook", "social_network")];
   it("groups by category and searches names and categories", () => {
     expect(groupServices(list, "").map(([g, l]) => [g, l.length])).toEqual([["gaming", 1], ["social_network", 2]]);
     expect(groupServices(list, "social").map(([g]) => g)).toEqual(["social_network"]);
     expect(groupServices(list, "STEAM").flatMap(([, l]) => l.map((s) => s.id))).toEqual(["steam"]);
+  });
+  it("hides deprecated services unless they are selected", () => {
+    const all = [svc("a", "x"), svc("old", "x", true), svc("older", "x", true)];
+    expect(visibleServices(all, []).map((s) => s.id)).toEqual(["a"]);
+    expect(visibleServices(all, ["older"]).map((s) => s.id)).toEqual(["a", "older"]);
   });
   it("blocks and unblocks a whole set", () => {
     expect(toggle(["steam"], ["tiktok", "facebook"], true)).toEqual(["facebook", "steam", "tiktok"]);

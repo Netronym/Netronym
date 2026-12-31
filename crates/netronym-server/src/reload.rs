@@ -6,6 +6,7 @@
 //! - `[filtering]`: lists, clients, groups, rules, rewrites, services, hosts files (lists not
 //!   downloaded yet are fetched right away);
 //! - `[tls]`: other certificate files or server name (renewed files are picked up anyway);
+//! - `[catalog]`: the update task picks up the new URLs at once;
 //! - `rate_limit`, `trusted_proxies`, `locally_served_zones`, `access`, `default_records`,
 //!   `[[tsig_key]]`, `runtime_clients`;
 //! - `query_log`, `statistics`, `anomalies`, `log_export`, `[dhcp]` scopes (turning DHCP on or
@@ -81,6 +82,7 @@ pub struct Reloader {
     filters: Arc<FilterService>,
     certificates: Option<Arc<Certificates>>,
     dhcp: std::sync::OnceLock<Arc<crate::dhcp::DhcpService>>,
+    catalog: std::sync::OnceLock<Arc<crate::catalog::CatalogService>>,
     records: std::sync::OnceLock<Arc<crate::recordtypes::RecordTypes>>,
     notifier: Arc<crate::notifications::Notifier>,
     audit: std::sync::OnceLock<Arc<crate::audit::AuditLog>>,
@@ -168,6 +170,7 @@ impl Reloader {
             filters,
             certificates,
             dhcp: std::sync::OnceLock::new(),
+            catalog: std::sync::OnceLock::new(),
             records: std::sync::OnceLock::new(),
             audit: std::sync::OnceLock::new(),
         }
@@ -191,6 +194,11 @@ impl Reloader {
     pub fn set_dhcp(&self, dhcp: Arc<crate::dhcp::DhcpService>) {
         dhcp.set_notifier(self.notifier.clone());
         let _ = self.dhcp.set(dhcp);
+    }
+
+    /// Lets reloads tell the catalog update task about changed `[catalog]` settings.
+    pub fn set_catalog(&self, catalog: Arc<crate::catalog::CatalogService>) {
+        let _ = self.catalog.set(catalog);
     }
 
     /// Lets reloads reconfigure the record types (and lets them send notifications).
@@ -355,6 +363,12 @@ impl Reloader {
         if current.probes != new.probes {
             report.applied.push("probes");
         }
+        if current.catalog != new.catalog {
+            report.applied.push("catalog");
+            if let Some(c) = self.catalog.get() {
+                c.wake();
+            }
+        }
         if let Some(records) = self.records.get() {
             let changed =
                 records.reconfigure(crate::recordtypes::FeatureSettings::from_config(&new));
@@ -470,10 +484,30 @@ impl Reloader {
 
     /// Like [`Reloader::edit_filtering`]; `committed` runs with the result of `change` once the
     /// change is in effect, still holding the lock that serialises configuration edits.
+    ///
+    /// An edit that introduces a blocked service the catalog doesn't have is refused.
     pub fn edit_filtering_then<T>(
         &self,
         change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
         committed: impl FnOnce(&T),
+    ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
+        self.edit_filtering_checked(change, committed, true)
+    }
+
+    /// Like [`Reloader::edit_filtering`] without refusing unknown blocked services: for what
+    /// another node decided (cluster sync), where the catalogs may differ for a while.
+    pub fn edit_filtering_lenient<T>(
+        &self,
+        change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
+    ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
+        self.edit_filtering_checked(change, |_| (), false)
+    }
+
+    fn edit_filtering_checked<T>(
+        &self,
+        change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
+        committed: impl FnOnce(&T),
+        strict: bool,
     ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         self.compare_snapshot(Seen::BeforeEdit);
@@ -487,6 +521,20 @@ impl Reloader {
         if section == written {
             committed(&out);
             return Ok((section, out));
+        }
+        if strict {
+            let known = netronym_filter::services::catalog();
+            let before = written.config.referenced_services();
+            if let Some(id) = section
+                .config
+                .referenced_services()
+                .into_iter()
+                .find(|id| !known.contains_key(id) && !before.contains(id))
+            {
+                return Err(EditError::Invalid(format!(
+                    "unknown blocked service {id:?}"
+                )));
+            }
         }
         let mut table = crate::tomledit::to_table(&section).map_err(EditError::Invalid)?;
         crate::tomledit::as_array_of_tables(&mut table, &["filter_list", "group", "client"]);

@@ -4292,6 +4292,166 @@
         ]
       }
     },
+    "/filtering/catalog": {
+      "get": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "The state of the list and service catalogs.",
+        "description": "`origin` says whether only the copy built into the binary is in use or a downloaded copy\nis layered over it; `updated_at` is when the copy on top was made; `error` is why the last\ndownload failed.",
+        "operationId": "catalog_status",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/catalog/lists": {
+      "get": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "The block lists to browse.",
+        "description": "Built-in lists plus the downloaded ones; `key` is `<source>:<filterKey>`. `url` is where\nNetronym downloads the list from.",
+        "operationId": "catalog_lists",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListCatalogInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/catalog/refresh": {
+      "post": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Downloads the catalogs now.",
+        "description": "A catalog that cannot be downloaded or fails the checks keeps its previous copy; the\nreason is in its `error`.",
+        "operationId": "refresh_catalog",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/filtering/check": {
       "get": {
         "tags": [
@@ -7294,7 +7454,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "The services that can be blocked (AdGuard's HostlistsRegistry, shipped with Netronym).",
+        "summary": "The services that can be blocked: Netronym's service catalog (built in, refreshed from\n`[catalog] services_url`).",
         "operationId": "list_services",
         "responses": {
           "200": {
@@ -14470,6 +14630,126 @@
           }
         }
       },
+      "CatalogInfo": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CatalogStatus"
+          },
+          {
+            "type": "object",
+            "required": [
+              "missing_services"
+            ],
+            "properties": {
+              "missing_services": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Blocked services the configuration names that the service catalog doesn't have (they\nblock nothing)."
+              }
+            }
+          }
+        ],
+        "description": "The state of the catalogs and what the configuration names that they lack."
+      },
+      "CatalogList": {
+        "type": "object",
+        "description": "A block list of the catalog.",
+        "required": [
+          "key",
+          "source",
+          "name",
+          "description",
+          "group",
+          "tags",
+          "languages",
+          "url",
+          "deprecated"
+        ],
+        "properties": {
+          "deprecated": {
+            "type": "boolean",
+            "description": "No longer in the registry."
+          },
+          "description": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string",
+            "description": "The group's name (`General`), empty when none."
+          },
+          "homepage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": "string",
+            "description": "`<source id>:<filterKey>`."
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Language codes (`de`), sorted."
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "The source id."
+          },
+          "source_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The list's own location, when it differs from `url` (a mirror)."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tags without the language ones (`purpose:general`, `problematic`)."
+          },
+          "updated": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the registry last changed the list."
+          },
+          "url": {
+            "type": "string",
+            "description": "Where the list is downloaded from."
+          }
+        }
+      },
+      "CatalogStatus": {
+        "type": "object",
+        "description": "The state of both catalogs.",
+        "required": [
+          "enabled",
+          "lists",
+          "services"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "lists": {
+            "$ref": "#/components/schemas/PartStatus"
+          },
+          "services": {
+            "$ref": "#/components/schemas/PartStatus"
+          }
+        }
+      },
       "CertificateInfo": {
         "type": "object",
         "description": "What a certificate says, for the settings page.",
@@ -16945,6 +17225,45 @@
           "info"
         ]
       },
+      "ListCatalogInfo": {
+        "type": "object",
+        "description": "The block lists of the catalog, with the values to filter them by.",
+        "required": [
+          "groups",
+          "tags",
+          "languages",
+          "lists"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The group names, in the catalog's order."
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every language code, sorted."
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogList"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every tag (`purpose:general`, `problematic`), sorted."
+          }
+        }
+      },
       "ListCover": {
         "type": "object",
         "description": "The list that holds most of another's rules.",
@@ -18490,6 +18809,14 @@
         },
         "additionalProperties": false
       },
+      "Origin": {
+        "type": "string",
+        "description": "Where a part's entries come from.",
+        "enum": [
+          "built_in",
+          "downloaded"
+        ]
+      },
       "OverblockSuspect": {
         "type": "object",
         "description": "A name that looks over-blocked on this node.",
@@ -18604,6 +18931,73 @@
           "users",
           "history"
         ]
+      },
+      "PartStatus": {
+        "type": "object",
+        "description": "The state of one catalog (lists or services).",
+        "required": [
+          "origin",
+          "url",
+          "updated_at",
+          "built_in_at",
+          "entries",
+          "skipped",
+          "sources"
+        ],
+        "properties": {
+          "built_in_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time of the built-in copy.",
+            "minimum": 0
+          },
+          "checked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix time of the last download attempt since the server started.",
+            "minimum": 0
+          },
+          "entries": {
+            "type": "integer",
+            "description": "Entries in use.",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt failed."
+          },
+          "origin": {
+            "$ref": "#/components/schemas/Origin"
+          },
+          "skipped": {
+            "type": "integer",
+            "description": "Entries left out as invalid.",
+            "minimum": 0
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceInfo"
+            },
+            "description": "The sources of the copy on top."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time of the copy on top (built into the binary or downloaded).",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string",
+            "description": "The configured index URL."
+          }
+        }
       },
       "Partial": {
         "type": "string",
@@ -21048,9 +21442,15 @@
           "name",
           "group",
           "icon_svg",
-          "rules"
+          "rules",
+          "deprecated",
+          "source"
         ],
         "properties": {
+          "deprecated": {
+            "type": "boolean",
+            "description": "No longer in the catalog's upstream; its rules may be out of date."
+          },
           "group": {
             "type": "string",
             "description": "`video`, `social_network`, ..."
@@ -21070,6 +21470,10 @@
             "type": "integer",
             "description": "How many rules block it.",
             "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "The catalog source it comes from (`adguard`, `netronym`)."
           }
         }
       },
@@ -21501,6 +21905,34 @@
           }
         },
         "additionalProperties": false
+      },
+      "SourceInfo": {
+        "type": "object",
+        "description": "A catalog source, for display.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "homepage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "license": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "SourceStatus": {
         "type": "object",

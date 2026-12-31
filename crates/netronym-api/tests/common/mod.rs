@@ -287,6 +287,10 @@ impl Env {
         if let Some(d) = &dhcp {
             reloader.set_dhcp(d.clone());
         }
+        let catalog =
+            netronym_server::catalog::CatalogService::new(&config.data_dir, &config.catalog);
+        catalog.install_services();
+        reloader.set_catalog(catalog.clone());
         let state = Arc::new(ApiState::open(&config.data_dir).unwrap().with_server(
             netronym_api::Server {
                 pipeline: pipeline.clone(),
@@ -300,6 +304,7 @@ impl Env {
                 log_dir: config.log.dir.clone(),
                 dhcp: dhcp.clone(),
                 probes: netronym_server::probes::ProbeService::new(),
+                catalog,
             },
         ));
         let client = Client::with_state(dir, state);

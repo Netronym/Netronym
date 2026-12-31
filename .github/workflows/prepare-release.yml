@@ -51,6 +51,15 @@ jobs:
           elif [ "$newest" != "$VERSION" ] || [ "$VERSION" = "$current" ]; then
             echo "::error::$VERSION is not newer than $current"; exit 1
           fi
+      - name: Warn about old built-in catalogs
+        run: |
+          python3 - <<'EOF'
+          import json, time
+          for k in ("lists", "services"):
+              age = (time.time() - json.load(open(f"crates/netronym-filter/data/catalog/{k}.json"))["fetched_at"]) / 86400
+              if age > 30:
+                  print(f"::warning::the built-in {k} catalog is {age:.0f} days old: run scripts/update-catalog.sh before releasing")
+          EOF
       - name: Check that CI passed on main
         run: |
           sha=$(git rev-parse HEAD)

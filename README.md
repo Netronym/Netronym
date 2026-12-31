@@ -39,12 +39,12 @@ Pi-hole installations.
   - device names and MAC addresses from the neighbour table, DHCP, routers (UniFi, OPNsense,
     MikroTik, FRITZ!Box), Technitium DNS Server, lease files, mDNS and reverse DNS.
 - **Filtering** per client and group:
-  - AdGuard-syntax block and allow lists, kept up to date;
+  - AdGuard-syntax block and allow lists, kept up to date, and a catalog of block lists to browse (AdGuard's HostlistsRegistry and Netronym's own, from Netronym/Catalog);
   - custom rules, DNS rewrites and hosts files;
   - trial lists that count what they would block before you enforce them, and over-blocking suspects (names retried or allowed right after a block);
   - list health: hits per list and rule, overlap, lists that never match, and stale lists;
   - a preview of any filtering change against the last hours of real queries: what would be newly blocked, newly allowed or answered differently, by name and client;
-  - blocked services with pause schedules, and safe search;
+  - blocked services (from the same catalog) with pause schedules, and safe search;
   - timed pauses for everyone, a group or a client (they survive restarts and apply cluster-wide);
   - DNS64, rebinding protection, AAAA filtering and a block page.
 - **Technitium-compatible built-in record types** (failover with health checks, geo, weighted

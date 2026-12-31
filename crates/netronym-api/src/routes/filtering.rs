@@ -38,6 +38,7 @@ use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::etag::{self, IfMatch};
 use crate::{ApiState, Body, Server, jsonpatch};
 
+mod catalog;
 mod health;
 mod preview;
 
@@ -71,6 +72,9 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(runtime_clients))
         .routes(routes!(identify_devices))
         .routes(routes!(services))
+        .routes(routes!(catalog::status))
+        .routes(routes!(catalog::refresh))
+        .routes(routes!(catalog::lists))
         .routes(routes!(check))
         .routes(routes!(effective_settings))
         .routes(routes!(preview::preview))
@@ -2274,9 +2278,14 @@ pub struct ServiceInfo {
     icon_svg: String,
     /// How many rules block it.
     rules: usize,
+    /// No longer in the catalog's upstream; its rules may be out of date.
+    deprecated: bool,
+    /// The catalog source it comes from (`adguard`, `netronym`).
+    source: String,
 }
 
-/// The services that can be blocked (AdGuard's HostlistsRegistry, shipped with Netronym).
+/// The services that can be blocked: Netronym's service catalog (built in, refreshed from
+/// `[catalog] services_url`).
 #[utoipa::path(get, path = "/filtering/services", tag = "filtering", operation_id = "list_services",
     responses((status = 200, body = Vec<ServiceInfo>), (status = 401, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -2291,6 +2300,8 @@ async fn services(auth: Auth) -> ApiResult<Json<Vec<ServiceInfo>>> {
                 group: s.group.clone(),
                 icon_svg: s.icon_svg.clone(),
                 rules: s.rules.len(),
+                deprecated: s.deprecated,
+                source: s.source.clone(),
             })
             .collect(),
     ))

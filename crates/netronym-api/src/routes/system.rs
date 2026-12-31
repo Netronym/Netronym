@@ -632,10 +632,24 @@ fn day(secs: u64) -> String {
         .map_or_else(String::new, |t| t.strftime("%Y-%m-%d").to_string())
 }
 
+/// A fixed sentence per set of failing catalogs: the text must not change while the failure
+/// lasts, or the notification would be sent again. The catalog status has the details.
+fn catalog_failed_text(failing: &[&str]) -> String {
+    let which = if failing.len() == 2 {
+        "list and service catalogs".to_string()
+    } else {
+        format!("{} catalog", failing[0])
+    };
+    format!(
+        "The {which} could not be downloaded for more than 14 days; the catalog status has the details"
+    )
+}
+
 /// Things that need attention, worst first: failed list refreshes, settings waiting for a
 /// restart, low disk space or memory, rate-limited clients, queries not logged, device name
 /// sources that fail, failed trust anchor refreshes, filter lists whose content has not changed
-/// for a long time.
+/// for a long time, blocked services the service catalog lacks, catalogs that could not be
+/// downloaded for two weeks.
 pub fn collect(server: &Server) -> Vec<ServerMessage> {
     let mut out = Vec::new();
     let mut add = |level, code: &str, text: String, link: Option<&str>| {
@@ -724,6 +738,57 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             ),
             Some("/filtering/lists?stale=1"),
         ),
+    }
+    let missing = server.filters.current().missing_services().to_vec();
+    match missing.as_slice() {
+        [] => {}
+        [id] => add(
+            Level::Warning,
+            "blocked_service_missing",
+            format!("Blocked service {id} is not in the service catalog and blocks nothing"),
+            Some("/filtering/services"),
+        ),
+        _ => {
+            let names: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();
+            add(
+                Level::Warning,
+                "blocked_service_missing",
+                format!(
+                    "{} blocked services are not in the service catalog and block nothing: {}{}",
+                    missing.len(),
+                    names.join(", "),
+                    if missing.len() > names.len() {
+                        ", …"
+                    } else {
+                        ""
+                    }
+                ),
+                Some("/filtering/services"),
+            );
+        }
+    }
+    let catalog_cfg = server.reloader.config().catalog;
+    if catalog_cfg.enabled {
+        let status = server.catalog.status(&catalog_cfg);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let stale = |p: &netronym_server::catalog::PartStatus| {
+            p.error.is_some() && now.saturating_sub(p.updated_at) > 14 * 86_400
+        };
+        let failing: Vec<&str> = [("list", &status.lists), ("service", &status.services)]
+            .into_iter()
+            .filter(|(_, p)| stale(p))
+            .map(|(name, _)| name)
+            .collect();
+        if !failing.is_empty() {
+            add(
+                Level::Info,
+                "catalog_failed",
+                catalog_failed_text(&failing),
+                Some("/filtering/lists"),
+            );
+        }
     }
     let host = HostInfo::read(&server.data_dir);
     if let (Some(free), Some(total)) = (host.disk_free_bytes, host.disk_total_bytes)
@@ -1138,7 +1203,7 @@ async fn support_package(
 
 #[cfg(test)]
 mod tests {
-    use super::probe_failure_text;
+    use super::{catalog_failed_text, probe_failure_text};
 
     #[test]
     fn the_probe_message_holds_a_count_and_no_details() {
@@ -1150,5 +1215,16 @@ mod tests {
         assert_eq!(one.matches(char::is_numeric).count(), 1);
         assert_eq!(three.matches(char::is_numeric).count(), 1);
         assert!(!one.contains(':') && !three.contains(':'));
+    }
+
+    #[test]
+    fn catalog_failed_text_is_fixed_per_set_of_catalogs() {
+        let one = catalog_failed_text(&["list"]);
+        assert!(one.starts_with("The list catalog could not be downloaded"));
+        assert_eq!(one, catalog_failed_text(&["list"]));
+        assert!(catalog_failed_text(&["service"]).contains("service catalog"));
+        assert!(catalog_failed_text(&["list", "service"]).contains("list and service catalogs"));
+        // No date and no error: the text is the same for the whole episode.
+        assert!(!one.contains(':') && one.matches(char::is_numeric).count() == 2);
     }
 }

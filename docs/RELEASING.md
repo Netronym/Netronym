@@ -3,6 +3,14 @@
 Releases are published from github.com/Netronym/Netronym by
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) when a version tag is pushed.
 
+## Refreshing the built-in catalogs
+
+The block list and service catalogs compiled into the binary come from
+[Netronym/Catalog](https://github.com/Netronym/Catalog). Before a release, refresh them:
+`scripts/update-catalog.sh`, run `scripts/cargo.sh test -p netronym-filter`, and commit "Update
+the built-in catalogs". Prepare release does not do this itself (network data must pass CI
+first); it prints a warning when the built-in catalogs are older than 30 days.
+
 ## Cutting a release
 
 From the Actions tab (the usual way):

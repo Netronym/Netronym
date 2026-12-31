@@ -214,6 +214,13 @@ const RULES: &[(&str, &str, &str, Rule, bool)] = &[
     ),
     (
         "POST",
+        "/filtering/catalog/refresh",
+        "filtering.catalog.refresh",
+        Record,
+        false,
+    ),
+    (
+        "POST",
         "/filtering/rewrites",
         "filtering.rewrites.add",
         Record,

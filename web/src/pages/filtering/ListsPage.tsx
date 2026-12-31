@@ -12,35 +12,19 @@ import { PageHeader } from "../../components/PageHeader";
 import { ListHealthModal } from "../../components/ListHealthModal";
 import { PreviewButton } from "../../components/PreviewButton";
 import { listLabel } from "../../components/FilterListPicker";
+import { ListCatalogPicker, addUrl, urlKey, type CatalogEntry } from "../../components/ListCatalogPicker";
 import { healthBadges, listUpdateBody, spanLabel } from "../../components/lists";
 import { SuspectsCard } from "../../components/SuspectsCard";
 import { confirmDelete, showError, showSaved, when } from "../../components/util";
 
 type List = Schemas["ListInfo"];
 
-// A few well-known lists to start from (AdGuard's HostlistsRegistry).
-const SUGGESTED = [
-  { name: "AdGuard DNS filter", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt" },
-  { name: "OISD Small", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_5.txt" },
-  { name: "HaGeZi's Pro Blocklist", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_48.txt" },
-  { name: "Steven Black's List", url: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_33.txt" },
-];
-
 /** Lists whose URL (scheme and host in any case), kind and mode another list has already. */
 export function duplicateCount(lists: { url: string; kind?: string | null; mode?: string | null }[]): number {
-  const key = (u: string) => {
-    const t = u.trim();
-    try {
-      const p = new URL(t);
-      return /^https?:$/.test(p.protocol) ? p.toString() : t;
-    } catch {
-      return t;
-    }
-  };
   const seen = new Set<string>();
   let n = 0;
   for (const l of lists) {
-    const k = `${l.kind ?? "block"} ${l.mode ?? "enforce"} ${key(l.url)}`;
+    const k = `${l.kind ?? "block"} ${l.mode ?? "enforce"} ${urlKey(l.url)}`;
     if (seen.has(k)) n++;
     else seen.add(k);
   }
@@ -106,6 +90,7 @@ export function ListsPage() {
   const qc = useQueryClient();
   const lists = useQuery({ queryKey: ["lists"], queryFn: () => unwrap(api.GET("/filtering/lists")) });
   const [opened, { open, close }] = useDisclosure();
+  const [browsing, { open: browse, close: closeBrowse }] = useDisclosure();
   const [editing, setEditing] = useState<List | null>(null);
   const [params, setParams] = useSearchParams();
   const days = [1, 7, 30].includes(Number(params.get("days"))) ? Number(params.get("days")) : 7;
@@ -172,6 +157,15 @@ export function ListsPage() {
     },
     onSuccess: (l) => {
       close();
+      changed();
+      showSaved(l.error ? t("Saved, but the download failed: {{error}}", { error: l.error }) : t("Saved: {{n}} rules", { n: l.rule_lines.toLocaleString() }));
+    },
+    onError: showError,
+  });
+  const addFromCatalog = useMutation({
+    mutationFn: ({ entry, trial }: { entry: CatalogEntry; trial: boolean }) =>
+      unwrap(api.POST("/filtering/lists", { body: { name: entry.name, url: addUrl(entry), kind: "block", mode: trial ? "trial" : "enforce", enabled: true, comment: null, stale_after_days: null } })),
+    onSuccess: (l) => {
       changed();
       showSaved(l.error ? t("Saved, but the download failed: {{error}}", { error: l.error }) : t("Saved: {{n}} rules", { n: l.rule_lines.toLocaleString() }));
     },
@@ -249,6 +243,9 @@ export function ListsPage() {
               )}
               <Button variant="default" leftSection={<IconRefresh size={16} />} loading={refresh.isPending && refresh.variables === undefined} onClick={() => refresh.mutate(undefined)}>
                 {t("Update all")}
+              </Button>
+              <Button variant="light" onClick={browse}>
+                {t("Browse lists")}
               </Button>
               <Button onClick={() => edit(null)}>{t("Add a list")}</Button>
             </>
@@ -417,23 +414,22 @@ export function ListsPage() {
         />
       )}
       {lists.data?.length === 0 && (
-        <Text c="dimmed" ta="center" mt="xl">
-          {t("No filter lists yet.")}
-        </Text>
+        <Stack align="center" mt="xl" gap="xs">
+          <Text c="dimmed" ta="center">
+            {t("No filter lists yet.")}
+          </Text>
+          {modify && (
+            <Button variant="light" onClick={browse}>
+              {t("Browse lists")}
+            </Button>
+          )}
+        </Stack>
       )}
       <SuspectsCard />
+      <ListCatalogPicker opened={browsing} onClose={closeBrowse} lists={lists.data ?? []} onAdd={(entry, trial) => addFromCatalog.mutate({ entry, trial })} adding={addFromCatalog.isPending} />
       <Modal opened={opened} onClose={close} title={editing ? t("Edit filter list") : t("Add a filter list")} size="lg">
         <form onSubmit={form.onSubmit((v) => save.mutate(v))}>
           <Stack>
-            {!editing && (
-              <Group gap="xs">
-                {SUGGESTED.map((s) => (
-                  <Button key={s.url} size="compact-xs" variant="light" onClick={() => form.setValues({ name: s.name, url: s.url })}>
-                    {s.name}
-                  </Button>
-                ))}
-              </Group>
-            )}
             <TextInput label={t("Name")} {...form.getInputProps("name")} />
             <TextInput label={t("URL or file")} placeholder="https://… or /etc/netronym/my-list.txt" {...form.getInputProps("url")} />
             <SegmentedControl

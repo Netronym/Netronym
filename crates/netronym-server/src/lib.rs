@@ -3,6 +3,7 @@
 pub mod access;
 pub mod anomalies;
 pub mod audit;
+pub mod catalog;
 pub mod clients;
 pub mod cluster;
 pub mod config;

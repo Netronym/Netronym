@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "sources": [
+    { "id": "e2e", "name": "E2E", "url": "e2e-lists.json" }
+  ]
+}

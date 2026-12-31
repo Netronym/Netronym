@@ -6,7 +6,8 @@
 //! TLS, the web service, DHCP, notifications, log folders, TSIG keys, zone defaults) stays each
 //! node's own, and so do what the unusual-activity detectors learned and their findings (only
 //! `[anomalies]` with its mutes is shared; so is `[audit]`), and the GeoIP and DNSBL files: only the settings of the record types
-//! (`[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`) are shared. They are read
+//! (`[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`) are shared. So is `[catalog]` (each node
+//! downloads the catalogs itself). They are read
 //! without redaction, so health check URL secrets reach the secondaries.
 //!
 //! Secondaries send the primary a heartbeat every `heartbeat_interval_secs`; the answer names
@@ -47,6 +48,7 @@ pub const SHARED_KEYS: &[&str] = &[
     "geoip",
     "dnsbl",
     "zone_aliases",
+    "catalog",
 ];
 /// `[block_page]` keys the cluster shares (the texts, not the listeners or certificates).
 pub const SHARED_BLOCK_PAGE: &[&str] = &["title", "heading", "message", "show_reason"];
@@ -212,7 +214,7 @@ async fn apply_changes(state: &ApiState, c: SharedConfig) -> ApiResult<Vec<&'sta
         serde_json::from_value(c.filtering).map_err(internal)?;
     let (_, filtering_changed) = server
         .reloader
-        .edit_filtering(|f| {
+        .edit_filtering_lenient(|f| {
             let differs = *f != section;
             *f = section;
             Ok(differs)

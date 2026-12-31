@@ -18,7 +18,9 @@
 //!   services ([`services`], with [`schedule`]d pauses) and [`safesearch`].
 //! - [`rewrites`], [`hosts`]: the DNS rewrite table and hosts files.
 //! - [`listfile`]: cleaning a downloaded filter list.
+//! - [`catalog`]: the list and service catalogs (parsing, validation, merging).
 
+pub mod catalog;
 pub mod check;
 pub mod clients;
 pub mod engine;

@@ -43,6 +43,8 @@ fn ago(secs: u64) -> String {
 pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let store = ListStore::new(&config.data_dir, &config.filtering)?;
+    // So `services` and `check` see the downloaded catalog.
+    crate::catalog::CatalogService::new(&config.data_dir, &config.catalog).install_services();
     match args.first().map(String::as_str) {
         Some("lists") => {
             if store.lists().is_empty() {

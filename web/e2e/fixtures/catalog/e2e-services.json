@@ -1,0 +1,12 @@
+{
+  "blocked_services": [
+    {
+      "id": "e2e_service",
+      "name": "E2E Service",
+      "group": "privacy",
+      "rules": ["||e2e-service.test^"],
+      "icon_svg": "<svg viewBox=\"0 0 24 24\"><path fill=\"currentColor\" d=\"M4 4h16v16H4z\"/></svg>"
+    }
+  ],
+  "groups": []
+}

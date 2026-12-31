@@ -37,6 +37,8 @@ export const EVENTS: [string, string][] = [
   ["filter_list_failed", "A filter list could not be refreshed"],
   ["filter_list_duplicates", "Filter lists are downloaded twice"],
   ["filter_list_stale", "A filter list has not changed for a long time"],
+  ["blocked_service_missing", "A blocked service is not in the service catalog"],
+  ["catalog_failed", "The list and service catalogs could not be downloaded"],
   ["low_disk", "Low disk space"],
   ["low_memory", "Low memory"],
   ["rate_limited", "Clients are rate limited"],

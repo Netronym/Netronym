@@ -339,13 +339,26 @@ fn services_safe_search_and_protection() {
 }
 
 #[test]
+fn unknown_services_are_reported() {
+    let config: FilteringConfig =
+        toml::from_str(r#"blocked_services = { ids = ["youtube", "nope"] }"#).unwrap();
+    assert_eq!(
+        config.referenced_services().into_iter().collect::<Vec<_>>(),
+        ["nope", "youtube"]
+    );
+    let f = Filtering::new(&config, &lists(), HostsTable::default()).unwrap();
+    assert_eq!(f.missing_services(), ["nope"]);
+    let v = decide(&f, "192.168.1.5", None, "www.youtube.com", Rtype::A);
+    assert_eq!(v.service.as_deref(), Some("youtube"));
+}
+
+#[test]
 fn invalid_configurations() {
     let bad = |toml_text: &str| {
         let config: FilteringConfig = toml::from_str(toml_text).unwrap();
         Filtering::new(&config, &lists(), HostsTable::default()).unwrap_err()
     };
     assert!(bad("lists = [9]").contains("no filter list with id 9"));
-    assert!(bad(r#"blocked_services = { ids = ["nope"] }"#).contains("unknown blocked service"));
     assert!(bad(r#"rules = ["||x.example^$bogus"]"#).contains("custom rule"));
     assert!(
         bad("[[client]]\nname = \"a\"\nids = [\"1.2.3.4\"]\ngroup = \"none\"").contains("no group")

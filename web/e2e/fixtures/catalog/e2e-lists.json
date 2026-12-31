@@ -1,0 +1,42 @@
+{
+  "filters": [
+    {
+      "filterKey": "e2e_ads",
+      "filterId": 9001,
+      "name": "E2E Ads List",
+      "description": "A list for the browser tests.",
+      "groupId": 1,
+      "tags": [1],
+      "downloadUrl": "https://lists.e2e.test/e2e-ads.txt",
+      "homepage": "https://example.org/e2e"
+    },
+    {
+      "filterKey": "e2e_regional",
+      "filterId": 9002,
+      "name": "E2E German List",
+      "description": "A German list for the browser tests.",
+      "groupId": 2,
+      "tags": [1, 2],
+      "downloadUrl": "https://lists.e2e.test/e2e-ads.txt"
+    },
+    {
+      "filterKey": "e2e_old",
+      "filterId": 9003,
+      "name": "E2E Old List",
+      "description": "A list that is gone.",
+      "deprecated": true,
+      "groupId": 1,
+      "tags": [1],
+      "downloadUrl": "https://lists.e2e.test/e2e-old-mirror.txt",
+      "subscriptionUrl": "https://lists.e2e.test/e2e-old-origin.txt"
+    }
+  ],
+  "groups": [
+    { "groupId": 1, "groupName": "General", "displayNumber": 1 },
+    { "groupId": 2, "groupName": "Regional", "displayNumber": 2 }
+  ],
+  "tags": [
+    { "tagId": 1, "keyword": "purpose:general" },
+    { "tagId": 2, "keyword": "lang:de" }
+  ]
+}

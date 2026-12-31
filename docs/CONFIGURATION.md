@@ -1033,7 +1033,7 @@ the default shown is the built-in value used when no level sets it.
 | `lists` | list of integers | every enabled list | The filter list ids (allow and block) that apply. Each id must exist. Trial lists listed here count instead of blocking. |
 | `rules` | list of strings | `[]` | Custom rules in AdGuard syntax; added to the inherited ones. |
 | `rewrites` | list of tables | `[]` | DNS rewrites `{ domain, answer, enabled }`, added to the inherited ones; see below. Exact (not wildcard) rewrites to an address also answer that address's PTR query. |
-| `blocked_services` | table | none | `{ ids = [...], pause = schedule }`: service ids to block (see `netronymd filter services`) and an optional weekly schedule during which they are not blocked. |
+| `blocked_services` | table | none | `{ ids = [...], pause = schedule }`: service ids to block (from the service catalog, see [`[catalog]`](#catalog) and `netronymd filter services`) and an optional weekly schedule during which they are not blocked. |
 | `safe_search` | table | off | Safe search; see below. |
 | `blocking_mode` | table | `{ mode = "default" }` | How blocked queries are answered; see below. |
 | `blocked_response_ttl` | integer | `10` | TTL of blocked answers, seconds. |
@@ -1184,6 +1184,62 @@ name = "kids-tablet"
 ids = ["192.168.50.20", "aa:bb:cc:dd:ee:ff", "kids-tablet"]
 group = "kids"
 blocking_mode = { mode = "custom_ip", ipv4 = "192.168.1.1" }
+```
+
+## [catalog]
+
+The catalogs behind "Browse lists" on the Filter lists page and the Blocked services picker. They
+come from [Netronym/Catalog](https://github.com/Netronym/Catalog) on GitHub: a mirror of AdGuard's
+HostlistsRegistry (kept up to date weekly there, entries AdGuard drops are kept and marked
+deprecated) plus Netronym's own entries. A copy is compiled into the binary, so both pickers work
+offline; this section lets the server download newer ones. Reload: applies live (the update task
+looks at the section again at once).
+
+- **Layering.** The downloaded catalog goes over the built-in one: its entries add to and replace
+  built-in entries with the same key (a list's key is `<source>:<filterKey>`, a service's its id),
+  so a download never removes a service. A downloaded copy is ignored when its index URL is not
+  the configured one, when it is older than the built-in copy, when it is corrupt, and when
+  `enabled = false` (the file stays).
+- **Storage.** `<data_dir>/catalog/lists.json` and `services.json`, one file per catalog, written
+  atomically. They are not part of backups (they can be downloaded again, and the built-in copy
+  is the fallback).
+- **Checks and limits.** An index is at most 64 KiB with 1 to 16 sources; a source document at
+  most 4 MiB, with at most 10 000 entries. Entries that are invalid are skipped and counted, not
+  fatal: lists need an http(s) download URL, services need an id, a name and rules; icons must be
+  plain SVG (no scripts, links, styles, images or event handlers) or are left out. A download
+  that fails any check, or fails to arrive, changes nothing: the previous copy stays and the
+  Filter lists page shows the error. The catalogs are downloaded one after the other; one bad
+  source fails its whole catalog.
+- **Downloads.** Through the forwarders and `[proxy]`, like list downloads. The first download is
+  60 seconds after start (at once for local paths), then every `update_interval_hours`; a failed
+  download is retried after an hour. "Refresh" in the Browse lists dialog, or
+  `POST /api/v1/filtering/catalog/refresh`, downloads now (400 when `enabled = false`).
+  `GET /api/v1/filtering/catalog` shows where each catalog comes from and when it was made,
+  and `GET /api/v1/filtering/catalog/lists` lists the lists to browse.
+- **Local catalogs.** A URL may be an absolute path or `file://` URL, for tests and air-gapped
+  use. Its sources are then relative to the index file, and its list entries may use absolute
+  paths as their `downloadUrl`. A remote index may only name http(s) sources.
+- **Cluster.** `[catalog]` is shared; each node downloads the catalogs itself.
+- **Missing services.** A blocked service that is in neither copy blocks nothing; the server
+  message `blocked_service_missing` names it (and the picker shows it with a remove button).
+  Filtering keeps working. An edit through the API cannot introduce an id the catalog doesn't
+  have.
+- **Failed downloads.** When a catalog's downloads have failed and its copy is more than 14 days
+  old, the server message `catalog_failed` (level info, link `/filtering/lists`) names the
+  catalog or catalogs; the text stays the same while the failure lasts, and the error is in
+  `GET /api/v1/filtering/catalog`. Both messages can send notifications.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Download the catalogs. Off: only the built-in copy is used. |
+| `lists_url` | string | `"https://raw.githubusercontent.com/Netronym/Catalog/main/lists.json"` | The list catalog's index. |
+| `services_url` | string | `"https://raw.githubusercontent.com/Netronym/Catalog/main/services.json"` | The service catalog's index. |
+| `update_interval_hours` | integer | `24` | Hours between downloads, 1 to 720. |
+
+```toml
+[catalog]
+enabled = true
+update_interval_hours = 12
 ```
 
 ## [runtime_clients]
@@ -1535,7 +1591,7 @@ the differences the request caused:
 | Zone creation, options, disabling, DNSSEC state, conversion, deletion | The zone's kind, state and options, before and after. |
 | Users, roles, zone access, API tokens, passwords, two-factor login | Differences of the users view; a password or second factor shows as changed, never its value. |
 | Pauses, acknowledgements, DNSSEC actions, cluster actions | The action, its target and the masked request body (`details.request`). |
-| Cache flush, clearing logs, restart, list refresh | The action and its target. |
+| Cache flush, clearing logs, restart, list refresh, catalog refresh | The action and its target. |
 | Backups | `backup.download`, `backup.restore_staged`, `backup.applied` and the differences a restore made (`backup.restored`). |
 | Logins | `session.login` (password, LDAP, single sign-on, after the second factor). |
 | MCP tools | Normal entries, via `mcp`, with `details.tool`. |
@@ -1899,7 +1955,8 @@ What each sends (title, message and fields such as scope, host name, IP and MAC 
 
 `[notifications.events]` turns server messages into notifications, by message code: each
 `{ enabled = true, channels = [...] }` (`channels` empty: every enabled channel). Codes:
-`restart_needed`, `filter_list_failed`, `filter_list_duplicates`, `filter_list_stale`, `low_disk`, `low_memory`,
+`restart_needed`, `filter_list_failed`, `filter_list_duplicates`, `filter_list_stale`,
+`blocked_service_missing`, `catalog_failed`, `low_disk`, `low_memory`,
 `rate_limited`, `queries_not_logged`, `certificate_expired`, `certificate_expiring`,
 `certificate_unreadable`, `update_available`, `client_source_failed`, `trust_anchor_refresh_failed`,
 `listener_probe_failed`, `watchdog_restarted`, `watchdog_stalled`. The messages are

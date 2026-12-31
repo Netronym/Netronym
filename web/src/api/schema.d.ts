@@ -809,6 +809,70 @@ export interface paths {
         patch: operations["update_filtering"];
         trace?: never;
     };
+    "/filtering/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The state of the list and service catalogs.
+         * @description `origin` says whether only the copy built into the binary is in use or a downloaded copy
+         *     is layered over it; `updated_at` is when the copy on top was made; `error` is why the last
+         *     download failed.
+         */
+        get: operations["catalog_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filtering/catalog/lists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The block lists to browse.
+         * @description Built-in lists plus the downloaded ones; `key` is `<source>:<filterKey>`. `url` is where
+         *     Netronym downloads the list from.
+         */
+        get: operations["catalog_lists"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filtering/catalog/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Downloads the catalogs now.
+         * @description A catalog that cannot be downloaded or fails the checks keeps its previous copy; the
+         *     reason is in its `error`.
+         */
+        post: operations["refresh_catalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filtering/check": {
         parameters: {
             query?: never;
@@ -1285,7 +1349,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The services that can be blocked (AdGuard's HostlistsRegistry, shipped with Netronym). */
+        /**
+         * The services that can be blocked: Netronym's service catalog (built in, refreshed from
+         *     `[catalog] services_url`).
+         */
         get: operations["list_services"];
         put?: never;
         post?: never;
@@ -2809,6 +2876,44 @@ export interface components {
             ttl: number;
             type: string;
         };
+        /** @description The state of the catalogs and what the configuration names that they lack. */
+        CatalogInfo: components["schemas"]["CatalogStatus"] & {
+            /**
+             * @description Blocked services the configuration names that the service catalog doesn't have (they
+             *     block nothing).
+             */
+            missing_services: string[];
+        };
+        /** @description A block list of the catalog. */
+        CatalogList: {
+            /** @description No longer in the registry. */
+            deprecated: boolean;
+            description: string;
+            /** @description The group's name (`General`), empty when none. */
+            group: string;
+            homepage?: string | null;
+            /** @description `<source id>:<filterKey>`. */
+            key: string;
+            /** @description Language codes (`de`), sorted. */
+            languages: string[];
+            name: string;
+            /** @description The source id. */
+            source: string;
+            /** @description The list's own location, when it differs from `url` (a mirror). */
+            source_url?: string | null;
+            /** @description Tags without the language ones (`purpose:general`, `problematic`). */
+            tags: string[];
+            /** @description When the registry last changed the list. */
+            updated?: string | null;
+            /** @description Where the list is downloaded from. */
+            url: string;
+        };
+        /** @description The state of both catalogs. */
+        CatalogStatus: {
+            enabled: boolean;
+            lists: components["schemas"]["PartStatus"];
+            services: components["schemas"]["PartStatus"];
+        };
         /** @description What a certificate says, for the settings page. */
         CertificateInfo: {
             /**
@@ -3647,6 +3752,16 @@ export interface components {
          * @enum {string}
          */
         Level: "error" | "warning" | "info";
+        /** @description The block lists of the catalog, with the values to filter them by. */
+        ListCatalogInfo: {
+            /** @description The group names, in the catalog's order. */
+            groups: string[];
+            /** @description Every language code, sorted. */
+            languages: string[];
+            lists: components["schemas"]["CatalogList"][];
+            /** @description Every tag (`purpose:general`, `problematic`), sorted. */
+            tags: string[];
+        };
         /** @description The list that holds most of another's rules. */
         ListCover: {
             /** Format: int32 */
@@ -4204,6 +4319,11 @@ export interface components {
             /** @default [] */
             zone_transfer_tsig_key_names: string[];
         };
+        /**
+         * @description Where a part's entries come from.
+         * @enum {string}
+         */
+        Origin: "built_in" | "downloaded";
         /** @description A name that looks over-blocked on this node. */
         OverblockSuspect: {
             /**
@@ -4248,6 +4368,35 @@ export interface components {
          * @enum {string}
          */
         Part: "server" | "resolving" | "filtering" | "zones" | "dhcp" | "web" | "logging" | "users" | "history";
+        /** @description The state of one catalog (lists or services). */
+        PartStatus: {
+            /**
+             * Format: int64
+             * @description Unix time of the built-in copy.
+             */
+            built_in_at: number;
+            /**
+             * Format: int64
+             * @description Unix time of the last download attempt since the server started.
+             */
+            checked_at?: number | null;
+            /** @description Entries in use. */
+            entries: number;
+            /** @description Why the last attempt failed. */
+            error?: string | null;
+            origin: components["schemas"]["Origin"];
+            /** @description Entries left out as invalid. */
+            skipped: number;
+            /** @description The sources of the copy on top. */
+            sources: components["schemas"]["SourceInfo"][];
+            /**
+             * Format: int64
+             * @description Unix time of the copy on top (built into the binary or downloaded).
+             */
+            updated_at: number;
+            /** @description The configured index URL. */
+            url: string;
+        };
         /**
          * @description Why a preview stopped before the window was read.
          * @enum {string}
@@ -5081,6 +5230,8 @@ export interface components {
             text: string;
         };
         ServiceInfo: {
+            /** @description No longer in the catalog's upstream; its rules may be out of date. */
+            deprecated: boolean;
             /** @description `video`, `social_network`, ... */
             group: string;
             /** @description SVG document. */
@@ -5090,6 +5241,8 @@ export interface components {
             name: string;
             /** @description How many rules block it. */
             rules: number;
+            /** @description The catalog source it comes from (`adguard`, `netronym`). */
+            source: string;
         };
         SessionInfo: {
             display_name: string;
@@ -5226,6 +5379,13 @@ export interface components {
             url?: string | null;
             /** @description unifi (without an API key), mikrotik, fritzbox. */
             username?: string | null;
+        };
+        /** @description A catalog source, for display. */
+        SourceInfo: {
+            homepage?: string | null;
+            id: string;
+            license?: string | null;
+            name: string;
         };
         /** @description How a source is doing. */
         SourceStatus: {
@@ -8715,6 +8875,119 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FilteringStatus"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    catalog_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogInfo"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    catalog_lists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListCatalogInfo"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    refresh_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogInfo"];
                 };
             };
             400: {

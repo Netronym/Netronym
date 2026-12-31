@@ -29,6 +29,9 @@ forwarders = ["127.0.0.1:9"]
 dir = "logs"
 [filtering]
 hosts_files = []
+[catalog]
+lists_url = "/workspace/web/e2e/fixtures/catalog/lists.json"
+services_url = "/workspace/web/e2e/fixtures/catalog/services.json"
 TOML
     /workspace/target/release/netronymd --config "$work/netronym.toml" >"$work/netronymd.log" 2>&1 &
     pid=$!

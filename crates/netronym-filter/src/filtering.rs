@@ -36,7 +36,7 @@
 //! engines may pick the other one; the decisions are otherwise equal. A preview `Filtering` is
 //! for `identify*` and `decide*` only.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ use crate::rewrites::Rewrites;
 use crate::rule::ListId;
 use crate::safesearch::SafeSearch;
 use crate::schedule::Schedule;
-use crate::services::{Service, catalog};
+use crate::services::{Service, ServiceCatalog};
 
 /// The list id of the global custom rules.
 pub const GLOBAL_RULES: ListId = 0;
@@ -145,6 +145,18 @@ pub struct FilteringConfig {
     pub clients: Vec<ClientConfig>,
 }
 
+impl FilteringConfig {
+    /// The ids of every blocked service the configuration names (global, groups, clients).
+    pub fn referenced_services(&self) -> BTreeSet<String> {
+        std::iter::once(&self.global)
+            .chain(self.groups.iter().map(|g| &g.policy))
+            .chain(self.clients.iter().map(|c| &c.policy))
+            .filter_map(|p| p.blocked_services.as_ref())
+            .flat_map(|b| b.ids.iter().cloned())
+            .collect()
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -194,7 +206,7 @@ pub struct Effective {
     with_trial: Option<ListSet>,
     /// Most specific level first.
     rewrites: Vec<Rewrites>,
-    services: Vec<&'static Service>,
+    services: Vec<Arc<Service>>,
     services_pause: Option<Schedule>,
 }
 
@@ -251,6 +263,8 @@ pub struct Filtering {
     trial_ids: HashSet<ListId>,
     /// Timed pauses; the server shares one table across rebuilds.
     pauses: Arc<PauseTable>,
+    /// Blocked services the configuration names that the service catalog doesn't have, sorted.
+    missing_services: Vec<String>,
 }
 
 impl Filtering {
@@ -395,6 +409,7 @@ impl Filtering {
             .filter(|l| l.mode == ListMode::Trial)
             .map(|l| l.id)
             .collect();
+        let services = crate::services::catalog();
         let resolve = |levels: &[(&Policy, ListId)],
                        client: Option<&str>,
                        group: Option<&str>,
@@ -409,6 +424,7 @@ impl Filtering {
                     all_enabled: &all_enabled,
                     trial_ids: &trial_ids,
                     map_list: &|id| ids.list(id),
+                    services: &services,
                 },
             )
         };
@@ -482,7 +498,18 @@ impl Filtering {
             protection: config.protection,
             trial_ids,
             pauses: Arc::new(PauseTable::default()),
+            missing_services: config
+                .referenced_services()
+                .into_iter()
+                .filter(|id| !services.contains_key(id))
+                .collect(),
         })
+    }
+
+    /// The blocked services the configuration names that are not in the service catalog (they
+    /// block nothing), sorted.
+    pub fn missing_services(&self) -> &[String] {
+        &self.missing_services
     }
 
     /// The settings of a configured level: client `client` (in `group` when it has no group of
@@ -1067,6 +1094,8 @@ struct ListSetup<'a> {
     trial_ids: &'a HashSet<ListId>,
     /// The id a list has in the engines (see [`IdMap`]).
     map_list: &'a dyn Fn(ListId) -> ListId,
+    /// The service catalog, one snapshot for the whole build.
+    services: &'a ServiceCatalog,
 }
 
 /// Resolves `levels` (most specific first, each with its custom rules' list id).
@@ -1082,6 +1111,7 @@ fn resolve(
         all_enabled,
         trial_ids,
         map_list,
+        ..
     } = set;
     fn first<T: Clone>(
         levels: &[(&Policy, ListId)],
@@ -1116,14 +1146,12 @@ fn resolve(
         .map(|(p, _)| Rewrites::new(&p.rewrites))
         .collect::<Result<Vec<_>, _>>()?;
     let blocked = first(levels, |p| p.blocked_services.as_ref()).unwrap_or_default();
-    let mut services = Vec::new();
-    for id in &blocked.ids {
-        services.push(
-            catalog()
-                .get(id)
-                .ok_or_else(|| format!("unknown blocked service {id:?}"))?,
-        );
-    }
+    // A service the catalog doesn't have blocks nothing (see `Filtering::missing_services`).
+    let services = blocked
+        .ids
+        .iter()
+        .filter_map(|id| set.services.get(id).cloned())
+        .collect();
     Ok(Effective {
         client: client.map(String::from),
         group: group.map(String::from),

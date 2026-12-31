@@ -364,6 +364,9 @@ fn main() -> ExitCode {
         Ok(None) => {}
         Err(e) => return fail(&e),
     }
+    // Before the first filter build, so it knows the downloaded services.
+    let catalog = netronym_server::catalog::CatalogService::new(&config.data_dir, &config.catalog);
+    catalog.install_services();
     let filters = match netronym_server::filterlists::FilterService::new(
         &config.data_dir,
         config.filtering.clone(),
@@ -518,6 +521,22 @@ fn main() -> ExitCode {
             certificates,
         ));
         reloader.set_record_types(record_types.clone());
+        reloader.set_catalog(catalog.clone());
+        let _catalog = catalog.spawn(
+            {
+                let reloader = reloader.clone();
+                move || reloader.config().catalog
+            },
+            {
+                let pipeline = pipeline.clone();
+                move || {
+                    pipeline
+                        .recursor()
+                        .http_settings(netronym_server::catalog::MAX_SOURCE_BYTES)
+                }
+            },
+            filters.clone(),
+        );
         if let Some(a) = &audit {
             // Compares netronym.toml with what the history last saw.
             reloader.set_audit(a.clone());
@@ -591,6 +610,7 @@ fn main() -> ExitCode {
             log_dir: config.log.dir.clone(),
             dhcp: dhcp.as_ref().map(|d| d.service()),
             probes: probes.clone(),
+            catalog: catalog.clone(),
         };
         reloader.notifier().set_vendor_lookup(netronym_api::oui::vendor);
         pipeline.identifier().set_vendor_lookup(netronym_api::oui::vendor);

@@ -30,6 +30,7 @@ crates/netronym-api/src/routes/cache.rs	original
 crates/netronym-api/src/routes/cluster.rs	original
 crates/netronym-api/src/routes/dhcp.rs	original
 crates/netronym-api/src/routes/filtering.rs	derived:adguard
+crates/netronym-api/src/routes/filtering/catalog.rs	original
 crates/netronym-api/src/routes/filtering/health.rs	original
 crates/netronym-api/src/routes/filtering/preview.rs	original
 crates/netronym-api/src/routes/logs.rs	original
@@ -49,6 +50,7 @@ crates/netronym-api/tests/anomalies.rs	original
 crates/netronym-api/tests/audit.rs	original
 crates/netronym-api/tests/blockpage.rs	original
 crates/netronym-api/tests/cache.rs	original
+crates/netronym-api/tests/catalog.rs	original
 crates/netronym-api/tests/cluster.rs	original
 crates/netronym-api/tests/common/mod.rs	original
 crates/netronym-api/tests/dhcp.rs	original
@@ -114,6 +116,7 @@ crates/netronym-dnssec/src/sign.rs	derived:technitium
 crates/netronym-dnssec/src/zone.rs	original
 crates/netronym-filter/examples/bench.rs	original
 crates/netronym-filter/examples/xcheck.rs	original
+crates/netronym-filter/src/catalog.rs	original
 crates/netronym-filter/src/check.rs	derived:adguard
 crates/netronym-filter/src/clients.rs	derived:adguard
 crates/netronym-filter/src/engine.rs	derived:adguard
@@ -214,6 +217,7 @@ crates/netronym-server/src/audit.rs	original
 crates/netronym-server/src/audit/diff.rs	original
 crates/netronym-server/src/audit/store.rs	original
 crates/netronym-server/src/audit/tests.rs	original
+crates/netronym-server/src/catalog.rs	original
 crates/netronym-server/src/clients.rs	derived:adguard
 crates/netronym-server/src/clients/mdns.rs	derived:telltale
 crates/netronym-server/src/clients/netlink.rs	original

@@ -28,8 +28,8 @@ file as derived or original. REUSE.toml gives the copyright holders and license 
     By AdGuard Software Ltd. Distributed with the text of the GNU General Public License
     version 3 and without an "or any later version" statement; their source files carry no
     copyright lines.
-    The filtering rule engine, rewrites, hosts files, clients and safe search, and the blocked
-    services data.
+    The filtering rule engine, rewrites, hosts files, clients and safe search, and the list and
+    blocked services catalog data.
 
   Because of the AdGuard code, Netronym is distributed under version 3 of the GPL only.
 
@@ -55,9 +55,10 @@ option of its Apache-2.0 OR MIT dual license:
 
 Bundled data (compiled into the program):
 
-  crates/netronym-filter/data/services.json
-    from AdGuard HostlistsRegistry, unmodified, GPL-3.0. The service names and icons in it are
-    trademarks of their respective owners.
+  crates/netronym-filter/data/catalog/
+    the list and service catalogs from https://github.com/Netronym/Catalog: AdGuard
+    HostlistsRegistry data (GPL-3.0, reformatted, entries removed upstream kept) and Netronym's
+    own entries. The service names and icons in it are trademarks of their respective owners.
   crates/netronym-filter/data/safesearch/
     from AdGuard Home, GPL-3.0.
   crates/netronym-server/data/devices.toml

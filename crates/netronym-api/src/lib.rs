@@ -74,6 +74,8 @@ pub struct Server {
     pub dhcp: Option<Arc<netronym_server::dhcp::DhcpService>>,
     /// The probes of the server's own listeners.
     pub probes: Arc<netronym_server::probes::ProbeService>,
+    /// The list and service catalogs.
+    pub catalog: Arc<netronym_server::catalog::CatalogService>,
 }
 
 /// What the handlers share.

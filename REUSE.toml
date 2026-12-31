@@ -30,10 +30,17 @@ SPDX-FileCopyrightText = "Netronym contributors"
 SPDX-License-Identifier = "GPL-3.0-only"
 
 [[annotations]]
-path = ["crates/netronym-filter/data/services.json", "crates/netronym-filter/data/safesearch/*.txt"]
+path = "crates/netronym-filter/data/safesearch/*.txt"
 precedence = "override"
 SPDX-FileComment = "From AdGuard HostlistsRegistry and AdGuard Home, unmodified."
 SPDX-FileCopyrightText = "AdGuard Software Ltd"
+SPDX-License-Identifier = "GPL-3.0-only"
+
+[[annotations]]
+path = "crates/netronym-filter/data/catalog/*.json"
+precedence = "override"
+SPDX-FileComment = "Built by scripts/update-catalog.sh from Netronym/Catalog: AdGuard HostlistsRegistry data (reformatted) and Netronym's own entries."
+SPDX-FileCopyrightText = ["AdGuard Software Ltd", "Netronym contributors"]
 SPDX-License-Identifier = "GPL-3.0-only"
 
 [[annotations]]
