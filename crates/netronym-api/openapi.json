@@ -10126,6 +10126,66 @@
         ]
       }
     },
+    "/stats/upstreams": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Latency percentiles, error and timeout rates, circuit breaker state and share of traffic of\nevery upstream (forwarders, backups, fallback, group upstreams, conditional forwarders).",
+        "operationId": "upstream_health",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name, or `cluster` for every node's upstreams.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamHealthReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/status": {
       "get": {
         "tags": [
@@ -21188,6 +21248,155 @@
           }
         }
       },
+      "UpstreamHealth": {
+        "type": "object",
+        "description": "One upstream's health over the last five to ten minutes (the breaker and the average\nlatency excepted).",
+        "required": [
+          "address",
+          "roles",
+          "weight",
+          "backup",
+          "breaker",
+          "consecutive_failures",
+          "requests",
+          "error_rate",
+          "timeout_rate",
+          "share"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address as configured."
+          },
+          "backup": {
+            "type": "boolean"
+          },
+          "breaker": {
+            "type": "string",
+            "description": "`closed` (in use), `open` (skipped until a probe answers) or `half_open` (being probed)."
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "error_rate": {
+            "type": "number",
+            "format": "double",
+            "description": "Failures and error RCODEs over requests, 0 to 1."
+          },
+          "ewma_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Moving average of the response time (milliseconds)."
+          },
+          "last_failure_seconds_ago": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "last_used_seconds_ago": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node, in a cluster view."
+          },
+          "open_for_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "p50_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "p95_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "p99_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`forwarder`, `backup`, `fallback`, `private_ptr`, `group` or `conditional`."
+          },
+          "share": {
+            "type": "number",
+            "format": "double",
+            "description": "This upstream's share of the responses returned from upstreams, 0 to 1."
+          },
+          "timeout_rate": {
+            "type": "number",
+            "format": "double",
+            "description": "Timeouts over requests, 0 to 1."
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "UpstreamHealthReport": {
+        "type": "object",
+        "required": [
+          "window_seconds",
+          "strategy",
+          "upstreams"
+        ],
+        "properties": {
+          "strategy": {
+            "type": "string",
+            "description": "The forwarding strategy."
+          },
+          "upstreams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpstreamHealth"
+            }
+          },
+          "window_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The longest time the figures cover.",
+            "minimum": 0
+          }
+        }
+      },
       "UpstreamResult": {
         "type": "object",
         "required": [
@@ -21234,7 +21443,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Name server addresses as in `forwarders`; `[/domain/]` prefixes are ignored. At most 20."
+            "description": "Name server addresses as in `forwarders`; `[/domain/]` prefixes and\n`;weight=N`/`;backup` options are ignored. At most 20."
           }
         },
         "additionalProperties": false

@@ -78,6 +78,109 @@ pub struct Gauges {
     pub allow_rules: u64,
     pub dhcp_leases: Option<u64>,
     pub protection_active: bool,
+    /// Health of every upstream.
+    pub upstreams: Vec<netronym_client::HealthSnapshot>,
+}
+
+/// A label value in the text format: `\`, `"` and newlines escaped.
+fn escape_label(v: &str) -> String {
+    v.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+fn render_upstreams(out: &mut String, upstreams: &[netronym_client::HealthSnapshot]) {
+    use netronym_client::Breaker;
+    if upstreams.is_empty() {
+        return;
+    }
+    let header = |out: &mut String, name: &str, kind: &str, help: &str| {
+        let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
+    };
+    header(
+        out,
+        "netronym_upstream_requests_total",
+        "counter",
+        "Attempts at an upstream (not counting probes or cancelled ones).",
+    );
+    for u in upstreams {
+        let _ = writeln!(
+            out,
+            "netronym_upstream_requests_total{{upstream=\"{}\"}} {}",
+            escape_label(&u.key),
+            u.total_requests
+        );
+    }
+    header(
+        out,
+        "netronym_upstream_failures_total",
+        "counter",
+        "Failed attempts at an upstream by kind (error_rcode: answered with an error RCODE).",
+    );
+    for u in upstreams {
+        let key = escape_label(&u.key);
+        for (kind, n) in [
+            ("timeout", u.total_timeouts),
+            ("network", u.total_network),
+            ("bad_response", u.total_bad),
+            ("error_rcode", u.total_error_rcodes),
+        ] {
+            let _ = writeln!(
+                out,
+                "netronym_upstream_failures_total{{upstream=\"{key}\",kind=\"{kind}\"}} {n}"
+            );
+        }
+    }
+    header(
+        out,
+        "netronym_upstream_wins_total",
+        "counter",
+        "Responses returned to clients from an upstream.",
+    );
+    for u in upstreams {
+        let _ = writeln!(
+            out,
+            "netronym_upstream_wins_total{{upstream=\"{}\"}} {}",
+            escape_label(&u.key),
+            u.total_wins
+        );
+    }
+    header(
+        out,
+        "netronym_upstream_latency_seconds",
+        "gauge",
+        "Response time quantiles over the last five to ten minutes.",
+    );
+    for u in upstreams {
+        let key = escape_label(&u.key);
+        for (q, v) in [("0.5", u.p50), ("0.95", u.p95), ("0.99", u.p99)] {
+            if let Some(v) = v {
+                let _ = writeln!(
+                    out,
+                    "netronym_upstream_latency_seconds{{upstream=\"{key}\",quantile=\"{q}\"}} {}",
+                    v.as_secs_f64()
+                );
+            }
+        }
+    }
+    header(
+        out,
+        "netronym_upstream_breaker_state",
+        "gauge",
+        "Circuit breaker: 0 closed, 1 half-open, 2 open.",
+    );
+    for u in upstreams {
+        let state = match u.breaker {
+            Breaker::Closed => 0,
+            Breaker::HalfOpen => 1,
+            Breaker::Open => 2,
+        };
+        let _ = writeln!(
+            out,
+            "netronym_upstream_breaker_state{{upstream=\"{}\"}} {state}",
+            escape_label(&u.key)
+        );
+    }
 }
 
 fn add(a: &AtomicU64) {
@@ -245,6 +348,7 @@ impl Metrics {
                 l as f64,
             );
         }
+        render_upstreams(&mut out, &g.upstreams);
         gauge(
             &mut out,
             "netronym_uptime_seconds",
@@ -280,6 +384,23 @@ mod tests {
             cache_entries: 12,
             dhcp_leases: Some(3),
             protection_active: true,
+            upstreams: {
+                let registry = netronym_client::HealthRegistry::new();
+                let e = registry.entry("tls://dns\"x\\y\n (1.2.3.4)");
+                let t = std::time::Instant::now();
+                e.health.record(
+                    netronym_client::health::Outcome::Answer { rcode_ok: true },
+                    std::time::Duration::from_millis(10),
+                    t,
+                );
+                e.health.record(
+                    netronym_client::health::Outcome::Timeout,
+                    std::time::Duration::ZERO,
+                    t,
+                );
+                registry.record_win(&e, t);
+                registry.snapshot(t)
+            },
             ..Gauges::default()
         });
         for line in [
@@ -298,6 +419,11 @@ mod tests {
             "netronym_dhcp_leases 3",
             "netronym_protection_active 1",
             "# TYPE netronym_response_seconds histogram",
+            "netronym_upstream_requests_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\"} 2",
+            "netronym_upstream_failures_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\",kind=\"timeout\"} 1",
+            "netronym_upstream_wins_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\"} 1",
+            "netronym_upstream_breaker_state{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\"} 0",
+            "# TYPE netronym_upstream_latency_seconds gauge",
         ] {
             assert!(text.lines().any(|l| l == line), "{line} missing in\n{text}");
         }

@@ -331,6 +331,28 @@ impl Pipeline {
         &self.recursor
     }
 
+    /// A snapshot of every upstream's health, without those of upstreams the filtering
+    /// configuration no longer has.
+    pub fn upstream_health(&self) -> Vec<netronym_client::HealthSnapshot> {
+        self.prune_custom_upstreams();
+        self.recursor.upstream_health()
+    }
+
+    /// The recursor's maintenance, and every few seconds the dropping of custom upstreams that
+    /// are gone from the filtering configuration (before the probes would ask them).
+    pub fn spawn_maintenance(self: &Arc<Self>) {
+        drop(self.recursor.spawn_maintenance());
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+            loop {
+                tick.tick().await;
+                let Some(me) = weak.upgrade() else { return };
+                me.prune_custom_upstreams();
+            }
+        });
+    }
+
     /// The resolver cache and the caches of groups' and clients' own upstreams.
     fn all_caches(&self) -> Vec<Arc<netronym_resolver::cache::DnsCache>> {
         let mut out = vec![self.recursor.cache().clone()];

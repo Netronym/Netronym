@@ -90,13 +90,10 @@ fn sanitize(mut m: Message, zone_cut: Option<&Name>) -> Message {
 
 /// `client` with DNSSEC validation on (no EDNS fallbacks).
 fn validating(client: &DnsClient) -> DnsClient {
-    DnsClient::new(
-        client.servers().to_vec(),
-        ClientSettings {
-            dnssec_validation: true,
-            ..client.settings().clone()
-        },
-    )
+    client.with_settings(ClientSettings {
+        dnssec_validation: true,
+        ..client.settings().clone()
+    })
 }
 
 /// Resolves `q` through `client` and validates the

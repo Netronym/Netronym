@@ -299,3 +299,10 @@ create them as secondary zones of the old server, then once they have transferre
 them to primary zones (*Convert* on the zone's page, or
 `netronymd zone convert example.com primary`). A whole catalog of zones can be taken over the
 same way, by converting a secondary catalog zone. Filter lists in AdGuard, hosts or plain domain format work as they are.
+
+## Upgrading a Netronym configuration
+
+`[forwarding] concurrent` is gone: it was replaced by `strategy` (`"parallel"`, `"sequential"`,
+`"fastest"`, `"weighted"` or `"round_robin"`). A configuration that still has `concurrent` does
+not load (`netronymd --check` says so): replace `concurrent = true` with `strategy = "parallel"`,
+and `concurrent = false` with `strategy = "sequential"`, before restarting.

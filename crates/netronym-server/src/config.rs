@@ -25,7 +25,7 @@
 //!
 //! [forwarding]
 //! forwarders = ["1.1.1.1", "tls://dns.quad9.net", "https://cloudflare-dns.com/dns-query"]
-//! concurrent = true
+//! strategy = "parallel"                     # sequential | parallel | fastest | weighted | round_robin
 //!
 //! [cache]
 //! maximum_entries = 10000
@@ -143,7 +143,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use netronym_client::{Ipv6Mode, NameServerAddress, Protocol};
+use netronym_client::{
+    Ipv6Mode, NameServerAddress, Protocol, Strategy, UpstreamOptions, parse_entry,
+};
 use netronym_proto::Name;
 use netronym_proto::net::{AccessControl, Subnet};
 use netronym_proto::tsig::{TsigAlgorithm, TsigKey, TsigKeys};
@@ -715,6 +717,29 @@ pub enum Ipv6Choice {
     Preferred,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyChoice {
+    Sequential,
+    #[default]
+    Parallel,
+    Fastest,
+    Weighted,
+    RoundRobin,
+}
+
+impl StrategyChoice {
+    fn strategy(self) -> Strategy {
+        match self {
+            StrategyChoice::Sequential => Strategy::Sequential,
+            StrategyChoice::Parallel => Strategy::Parallel,
+            StrategyChoice::Fastest => Strategy::Fastest,
+            StrategyChoice::Weighted => Strategy::Weighted,
+            StrategyChoice::RoundRobin => Strategy::RoundRobin,
+        }
+    }
+}
+
 /// Forwarders. With forwarders set,
 /// every name not hosted here is resolved through them instead of from the root.
 #[derive(Debug, Clone, Deserialize)]
@@ -722,11 +747,17 @@ pub enum Ipv6Choice {
 pub struct ForwardingConfig {
     /// Name server addresses in any form `NameServerAddress` accepts: "1.1.1.1", "[2606::]:53",
     /// "dns.example (192.0.2.1)", "tcp://...", "tls://...", "https://...", "quic://...".
+    /// Each entry may end in `;weight=N` (1 to 100) and `;backup`: "9.9.9.9;weight=3",
+    /// "1.1.1.1;backup".
     pub forwarders: Vec<String>,
-    /// Query forwarders together and take the first answer; otherwise in order.
-    pub concurrent: bool,
+    /// How queries are spread over the forwarders.
+    pub strategy: StrategyChoice,
+    /// The removed `concurrent` key, kept only to refuse it with a hint.
+    #[serde(rename = "concurrent")]
+    removed_concurrent: Option<toml::Value>,
     pub retries: u32,
     pub timeout_ms: u64,
+    /// Forwarders raced at once by the `parallel` strategy.
     pub concurrency: usize,
     /// Asked when the forwarders (or iterative resolution) fail to answer.
     pub fallback: Vec<String>,
@@ -744,7 +775,8 @@ impl Default for ForwardingConfig {
     fn default() -> Self {
         ForwardingConfig {
             forwarders: Vec::new(),
-            concurrent: true,
+            strategy: StrategyChoice::default(),
+            removed_concurrent: None,
             retries: 3,
             timeout_ms: 2000,
             concurrency: 2,
@@ -1645,20 +1677,38 @@ impl Config {
                     .map_err(|e| invalid("recursion.root_servers", a, &e))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let forwarders = self
-            .forwarding
-            .forwarders
-            .iter()
-            .map(|a| {
-                NameServerAddress::parse(a).map_err(|e| invalid("forwarding.forwarders", a, &e))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let servers = |field: &str, list: &[String]| {
+        if let Some(old) = &self.forwarding.removed_concurrent {
+            let hint = match old.as_bool() {
+                Some(true) => "replace `concurrent = true` with `strategy = \"parallel\"`",
+                Some(false) => "replace `concurrent = false` with `strategy = \"sequential\"`",
+                None => "use `strategy = \"parallel\"` (was true) or `\"sequential\"` (was false)",
+            };
+            return Err(ConfigError::Invalid(format!(
+                "forwarding.concurrent was replaced by forwarding.strategy: {hint}"
+            )));
+        }
+        let servers = |field: &str, list: &[String], backup_allowed: bool| {
             list.iter()
-                .map(|a| NameServerAddress::parse(a).map_err(|e| invalid(field, a, &e)))
-                .collect::<Result<Vec<_>, _>>()
+                .map(|a| {
+                    let (address, options) = parse_entry(a).map_err(|e| invalid(field, a, &e))?;
+                    if options.backup && !backup_allowed {
+                        return Err(invalid(
+                            field,
+                            a,
+                            &"backup is only for forwarders and group upstreams",
+                        ));
+                    }
+                    Ok((address, options))
+                })
+                .collect::<Result<Vec<(NameServerAddress, UpstreamOptions)>, _>>()
         };
-        let fallback = servers("forwarding.fallback", &self.forwarding.fallback)?;
+        let forwarders = servers("forwarding.forwarders", &self.forwarding.forwarders, true)?;
+        if !forwarders.is_empty() && forwarders.iter().all(|(_, o)| o.backup) {
+            return Err(ConfigError::Invalid(
+                "forwarding.forwarders: every entry is a backup".into(),
+            ));
+        }
+        let fallback = servers("forwarding.fallback", &self.forwarding.fallback, false)?;
         let sources = [
             (
                 "source_ipv4",
@@ -1681,6 +1731,7 @@ impl Config {
         let private_ptr_upstreams = servers(
             "forwarding.private_ptr_upstreams",
             &self.forwarding.private_ptr_upstreams,
+            false,
         )?;
         let bogus_nxdomain = self
             .forwarding
@@ -1722,7 +1773,7 @@ impl Config {
             mode: r.mode,
             acl,
             forwarders,
-            concurrent_forwarding: self.forwarding.concurrent,
+            forwarder_strategy: self.forwarding.strategy.strategy(),
             forwarder_retries: self.forwarding.retries,
             forwarder_timeout: Duration::from_millis(self.forwarding.timeout_ms),
             forwarder_concurrency: self.forwarding.concurrency,
@@ -2024,7 +2075,7 @@ mod tests {
         let cfg = Config::from_toml(
             "[recursion]\nmode = \"use-specified-network-acl\"\nacl = [\"10.0.0.0/8\", \"!10.0.0.1\"]\n\
              qname_minimization = false\nipv6 = \"preferred\"\n\
-             [forwarding]\nforwarders = [\"1.1.1.1\", \"tls://dns.quad9.net\"]\nconcurrent = false\n\
+             [forwarding]\nforwarders = [\"1.1.1.1\", \"tls://dns.quad9.net\"]\nstrategy = \"sequential\"\n\
              [cache]\nmaximum_entries = 5\nserve_stale = false\n\
              [ecs]\nenabled = true\nipv4_override = \"203.0.113.0/24\"\n",
             Path::new("x.toml"),
@@ -2036,7 +2087,7 @@ mod tests {
         assert!(!r.resolver.qname_minimization);
         assert_eq!(r.resolver.ipv6_mode, Ipv6Mode::Preferred);
         assert_eq!(r.forwarders.len(), 2);
-        assert!(!r.concurrent_forwarding);
+        assert_eq!(r.forwarder_strategy, Strategy::Sequential);
         assert_eq!(r.cache.maximum_entries, 5);
         assert!(!r.cache.serve_stale);
         assert!(r.ecs.enabled);
@@ -2047,7 +2098,9 @@ mod tests {
             .recursion_settings()
             .unwrap();
         assert_eq!(d.mode, RecursionMode::AllowOnlyForPrivateNetworks);
-        assert!(d.forwarders.is_empty() && d.concurrent_forwarding && d.prefetch);
+        assert!(
+            d.forwarders.is_empty() && d.forwarder_strategy == Strategy::Parallel && d.prefetch
+        );
         assert!(d.resolver.qname_minimization);
         assert_eq!(d.client_timeout, Duration::from_millis(2000));
     }
@@ -2091,5 +2144,83 @@ mod tests {
             .recursion_settings()
             .unwrap();
         assert!(d.resolver.proxy.is_none() && d.forward_single_label && d.fallback.is_empty());
+    }
+
+    fn forwarding(text: &str) -> Result<RecursionSettings, String> {
+        Config::from_toml(text, Path::new("x.toml"))
+            .and_then(|c| c.recursion_settings())
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn forwarding_strategies() {
+        for (name, want) in [
+            ("sequential", Strategy::Sequential),
+            ("parallel", Strategy::Parallel),
+            ("fastest", Strategy::Fastest),
+            ("weighted", Strategy::Weighted),
+            ("round_robin", Strategy::RoundRobin),
+        ] {
+            let r = forwarding(&format!("[forwarding]\nstrategy = \"{name}\"\n")).unwrap();
+            assert_eq!(r.forwarder_strategy, want, "{name}");
+        }
+        assert!(forwarding("[forwarding]\nstrategy = \"random\"\n").is_err());
+        assert_eq!(
+            forwarding("").unwrap().forwarder_strategy,
+            Strategy::Parallel
+        );
+    }
+
+    #[test]
+    fn the_removed_concurrent_key_says_how_to_fix_it() {
+        let e = forwarding("[forwarding]\nconcurrent = true\nconcurrency = 2\n").unwrap_err();
+        assert!(
+            e.contains("forwarding.concurrent was replaced by forwarding.strategy")
+                && e.contains("replace `concurrent = true` with `strategy = \"parallel\"`"),
+            "{e}"
+        );
+        let e = forwarding("[forwarding]\nconcurrent = false\n").unwrap_err();
+        assert!(e.contains("`strategy = \"sequential\"`"), "{e}");
+    }
+
+    #[test]
+    fn upstream_options_round_trip() {
+        let r = forwarding(
+            "[forwarding]\nforwarders = [\"9.9.9.9;weight=3;backup\", \"1.1.1.1\", \"8.8.8.8;WEIGHT=7\"]\n",
+        )
+        .unwrap();
+        let shown: Vec<(&str, u32, bool)> = r
+            .forwarders
+            .iter()
+            .map(|(a, o)| (a.original(), o.weight, o.backup))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("9.9.9.9", 3, true),
+                ("1.1.1.1", 1, false),
+                ("8.8.8.8", 7, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn upstream_options_are_checked() {
+        for bad in ["0", "101", "x"] {
+            let e = forwarding(&format!(
+                "[forwarding]\nforwarders = [\"9.9.9.9;weight={bad}\"]\n"
+            ))
+            .unwrap_err();
+            assert!(e.contains("invalid weight"), "{bad}: {e}");
+        }
+        let e = forwarding("[forwarding]\nforwarders = [\"9.9.9.9;fast\"]\n").unwrap_err();
+        assert!(e.contains("unknown upstream option \"fast\""), "{e}");
+        for field in ["fallback", "private_ptr_upstreams"] {
+            let e =
+                forwarding(&format!("[forwarding]\n{field} = [\"9.9.9.9;backup\"]\n")).unwrap_err();
+            assert!(e.contains("backup is only for forwarders"), "{field}: {e}");
+        }
+        let e = forwarding("[forwarding]\nforwarders = [\"9.9.9.9;backup\"]\n").unwrap_err();
+        assert!(e.contains("every entry is a backup"), "{e}");
     }
 }

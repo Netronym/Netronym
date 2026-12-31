@@ -57,7 +57,7 @@ crates/netronym-api/tests/sso.rs	original
 crates/netronym-api/tests/stats.rs	original
 crates/netronym-api/tests/zones.rs	original
 crates/netronym-client/src/address.rs	derived:technitium
-crates/netronym-client/src/client.rs	derived:technitium
+crates/netronym-client/src/client.rs	derived:technitium+telltale
 crates/netronym-client/src/connection/https.rs	derived:technitium
 crates/netronym-client/src/connection/mod.rs	derived:technitium
 crates/netronym-client/src/connection/quic.rs	derived:technitium
@@ -65,6 +65,7 @@ crates/netronym-client/src/connection/stream.rs	derived:technitium
 crates/netronym-client/src/connection/udp.rs	derived:technitium
 crates/netronym-client/src/cookie.rs	original
 crates/netronym-client/src/error.rs	derived:technitium
+crates/netronym-client/src/health.rs	derived:telltale
 crates/netronym-client/src/http.rs	original
 crates/netronym-client/src/lib.rs	derived:technitium
 crates/netronym-client/src/metadata.rs	derived:technitium
@@ -72,9 +73,11 @@ crates/netronym-client/src/ping.rs	original
 crates/netronym-client/src/proxy.rs	derived:technitium
 crates/netronym-client/src/random.rs	original
 crates/netronym-client/src/resolve.rs	original
+crates/netronym-client/src/strategy.rs	derived:technitium+telltale
 crates/netronym-client/src/tls.rs	original
 crates/netronym-client/src/xfr.rs	original
 crates/netronym-client/tests/http.rs	original
+crates/netronym-client/tests/strategy.rs	derived:telltale
 crates/netronym-client/tests/support/mod.rs	original
 crates/netronym-client/tests/transports.rs	original
 crates/netronym-cluster/src/client.rs	derived:technitium

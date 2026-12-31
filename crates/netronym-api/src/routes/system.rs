@@ -891,6 +891,7 @@ async fn metrics(
         allow_rules: f.filter().allow.rule_count() as u64,
         dhcp_leases: server.dhcp.as_ref().map(|d| d.leases().len() as u64),
         protection_active: f.protection_at(jiff::Timestamp::now()),
+        upstreams: server.pipeline.upstream_health(),
     };
     Ok((
         [(

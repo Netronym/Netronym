@@ -10,6 +10,7 @@ import { MessageList, useMessages } from "../components/Messages";
 import { QuickRuleMenu } from "../components/QuickRuleMenu";
 import { AnomaliesCard } from "../components/AnomaliesCard";
 import { SuspectsCard } from "../components/SuspectsCard";
+import { UpstreamHealthCard } from "../components/UpstreamHealthCard";
 import { useAuth } from "../auth";
 import { showError, when } from "../components/util";
 import { NodeSelect } from "../components/NodeSelect";
@@ -396,6 +397,7 @@ function StatsSection() {
       <SimpleGrid cols={{ base: 1, md: 3 }}>
         <TopList title={t("Protocols")} items={s?.protocols ?? []} />
       </SimpleGrid>
+      <UpstreamHealthCard node={node} />
     </Stack>
   );
 }

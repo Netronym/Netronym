@@ -347,7 +347,7 @@ fn main() -> ExitCode {
             config.authoritative.dnssec_timer_interval,
         ));
         let pipeline = Arc::new(Pipeline::with_zones(zones, settings));
-        let _maintenance = pipeline.recursor().spawn_maintenance();
+        pipeline.spawn_maintenance();
         let cache_file = config.data_dir.join("cache.bin");
         if config.cache.save && cache_file.exists() {
             let cache = pipeline.recursor().cache().clone();

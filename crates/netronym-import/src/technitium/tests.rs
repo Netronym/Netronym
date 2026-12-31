@@ -1,5 +1,6 @@
 use super::*;
 use crate::report::Level;
+use netronym_server::config::StrategyChoice;
 
 fn fixture() -> Source {
     let p =
@@ -96,7 +97,7 @@ fn imports_a_backup_into_a_loading_configuration() {
             "tls://dns.quad9.net:853 (9.9.9.9)"
         ]
     );
-    assert!(!cfg.forwarding.concurrent);
+    assert_eq!(cfg.forwarding.strategy, StrategyChoice::Sequential);
     assert_eq!(cfg.rate_limit.sample_minutes, 3);
     assert_eq!(cfg.tsig_keys.len(), 1);
     assert!(cfg.ecs.enabled);

@@ -353,7 +353,15 @@ pub fn map_dns(c: &DnsConfig, t: &mut Table, r: &mut Report) {
         r.mapped(AREA, format!("forwarders {}", list.join(", ")));
         set(t, "forwarding.forwarders", strings(list));
     }
-    set(t, "forwarding.concurrent", c.concurrent_forwarding);
+    set(
+        t,
+        "forwarding.strategy",
+        if c.concurrent_forwarding {
+            "parallel"
+        } else {
+            "sequential"
+        },
+    );
     if let Some(v) = non_negative(c.forwarder_retries) {
         set(t, "forwarding.retries", v);
     }

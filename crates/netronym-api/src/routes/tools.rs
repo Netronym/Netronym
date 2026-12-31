@@ -30,7 +30,8 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamTest {
-    /// Name server addresses as in `forwarders`; `[/domain/]` prefixes are ignored. At most 20.
+    /// Name server addresses as in `forwarders`; `[/domain/]` prefixes and
+    /// `;weight=N`/`;backup` options are ignored. At most 20.
     servers: Vec<String>,
     /// The name to ask for (default `example.com`).
     #[serde(default)]
@@ -88,6 +89,10 @@ async fn test_upstreams(
             },
         )
         .filter(|s| !s.is_empty())
+        .map(|s| match netronym_client::parse_entry(&s) {
+            Ok((address, _)) => address.original().to_string(),
+            Err(_) => s,
+        })
         .collect();
     let tests = servers.into_iter().map(|server| {
         let (recursor, name) = (recursor.clone(), name.clone());
@@ -339,7 +344,7 @@ async fn dns_query(
         let proto = protocol_name(ns.protocol());
         let client = DnsClient::new(
             vec![ns],
-            server.pipeline.recursor().client_settings().clone(),
+            server.pipeline.recursor().tool_client_settings().clone(),
         );
         let r = client.raw_resolve(&request).await.map_err(|e| {
             ApiError::new(

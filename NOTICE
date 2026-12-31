@@ -48,7 +48,9 @@ option of its Apache-2.0 OR MIT dual license:
     scoring weights and levels, and the device catalog in
     crates/netronym-server/data/devices.toml), device unusual-activity findings (the
     detectors, their formulas, thresholds and bounds, the finding identifiers and the
-    random-looking-name score), and the dnsmasq lease file test data.
+    random-looking-name score), forwarder strategies, circuit breakers and backup upstreams
+    (the strategy rules, breaker thresholds and backoff, the latency EWMA and the upstream
+    health figures), and the dnsmasq lease file test data.
 
 Bundled data (compiled into the program):
 

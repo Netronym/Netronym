@@ -1899,6 +1899,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/stats/upstreams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Latency percentiles, error and timeout rates, circuit breaker state and share of traffic of
+         *     every upstream (forwarders, backups, fallback, group upstreams, conditional forwarders).
+         */
+        get: operations["upstream_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/status": {
         parameters: {
             query?: never;
@@ -5218,6 +5238,69 @@ export interface components {
             /** @description Its release page. */
             url?: string | null;
         };
+        /**
+         * @description One upstream's health over the last five to ten minutes (the breaker and the average
+         *     latency excepted).
+         */
+        UpstreamHealth: {
+            /** @description The address as configured. */
+            address: string;
+            backup: boolean;
+            /** @description `closed` (in use), `open` (skipped until a probe answers) or `half_open` (being probed). */
+            breaker: string;
+            /** Format: int32 */
+            consecutive_failures: number;
+            /**
+             * Format: double
+             * @description Failures and error RCODEs over requests, 0 to 1.
+             */
+            error_rate: number;
+            /**
+             * Format: double
+             * @description Moving average of the response time (milliseconds).
+             */
+            ewma_ms?: number | null;
+            /** Format: double */
+            last_failure_seconds_ago?: number | null;
+            /** Format: double */
+            last_used_seconds_ago?: number | null;
+            /** @description The node, in a cluster view. */
+            node?: string | null;
+            /** Format: double */
+            open_for_seconds?: number | null;
+            /** Format: double */
+            p50_ms?: number | null;
+            /** Format: double */
+            p95_ms?: number | null;
+            /** Format: double */
+            p99_ms?: number | null;
+            /** Format: int64 */
+            requests: number;
+            /** @description `forwarder`, `backup`, `fallback`, `private_ptr`, `group` or `conditional`. */
+            roles: string[];
+            /**
+             * Format: double
+             * @description This upstream's share of the responses returned from upstreams, 0 to 1.
+             */
+            share: number;
+            /**
+             * Format: double
+             * @description Timeouts over requests, 0 to 1.
+             */
+            timeout_rate: number;
+            /** Format: int32 */
+            weight: number;
+        };
+        UpstreamHealthReport: {
+            /** @description The forwarding strategy. */
+            strategy: string;
+            upstreams: components["schemas"]["UpstreamHealth"][];
+            /**
+             * Format: int64
+             * @description The longest time the figures cover.
+             */
+            window_seconds: number;
+        };
         UpstreamResult: {
             /** @description The RCODE and addresses, or why it failed. */
             detail: string;
@@ -5232,7 +5315,10 @@ export interface components {
         UpstreamTest: {
             /** @description The name to ask for (default `example.com`). */
             name?: string | null;
-            /** @description Name server addresses as in `forwarders`; `[/domain/]` prefixes are ignored. At most 20. */
+            /**
+             * @description Name server addresses as in `forwarders`; `[/domain/]` prefixes and
+             *     `;weight=N`/`;backup` options are ignored. At most 20.
+             */
             servers: string[];
         };
         /** @description An upstream server's share of the answers. */
@@ -12092,6 +12178,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    upstream_health: {
+        parameters: {
+            query?: {
+                /** @description In a cluster: another node's name, or `cluster` for every node's upstreams. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpstreamHealthReport"];
+                };
             };
             401: {
                 headers: {

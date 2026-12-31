@@ -1,5 +1,6 @@
 use super::*;
 use crate::report::Level;
+use netronym_server::config::StrategyChoice;
 
 fn fixture() -> Source {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/adguard");
@@ -36,7 +37,7 @@ fn imports_a_real_adguard_home_configuration() {
             "8.8.8.8"
         ]
     );
-    assert!(cfg.forwarding.concurrent);
+    assert_eq!(cfg.forwarding.strategy, StrategyChoice::Parallel);
     assert_eq!(cfg.forwarding.timeout_ms, 7000);
     assert_eq!(cfg.forwarding.fallback, ["1.0.0.1"]);
     assert_eq!(cfg.forwarding.private_ptr_upstreams, ["192.0.2.1"]);

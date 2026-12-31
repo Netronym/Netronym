@@ -67,6 +67,8 @@ test("zones: create, records, DNS client, DNSSEC, import, delete", async ({ page
   await main.getByText("Hour", { exact: true }).click();
   await expect(main.getByRole("link", { name: "www.e2e.test" })).toBeVisible();
   await expect(main.getByRole("heading", { name: "Upstream servers" })).toBeVisible();
+  // The e2e server has a forwarder (nothing listens there), so its health is listed.
+  await expect(main.getByRole("heading", { name: "Upstream health" })).toBeVisible();
   await expect(main.getByRole("heading", { name: "System" })).toBeVisible();
   await expect(main.getByTestId("version-line")).toContainText("Netronym ");
   await expect(main.getByRole("button", { name: "Check for updates" })).toBeVisible();

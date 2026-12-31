@@ -640,6 +640,9 @@ impl RecursiveResolver {
                 resolver: Arc::new(netronym_client::SystemResolver),
                 pool: s.pool.clone(),
                 source: s.source,
+                // Authoritative servers are ranked by measured performance, as Technitium does.
+                strategy: netronym_client::Strategy::Legacy,
+                health: None,
             },
         )
     }

@@ -183,6 +183,25 @@ static TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "get_upstream_health",
+        title: "Upstream health",
+        description: "Per-upstream latency percentiles (p50/p95/p99), error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes.",
+        section: Section::Dashboard,
+        access: Access::View,
+        read_only: true,
+        destructive: false,
+        schema: || schema(json!({"node": node_prop()}), &[]),
+        plan: |a| {
+            Ok(vec![(
+                "",
+                ApiCall::get(format!(
+                    "/stats/upstreams{}",
+                    query(&[("node", text(a, "node"))])
+                )),
+            )])
+        },
+    },
+    Tool {
         name: "search_query_log",
         title: "Search the query log",
         description: "Recent DNS queries, newest first, with the client, the answer, and why a query was blocked (rule, list or service).",

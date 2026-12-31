@@ -7,8 +7,8 @@ use axum::extract::{Query, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use netronym_stats::{ClientActivity, LogRow, Page, Search, Span, Stats, Summary};
-use serde::Deserialize;
-use utoipa::IntoParams;
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -22,6 +22,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(query_log, clear_query_log))
         .routes(routes!(export_query_log))
         .routes(routes!(client_activity))
+        .routes(routes!(upstream_health))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -398,4 +399,171 @@ async fn clear_query_log(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResul
         .map_err(|e| ApiError::internal(e.to_string()))?;
     tracing::info!(user = %auth.0.username, "query log cleared");
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct UpstreamHealthQuery {
+    /// In a cluster: another node's name, or `cluster` for every node's upstreams.
+    #[serde(default)]
+    node: Option<String>,
+}
+
+/// One upstream's health over the last five to ten minutes (the breaker and the average
+/// latency excepted).
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UpstreamHealth {
+    /// The address as configured.
+    address: String,
+    /// The node, in a cluster view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node: Option<String>,
+    /// `forwarder`, `backup`, `fallback`, `private_ptr`, `group` or `conditional`.
+    roles: Vec<String>,
+    weight: u32,
+    backup: bool,
+    /// `closed` (in use), `open` (skipped until a probe answers) or `half_open` (being probed).
+    breaker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open_for_seconds: Option<f64>,
+    consecutive_failures: u32,
+    /// Moving average of the response time (milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ewma_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    p50_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    p95_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    p99_ms: Option<f64>,
+    requests: u64,
+    /// Failures and error RCODEs over requests, 0 to 1.
+    error_rate: f64,
+    /// Timeouts over requests, 0 to 1.
+    timeout_rate: f64,
+    /// This upstream's share of the responses returned from upstreams, 0 to 1.
+    share: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_used_seconds_ago: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_failure_seconds_ago: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UpstreamHealthReport {
+    /// The longest time the figures cover.
+    window_seconds: u64,
+    /// The forwarding strategy.
+    strategy: String,
+    upstreams: Vec<UpstreamHealth>,
+}
+
+fn ms(d: std::time::Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn health_report(
+    snapshots: Vec<netronym_client::HealthSnapshot>,
+    strategy: &str,
+) -> UpstreamHealthReport {
+    let wins: u64 = snapshots.iter().map(|u| u.window_wins).sum();
+    let rate = |n: u64, of: u64| {
+        if of == 0 {
+            0.0
+        } else {
+            (n as f64 / of as f64).min(1.0)
+        }
+    };
+    let upstreams = snapshots
+        .into_iter()
+        .map(|u| {
+            let failures = u.window_timeouts + u.window_network + u.window_bad;
+            UpstreamHealth {
+                address: u.key,
+                node: None,
+                roles: u.roles,
+                weight: u.weight,
+                backup: u.backup,
+                breaker: u.breaker.as_str().to_string(),
+                open_for_seconds: u.open_for.map(|d| d.as_secs_f64()),
+                consecutive_failures: u.consecutive_failures,
+                ewma_ms: u.ewma.map(ms),
+                p50_ms: u.p50.map(ms),
+                p95_ms: u.p95.map(ms),
+                p99_ms: u.p99.map(ms),
+                requests: u.window_requests,
+                error_rate: rate(failures + u.window_error_rcodes, u.window_requests),
+                timeout_rate: rate(u.window_timeouts, u.window_requests),
+                share: rate(u.window_wins, wins),
+                last_used_seconds_ago: u.last_used.map(|d| d.as_secs_f64()),
+                last_failure_seconds_ago: u.last_failure.map(|d| d.as_secs_f64()),
+            }
+        })
+        .collect();
+    UpstreamHealthReport {
+        window_seconds: netronym_client::health::STATS_WINDOW_SECONDS,
+        strategy: strategy.to_string(),
+        upstreams,
+    }
+}
+
+/// Latency percentiles, error and timeout rates, circuit breaker state and share of traffic of
+/// every upstream (forwarders, backups, fallback, group upstreams, conditional forwarders).
+#[utoipa::path(get, path = "/stats/upstreams", tag = "stats", params(UpstreamHealthQuery),
+    responses((status = 200, body = UpstreamHealthReport), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn upstream_health(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<UpstreamHealthQuery>,
+) -> ApiResult<Json<UpstreamHealthReport>> {
+    use crate::clusterview::{self, Target};
+    auth.require(Section::Dashboard, Access::View)?;
+    let user = &auth.0.username;
+    let local = || -> ApiResult<UpstreamHealthReport> {
+        let pipeline = s.server()?.pipeline.clone();
+        Ok(health_report(
+            pipeline.upstream_health(),
+            pipeline.recursor().settings().forwarder_strategy.as_str(),
+        ))
+    };
+    match clusterview::target(&s, q.node.as_deref())? {
+        Target::Local => Ok(Json(local()?)),
+        Target::Node(cs, node) => {
+            let mut r: UpstreamHealthReport =
+                clusterview::get_one(&cs, &node, "stats/upstreams", user).await?;
+            for u in &mut r.upstreams {
+                u.node = Some(node.name.clone());
+            }
+            Ok(Json(r))
+        }
+        Target::Cluster(cs) => {
+            let mut report = local()?;
+            if let Some(me) = cs.nodes.iter().find(|n| n.id == cs.self_id) {
+                for u in &mut report.upstreams {
+                    u.node = Some(me.name.clone());
+                }
+            }
+            let asks = cs
+                .nodes
+                .iter()
+                .filter(|n| n.id != cs.self_id)
+                .map(|n| (n.clone(), "stats/upstreams".to_string()));
+            for (n, a) in clusterview::get_all::<UpstreamHealthReport>(&cs, asks, user).await {
+                match a {
+                    Ok(r) => report
+                        .upstreams
+                        .extend(r.upstreams.into_iter().map(|mut u| {
+                            u.node = Some(n.name.clone());
+                            u
+                        })),
+                    Err(e) => {
+                        tracing::debug!(node = %n.name, error = %e, "cluster upstream health");
+                    }
+                }
+            }
+            Ok(Json(report))
+        }
+    }
 }

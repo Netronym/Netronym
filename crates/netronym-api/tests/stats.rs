@@ -611,3 +611,111 @@ async fn update_check_against_a_release_server() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_health_needs_the_dashboard_and_starts_empty() {
+    let e = Env::new(
+        "listen = [\"127.0.0.1:5300\"]\ndata_dir = \"data\"\n[recursion]\nmode = \"allow\"\n",
+    )
+    .await;
+    let (status, v) = e.call("GET", "/stats/upstreams", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["window_seconds"], 600);
+    assert_eq!(v["strategy"], "parallel");
+    assert!(v["upstreams"].as_array().unwrap().is_empty(), "{v}");
+    let (status, v) = e.call("GET", "/stats/upstreams?node=cluster", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let r = e
+        .client
+        .send(common::ADDR, "GET", "/stats/upstreams", None, None)
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    let (s, _) = e
+        .call(
+            "PATCH",
+            "/admin/roles/Everyone",
+            Some(serde_json::json!({"permissions": {"zones": ["view"]}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = e
+        .call(
+            "POST",
+            "/admin/roles",
+            Some(serde_json::json!({"name": "Readers", "permissions": {"logs": ["view"]}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, _) = e
+        .call(
+            "POST",
+            "/admin/users",
+            Some(serde_json::json!({"username": "reader", "password": "reader password", "groups": ["Readers"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, t) = e
+        .call(
+            "POST",
+            "/admin/users/reader/tokens",
+            Some(serde_json::json!({"name": "t"})),
+        )
+        .await;
+    let token = t["token"].as_str().unwrap().to_string();
+    let r = e
+        .client
+        .send(common::ADDR, "GET", "/stats/upstreams", Some(&token), None)
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_health_reports_a_forwarder_after_a_query() {
+    use netronym_proto::{Message, Rdata, ResourceRecord};
+    let stub = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = stub.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 4096];
+        while let Ok((n, from)) = stub.recv_from(&mut buf).await {
+            let Ok(req) = Message::from_wire(&buf[..n]) else {
+                continue;
+            };
+            let mut r = Message::response_to(&req);
+            r.header.ra = true;
+            if let Some(q) = req.questions.first() {
+                r.answers.push(ResourceRecord::new(
+                    q.name.clone(),
+                    60,
+                    Rdata::A("192.0.2.1".parse().unwrap()),
+                ));
+            }
+            r.edns = req.edns.clone();
+            let _ = stub.send_to(&r.to_wire().unwrap(), from).await;
+        }
+    });
+    let e = Env::new(&format!(
+        "listen = [\"127.0.0.1:5300\"]\ndata_dir = \"data\"\ndnssec_validation = false\n[recursion]\nmode = \"allow\"\n[forwarding]\nforwarders = [\"127.0.0.1:{port};weight=3\"]\nstrategy = \"fastest\"\n"
+    ))
+    .await;
+    let r = e.query("up.example.org.", Rtype::A, "192.0.2.50").await;
+    assert_eq!(r.rcode, netronym_proto::Rcode::NOERROR, "{r:?}");
+    assert_eq!(r.answers.len(), 1, "{r:?}");
+    let (status, v) = e.call("GET", "/stats/upstreams", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["strategy"], "fastest");
+    let u = &v["upstreams"][0];
+    assert_eq!(u["address"], format!("127.0.0.1:{port}"), "{v}");
+    assert_eq!(u["roles"], serde_json::json!(["forwarder"]));
+    assert_eq!(
+        (u["weight"].as_u64(), u["breaker"].as_str()),
+        (Some(3), Some("closed"))
+    );
+    assert!(u["requests"].as_u64().unwrap() >= 1, "{v}");
+    assert_eq!(u["share"], 1.0);
+    assert_eq!(u["error_rate"], 0.0);
+    assert!(u["p50_ms"].is_number(), "{v}");
+    let (_, v) = e.call("GET", "/stats", None).await;
+    assert!(v.is_object());
+}

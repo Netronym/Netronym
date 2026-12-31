@@ -114,11 +114,11 @@ root. Reload: needs a restart.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `forwarders` | list of name server addresses | `[]` | The forwarders, in any name server address form (plain, `tcp://`, `tls://`, `https://`, `quic://`). |
-| `concurrent` | boolean | `true` | Query the forwarders together and take the first answer; `false` tries them in order. |
+| `forwarders` | list of name server addresses | `[]` | The forwarders, in any name server address form (plain, `tcp://`, `tls://`, `https://`, `quic://`), each optionally followed by `;weight=N` and `;backup` (see below). |
+| `strategy` | string | `"parallel"` | How queries are spread over the forwarders: `sequential`, `parallel`, `fastest`, `weighted` or `round_robin` (see below). Replaces the old `concurrent` key. |
 | `retries` | integer | `3` | Retries per forwarder. |
 | `timeout_ms` | integer | `2000` | Wait for one forwarder's answer, milliseconds. |
-| `concurrency` | integer | `2` | Forwarders queried at once when `concurrent` is on. At least 1. With more forwarders than this, the fastest (by measured response time) are asked first, and a random order is tried 5% of the time to keep the measurements current: AdGuard Home's load balancing. |
+| `concurrency` | integer | `2` | Forwarders queried at once by the `parallel` strategy (the others ignore it). At least 1. With more forwarders than this, the fastest (by measured response time) are asked first, and a random order is tried 5% of the time to keep the measurements current: AdGuard Home's load balancing. |
 | `fallback` | list of name server addresses | `[]` | Asked when the forwarders, or resolution from the root, give no answer (SERVFAIL, REFUSED, a timeout). |
 | `private_ptr_upstreams` | list of name server addresses | `[]` | Reverse lookups of private addresses (RFC 1918, CGNAT, link-local, loopback, ULA) go here instead, usually to the router, which knows its DHCP clients' names. These names also name clients in the query log. Zones hosted here still answer first. |
 | `forward_single_label` | boolean | `true` | Forward names without a dot (`nas.`); `false` answers them NXDOMAIN so local names never leak upstream (Pi-hole's `domainNeeded`). |
@@ -126,12 +126,74 @@ root. Reload: needs a restart.
 | `local_domains` | list of domains | `[]` | Domains never forwarded or resolved (`lan`, `home.arpa`): names under them that zones, rewrites and hosts files here do not answer get NXDOMAIN (Pi-hole's local domain). |
 
 The settings page has a "Test the upstream servers" button (`POST /api/v1/tools/test-upstreams`)
-that asks each forwarder and fallback server for `example.com`.
+that asks each forwarder and fallback server for `example.com` (it ignores `;weight` and
+`;backup` and records nothing in the upstream health figures).
+
+**Strategies.** The strategy applies to the forwarders (members and backups) and to the
+`upstreams` of groups and clients, which use the server's strategy. Conditional forwarders (FWD
+records) keep Technitium's behavior: priority groups, queried together within a group, no
+filtering of unhealthy servers.
+
+| `strategy` | What it does |
+| --- | --- |
+| `sequential` | Asks the forwarders in the order listed; the next one only when one fails. Each gets `retries` tries of `timeout_ms`. |
+| `parallel` | Technitium's concurrent forwarding: `concurrency` forwarders are asked at once and the first usable answer wins. With more forwarders than that, the fastest by measured response time go first, with a random order 5% of the time to keep the measurements current. |
+| `fastest` | Asks the forwarder with the lowest recent response time (a moving average, alpha 0.2) first, one that has not been measured yet before the others, and 5% of the time a random other one, so measurements stay current. The others follow only when it fails. |
+| `weighted` | Smooth weighted round robin (as nginx does it): forwarders take turns in proportion to their `;weight=N`. |
+| `round_robin` | Forwarders take turns, one query each. |
+
+With `fastest`, `weighted` and `round_robin` a query that goes to a dead forwarder does not wait
+for its full timeout: when a forwarder has not answered within three times its average response
+time plus 50 ms (between 100 ms and `timeout_ms`; 500 ms while it has not been measured), the
+next one is asked as well, beside it, and the first valid answer wins. The slow attempt is not
+cancelled: it runs on for one try of `timeout_ms` and is recorded for what it comes to, so a
+forwarder that is slow but alive keeps a closed breaker and its average sees the slow answers,
+while a dead one still times out. The last candidate gets the full `retries × timeout_ms`, so a
+failover still fits in one query's time.
+
+**Per-upstream options.** An entry of `forwarders` (and of a group's or client's `upstreams`)
+may end in `;weight=N` (1 to 100, default 1; used by `weighted`) and `;backup`, in either order,
+for example `"https://dns.quad9.net/dns-query (9.9.9.9);weight=3"` or `"9.9.9.9;backup"`. A backup
+is asked only while none of the other forwarders is available. `fallback` and
+`private_ptr_upstreams` accept `;weight` but not `;backup` (the fallback already is a backup
+tier), and at least one forwarder must not be a backup.
+
+**Circuit breakers.** Every upstream has a breaker. It opens after 3 failures in a row, or when
+more than half of the last 50 attempts failed (with at least 10 of them). Only transport
+failures count: timeouts, network, TLS or socket errors and malformed or mismatched responses.
+An answer with SERVFAIL, REFUSED or another error code is an answer: it shows in the error
+rate and never opens a breaker, and neither does a query cancelled because another forwarder
+won. An open upstream is skipped for 10 seconds, doubling after each failed probe up to 5
+minutes. Every 5 seconds a background task asks each open upstream whose wait has passed for
+`. NS`; any reply closes the breaker. Clients' queries never wait on a probe. Only upstreams in
+the configuration are tracked: one removed from it (a forwarder, a group's or client's
+upstream) disappears from the statistics and is no longer probed. Conditional forwarders (FWD
+records) have statistics of their own, apart from a global forwarder at the same address; they
+have no breaker and are not probed. Backups are
+asked only when no other forwarder is available, and when every forwarder and backup is open
+all of them are asked at once, so a query is never answered SERVFAIL without an attempt.
+
+With serve-stale on and every forwarder and backup open, a stale cached answer is sent at once
+instead of after `serve_stale_max_wait_ms`, and the resolution carries on in the background.
+
+The dashboard's "Upstream health" card, `GET /api/v1/stats/upstreams` (`?node=` in a cluster)
+and the MCP tool `get_upstream_health` show each upstream's latency percentiles (p50, p95, p99),
+error and timeout rates, breaker state and share of the traffic over the last 5 to 10 minutes.
+Statistics are kept in memory and start again at every start. `/metrics` has
+`netronym_upstream_requests_total`, `netronym_upstream_failures_total{kind}`,
+`netronym_upstream_wins_total`, `netronym_upstream_latency_seconds{quantile}` and
+`netronym_upstream_breaker_state` (0 closed, 1 half-open, 2 open), each labelled with the
+`upstream`.
+
+**`concurrent` was replaced by `strategy`.** A configuration with `[forwarding] concurrent`
+fails to load, with a message saying what to write. Replace `concurrent = true` with
+`strategy = "parallel"`, and `concurrent = false` with `strategy = "sequential"`. There is no
+alias. The imports from Technitium and AdGuard Home write `strategy`.
 
 ```toml
 [forwarding]
-forwarders = ["1.1.1.1", "tls://dns.quad9.net", "https://cloudflare-dns.com/dns-query"]
-concurrent = true
+forwarders = ["1.1.1.1", "tls://dns.quad9.net", "https://cloudflare-dns.com/dns-query", "8.8.8.8;backup"]
+strategy = "parallel"
 fallback = ["9.9.9.9"]
 private_ptr_upstreams = ["192.168.1.1"]
 ```
@@ -977,7 +1039,7 @@ the default shown is the built-in value used when no level sets it.
 | `blocked_response_ttl` | integer | `10` | TTL of blocked answers, seconds. |
 | `extended_error` | boolean | `true` | Blocked answers carry the Extended DNS Error "Blocked" (RFC 8914). |
 | `blocking_report` | boolean | `true` | Blocked answers say why: a TXT query gets the reason as a TXT record, and the Extended DNS Error carries it as text. |
-| `upstreams` | list of name server addresses | none | Upstream servers used instead of the server's own resolution. Must not be empty when set. Entries of the form `[/example.com/other.example/]9.9.9.9 1.1.1.1` send those domains (and their subdomains) to those servers, the most specific domain winning; `[/lan/]` with no servers sends a domain to the server's own resolution. Without plain entries, names no domain entry covers use the server's own resolution. |
+| `upstreams` | list of name server addresses | none | Upstream servers used instead of the server's own resolution. Must not be empty when set. Entries accept `;weight=N` and `;backup` after an address and use the server's `[forwarding] strategy`. Entries of the form `[/example.com/other.example/]9.9.9.9 1.1.1.1` send those domains (and their subdomains) to those servers, the most specific domain winning; `[/lan/]` with no servers sends a domain to the server's own resolution. Without plain entries, names no domain entry covers use the server's own resolution. |
 | `query_log` | boolean | `true` | Queries are written to the query log. |
 | `statistics` | boolean | `true` | Queries count in the statistics. |
 | `dns64` | table | off | DNS64 (RFC 6147); see below. |

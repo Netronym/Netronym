@@ -25,6 +25,7 @@ token*. To let it change filtering too, give the role Modify on Filtering.
 | --- | --- | --- |
 | `server_status` | Dashboard View | Version, uptime, listeners, protection state, alerts. |
 | `get_statistics` | Dashboard View | Counters, series and top lists (`span`, `limit`, `node`). |
+| `get_upstream_health` | Dashboard View | Per-upstream latency percentiles, error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes (`node`). |
 | `search_query_log` | Logs View | Recent queries (`name`, `client`, `group`, `kind`, `qtype`, `rcode`, `minutes`, `limit`, `node`). |
 | `list_anomalies` | Logs View | Unusual activity per device with its evidence (`state`, `kind`, `node`); never changes anything. |
 | `check_domain` | Filtering View | Why a name is blocked or allowed for a client. |

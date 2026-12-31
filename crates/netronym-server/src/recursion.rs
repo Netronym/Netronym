@@ -6,6 +6,13 @@
 //! (forwarders, else iterative resolution), `PrepareRecursiveResolveResponse`, `QueryCache`,
 //! `PrefetchCacheAsync`, and `ResolverDnsCache.cs` (hosted zones layered over the cache).
 //!
+//! Forwarders are one client with a strategy (sequential, parallel, fastest, weighted, round
+//! robin) and per-upstream circuit breakers: an upstream that keeps failing is skipped until a
+//! background probe (`. NS` every 5 s once its backoff has passed) gets an answer, backups are
+//! asked only while no member is available, and when nothing is available everyone is asked at
+//! once. With serve-stale on and every global upstream down, stale answers are sent at once.
+//! Outcomes and latencies are kept in a [`HealthRegistry`] for the API and metrics.
+//!
 //! Conditional forwarding follows `PriorityConditionalForwarderResolveAsync`,
 //! `ConcurrentConditionalForwarderResolveAsync` and `ConditionalForwarderResolveAsync`: FWD
 //! records grouped by priority, each group queried concurrently, the special forwarder
@@ -25,7 +32,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use netronym_client::{ClientError, ClientSettings, DnsClient, NameServerAddress, Protocol};
+use netronym_client::{
+    ClientError, ClientSettings, DnsClient, HealthRegistry, HealthSnapshot, NameServerAddress,
+    Protocol, Strategy, UpstreamOptions, parse_entry,
+};
 use netronym_proto::edns::{ClientSubnet, Edns, EdnsOption};
 use netronym_proto::net::{AccessControl, Subnet, is_address_allowed, is_private_ip};
 use netronym_proto::rdata::{ForwarderProxyType, Fwd, TransportProtocol};
@@ -45,6 +55,10 @@ use tokio::sync::{Semaphore, watch};
 const RECURSIVE_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Answer stale data this long before the client gives up.
 const SERVE_STALE_TIME_DIFFERENCE: Duration = Duration::from_millis(200);
+/// How often upstreams with an open breaker are probed.
+const PROBE_INTERVAL: Duration = Duration::from_secs(5);
+/// Probes in flight at once.
+const MAX_PROBES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -83,17 +97,17 @@ impl Default for EcsSettings {
 pub struct RecursionSettings {
     pub mode: RecursionMode,
     pub acl: Vec<AccessControl>,
-    pub forwarders: Vec<NameServerAddress>,
-    pub concurrent_forwarding: bool,
+    pub forwarders: Vec<(NameServerAddress, UpstreamOptions)>,
+    pub forwarder_strategy: Strategy,
     pub forwarder_retries: u32,
     pub forwarder_timeout: Duration,
     pub forwarder_concurrency: usize,
     /// Servers asked when the forwarders (or iterative resolution) fail (AdGuard Home
     /// `fallback_dns`).
-    pub fallback: Vec<NameServerAddress>,
+    pub fallback: Vec<(NameServerAddress, UpstreamOptions)>,
     /// Servers for reverse lookups of private addresses (AdGuard Home `local_ptr_upstreams`);
     /// empty: resolved like any other name.
-    pub private_ptr_upstreams: Vec<NameServerAddress>,
+    pub private_ptr_upstreams: Vec<(NameServerAddress, UpstreamOptions)>,
     /// Forward names without a dot (`false`: answer NXDOMAIN; Pi-hole `domainNeeded`).
     pub forward_single_label: bool,
     /// Answers with one of these addresses become NXDOMAIN (AdGuard Home `bogus_nxdomain`).
@@ -126,7 +140,7 @@ impl Default for RecursionSettings {
             mode: RecursionMode::default(),
             acl: Vec::new(),
             forwarders: Vec::new(),
-            concurrent_forwarding: true,
+            forwarder_strategy: Strategy::Parallel,
             forwarder_retries: 3,
             forwarder_timeout: Duration::from_millis(2000),
             forwarder_concurrency: 2,
@@ -330,13 +344,16 @@ impl CustomUpstreams {
 }
 
 /// Default servers, and domains with their servers (most specific first).
-pub type ParsedUpstreams = (Vec<NameServerAddress>, Vec<(Name, Vec<NameServerAddress>)>);
+pub type ParsedUpstreams = (
+    Vec<(NameServerAddress, UpstreamOptions)>,
+    Vec<(Name, Vec<(NameServerAddress, UpstreamOptions)>)>,
+);
 
 /// Splits upstream entries into default servers and `[/a.example/b.example/]servers` entries
 /// (AdGuard Home's syntax; several servers are separated by spaces, none means the server's
-/// own resolution).
+/// own resolution). Each server may end in `;weight=N` and `;backup`.
 pub fn parse_upstreams(entries: &[String]) -> Result<ParsedUpstreams, String> {
-    let parse = |s: &str| NameServerAddress::parse(s).map_err(|e| format!("upstream {s:?}: {e}"));
+    let parse = |s: &str| parse_entry(s).map_err(|e| format!("upstream {s:?}: {e}"));
     let mut defaults = Vec::new();
     let mut domains = Vec::new();
     for e in entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
@@ -467,6 +484,32 @@ fn is_positive(rcode: Rcode) -> bool {
 /// Forwarders known to this server for FWD records; more distinct FWD records than this start
 /// the list afresh.
 const MAX_FWD_CLIENTS: usize = 1024;
+/// How long a FWD record's forwarder is kept after its last use (so the forwarders of removed
+/// records, and their statistics, go).
+const FWD_CLIENT_IDLE: Duration = Duration::from_secs(600);
+
+/// The health key of a FWD record's forwarder: apart from the same address as a global
+/// forwarder, and from the same address through another proxy, so that each one's outcomes are
+/// its own.
+fn fwd_health_key(server: &NameServerAddress, fwd: &Fwd) -> String {
+    let kind = match fwd.proxy_type {
+        ForwarderProxyType::HTTP => Some("http"),
+        ForwarderProxyType::SOCKS5 => Some("socks5"),
+        _ => None,
+    };
+    match (kind, &fwd.proxy) {
+        (Some(kind), Some(p)) => format!(
+            "{} (FWD via {kind}://{}:{})",
+            server.original(),
+            p.address,
+            p.port
+        ),
+        _ if fwd.proxy_type == ForwarderProxyType::NO_PROXY => {
+            format!("{} (FWD, no proxy)", server.original())
+        }
+        _ => format!("{} (FWD)", server.original()),
+    }
+}
 
 /// Resolves download host names through the recursor's usual route (forwarders, else
 /// iterative resolution), like a client's query.
@@ -551,11 +594,17 @@ pub struct Recursor {
     cache: Arc<DnsCache>,
     resolver_cache: Arc<ServerResolverCache>,
     resolver: RecursiveResolver,
-    forwarders: Vec<DnsClient>,
+    /// The global forwarders (members and backups); `None` resolves iteratively.
+    forwarders: Option<DnsClient>,
+    /// Upstream breakers and statistics.
+    health: Arc<HealthRegistry>,
     /// Settings for forwarder clients; FWD records adjust the proxy.
     client_settings: ClientSettings,
+    /// The same without health tracking or a strategy, for tools that ask arbitrary servers.
+    plain_settings: ClientSettings,
     host_resolver: Arc<dyn netronym_client::HostResolver>,
-    fwd_clients: Mutex<HashMap<Fwd, Arc<DnsClient>>>,
+    /// With when each was last used.
+    fwd_clients: Mutex<HashMap<Fwd, (Arc<DnsClient>, std::time::Instant)>>,
     tasks: Mutex<HashMap<String, Waiter>>,
     queued: AtomicUsize,
     running: Arc<Semaphore>,
@@ -601,9 +650,20 @@ fn masked(address: IpAddr, prefix: u8) -> ClientSubnet {
 }
 
 impl Recursor {
-    /// The outbound client settings (TLS roots, proxy, IPv6 mode) forwarders use.
-    pub fn client_settings(&self) -> &ClientSettings {
-        &self.client_settings
+    /// The outbound client settings (TLS roots, proxy, IPv6 mode) forwarders use, without
+    /// upstream health tracking: for tools that ask arbitrary servers.
+    pub fn tool_client_settings(&self) -> &ClientSettings {
+        &self.plain_settings
+    }
+
+    /// Breakers and statistics of every upstream.
+    pub fn health(&self) -> &Arc<HealthRegistry> {
+        &self.health
+    }
+
+    /// A snapshot of every upstream's health.
+    pub fn upstream_health(&self) -> Vec<HealthSnapshot> {
+        self.health.snapshot(std::time::Instant::now())
     }
 
     /// Settings for HTTP downloads (filter lists, apps, update checks): the forwarders' TLS,
@@ -636,8 +696,15 @@ impl Recursor {
         if defaults.is_empty() && domains.is_empty() {
             return Err("no upstream servers".into());
         }
-        let client = |s: Vec<NameServerAddress>| {
-            (!s.is_empty()).then(|| DnsClient::new(s, self.client_settings.clone()))
+        let client = |s: Vec<(NameServerAddress, UpstreamOptions)>| {
+            (!s.is_empty()).then(|| {
+                let client = DnsClient::with_upstreams(s.clone(), self.client_settings.clone());
+                // After the client holds the entries, or a sweep in between would drop them.
+                for (a, o) in &s {
+                    self.health.register(a.original(), "group", o);
+                }
+                client
+            })
         };
         let mut cache_settings = self.cache.settings();
         cache_settings.maximum_entries = (cache_settings.maximum_entries / 10).max(1000);
@@ -735,6 +802,7 @@ impl Recursor {
                 cache: resolver_cache.clone(),
             });
         let rs = resolver.settings();
+        let health = Arc::new(HealthRegistry::new());
         let client_settings = ClientSettings {
             timeout: settings.forwarder_timeout,
             retries: settings.forwarder_retries,
@@ -755,23 +823,32 @@ impl Recursor {
             },
             pool: rs.pool.clone(),
             source: rs.source,
+            strategy: settings.forwarder_strategy,
+            health: Some(health.clone()),
         };
-        let client =
-            |servers: Vec<NameServerAddress>| DnsClient::new(servers, client_settings.clone());
-        let forwarders = if settings.forwarders.is_empty() {
-            Vec::new()
-        } else if settings.concurrent_forwarding {
-            vec![client(settings.forwarders.clone())]
-        } else {
-            settings
-                .forwarders
-                .iter()
-                .map(|f| client(vec![f.clone()]))
-                .collect()
+        let plain_settings = ClientSettings {
+            strategy: Strategy::Legacy,
+            health: None,
+            ..client_settings.clone()
         };
-        let fallback = (!settings.fallback.is_empty()).then(|| client(settings.fallback.clone()));
-        let private_ptr = (!settings.private_ptr_upstreams.is_empty())
-            .then(|| client(settings.private_ptr_upstreams.clone()));
+        let client = |servers: &[(NameServerAddress, UpstreamOptions)],
+                      backup_role: &'static str| {
+            (!servers.is_empty()).then(|| {
+                let client = DnsClient::with_upstreams(servers.to_vec(), client_settings.clone());
+                // After the client holds the entries, or a sweep in between would drop them.
+                for (a, o) in servers {
+                    health.register(
+                        a.original(),
+                        if o.backup { "backup" } else { backup_role },
+                        o,
+                    );
+                }
+                client
+            })
+        };
+        let forwarders = client(&settings.forwarders, "forwarder");
+        let fallback = client(&settings.fallback, "fallback");
+        let private_ptr = client(&settings.private_ptr_upstreams, "private_ptr");
         Recursor {
             fallback,
             private_ptr,
@@ -783,7 +860,9 @@ impl Recursor {
             resolver_cache,
             resolver,
             forwarders,
+            health,
             client_settings,
+            plain_settings,
             host_resolver,
             fwd_clients: Mutex::new(HashMap::new()),
             tasks: Mutex::new(HashMap::new()),
@@ -817,9 +896,20 @@ impl Recursor {
         }
     }
 
-    /// Removes expired entries every minute.
+    /// Removes expired entries every minute, and probes upstreams whose breaker is open every
+    /// five seconds.
     pub fn spawn_maintenance(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let weak = Arc::downgrade(self);
+        let probes = weak.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(PROBE_INTERVAL);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let Some(me) = probes.upgrade() else { return };
+                me.probe_upstreams().await;
+            }
+        });
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
             tick.tick().await;
@@ -834,8 +924,62 @@ impl Recursor {
                         "cache maintenance"
                     );
                 }
+                me.sweep_upstreams(std::time::Instant::now());
             }
         })
+    }
+
+    /// Drops the forwarders of FWD records not used for a while, then the statistics of every
+    /// upstream no client holds any more (removed from the configuration).
+    pub fn sweep_upstreams(&self, now: std::time::Instant) {
+        self.fwd_clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, (_, used)| now.saturating_duration_since(*used) < FWD_CLIENT_IDLE);
+        self.health.sweep();
+    }
+
+    /// Half-open probing: asks `. NS` of every open upstream whose backoff has passed. Any
+    /// reply counts as success.
+    pub async fn probe_upstreams(&self) {
+        let now = std::time::Instant::now();
+        let due = self.health.due_probes(now);
+        if due.is_empty() {
+            return;
+        }
+        let settings = ClientSettings {
+            strategy: Strategy::Legacy,
+            health: None,
+            retries: 1,
+            ..self.client_settings.clone()
+        };
+        let limit = Arc::new(Semaphore::new(MAX_PROBES));
+        let mut set = tokio::task::JoinSet::new();
+        for entry in due {
+            if !entry.health.take_probe(now) {
+                continue;
+            }
+            let Ok(address) = NameServerAddress::parse(&entry.key) else {
+                entry
+                    .health
+                    .record_probe(false, Duration::ZERO, std::time::Instant::now());
+                continue;
+            };
+            let client = DnsClient::new(vec![address], settings.clone());
+            let limit = limit.clone();
+            set.spawn(async move {
+                let _permit = limit.acquire_owned().await;
+                let started = std::time::Instant::now();
+                let ok = client
+                    .raw_resolve(&client.build_query(Question::new(Name::root(), Rtype::NS)))
+                    .await
+                    .is_ok();
+                entry
+                    .health
+                    .record_probe(ok, started.elapsed(), std::time::Instant::now());
+            });
+        }
+        while set.join_next().await.is_some() {}
     }
 
     /// The upstream ECS policy: the client network to resolve for, or `Err` for a request whose
@@ -978,12 +1122,12 @@ impl Recursor {
         server: &str,
         name: &Name,
     ) -> Result<(Duration, String), String> {
-        let address = NameServerAddress::parse(server).map_err(|e| format!("{server:?}: {e}"))?;
-        // One try, so a dead server is reported quickly.
+        let (address, _) = parse_entry(server).map_err(|e| format!("{server:?}: {e}"))?;
+        // One try, so a dead server is reported quickly. Nothing is recorded for its health.
         let settings = ClientSettings {
             retries: 1,
-            timeout: self.client_settings.timeout.min(Duration::from_secs(3)),
-            ..self.client_settings.clone()
+            timeout: self.plain_settings.timeout.min(Duration::from_secs(3)),
+            ..self.plain_settings.clone()
         };
         let client = DnsClient::new(vec![address], settings);
         let started = std::time::Instant::now();
@@ -1051,6 +1195,7 @@ impl Recursor {
             return Some(Self::fix_response_ecs(request, cached));
         }
 
+        let default_route = matches!(route, Route::Default);
         let mut rx = self.start_resolution(&question, ecs.clone(), route, false, context)?;
         let client_timeout = self.settings.client_timeout;
         let serve_stale = self.cache.settings().serve_stale;
@@ -1064,10 +1209,19 @@ impl Recursor {
             }
         };
         if serve_stale {
-            let first = self
-                .settings
-                .serve_stale_max_wait
-                .min(client_timeout.saturating_sub(SERVE_STALE_TIME_DIFFERENCE));
+            // With every global upstream down there is nothing to wait for: stale at once.
+            let all_down = default_route
+                && self
+                    .forwarders
+                    .as_ref()
+                    .is_some_and(|c| c.all_benched(std::time::Instant::now()));
+            let first = if all_down {
+                Duration::ZERO
+            } else {
+                self.settings
+                    .serve_stale_max_wait
+                    .min(client_timeout.saturating_sub(SERVE_STALE_TIME_DIFFERENCE))
+            };
             if !first.is_zero()
                 && let Some(r) = wait(&mut rx, first).await
             {
@@ -1336,7 +1490,7 @@ impl Recursor {
                 .await
                 .map_err(|e| e.to_string());
         }
-        let result = if self.forwarders.is_empty() {
+        let result = if self.forwarders.is_none() {
             self.resolver
                 .resolve(question, cache, ecs.clone(), dnssec, context)
                 .await
@@ -1374,8 +1528,10 @@ impl Recursor {
 
     /// The client for a FWD record's forwarder, kept so its resolved address is reused.
     fn fwd_client(&self, fwd: &Fwd) -> Result<Arc<DnsClient>, String> {
+        let now = std::time::Instant::now();
         let mut clients = self.fwd_clients.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = clients.get(fwd) {
+        if let Some((c, used)) = clients.get_mut(fwd) {
+            *used = now;
             return Ok(c.clone());
         }
         let protocol = fwd_protocol(fwd.protocol);
@@ -1387,6 +1543,8 @@ impl Recursor {
                 .map_err(|e| format!("invalid forwarder {}: {e}", fwd.forwarder))?;
         }
         let mut settings = self.client_settings.clone();
+        // FWD records keep Technitium's ordering; their outcomes are recorded, never acted on.
+        settings.strategy = Strategy::Legacy;
         // A FWD record's own switch decides, whatever the server setting.
         settings.dnssec_validation = fwd.dnssec_validation;
         let kind = match fwd.proxy_type {
@@ -1420,11 +1578,23 @@ impl Recursor {
             self.host_resolver.clone()
         };
         settings.proxy = proxy;
-        let client = Arc::new(DnsClient::new(vec![server], settings));
+        // Statistics of its own, whatever global forwarder has the same address: the outcomes
+        // through this proxy must not open that one's breaker, and nothing probes this one.
+        let entry = self
+            .health
+            .passive_entry(&fwd_health_key(&server, fwd), "conditional");
+        let client = Arc::new(DnsClient::from_upstreams(
+            vec![netronym_client::Upstream::new(
+                server,
+                UpstreamOptions::default(),
+                Some(entry),
+            )],
+            settings,
+        ));
         if clients.len() >= MAX_FWD_CLIENTS {
             clients.clear();
         }
-        clients.insert(fwd.clone(), client.clone());
+        clients.insert(fwd.clone(), (client.clone(), now));
         Ok(client)
     }
 
@@ -1544,61 +1714,20 @@ impl Recursor {
         ecs: Option<ClientSubnet>,
         dnssec: bool,
     ) -> Result<Resolution, String> {
-        fn with_dnssec(c: &DnsClient, dnssec: bool) -> std::borrow::Cow<'_, DnsClient> {
-            if c.settings().dnssec_validation == dnssec {
-                std::borrow::Cow::Borrowed(c)
-            } else {
-                std::borrow::Cow::Owned(DnsClient::new(
-                    c.servers().to_vec(),
-                    ClientSettings {
-                        dnssec_validation: dnssec,
-                        ..c.settings().clone()
-                    },
-                ))
-            }
-        }
-        if let [client] = self.forwarders.as_slice() {
-            return forward_resolve(&with_dnssec(client, dnssec), question, cache, ecs)
-                .await
-                .map_err(|e| e.to_string());
-        }
-        // Sequential: the first forwarder that gives a usable answer wins.
-        let mut cache = cache;
-        let mut last: Option<Resolution> = None;
-        let mut last_error = None;
-        for client in &self.forwarders {
-            match forward_resolve(
-                &with_dnssec(client, dnssec),
-                question,
-                cache.clone(),
-                ecs.clone(),
-            )
+        let Some(client) = &self.forwarders else {
+            return Err("no forwarders".into());
+        };
+        let client = if client.settings().dnssec_validation == dnssec {
+            std::borrow::Cow::Borrowed(client)
+        } else {
+            std::borrow::Cow::Owned(client.with_settings(ClientSettings {
+                dnssec_validation: dnssec,
+                ..client.settings().clone()
+            }))
+        };
+        forward_resolve(&client, question, cache, ecs)
             .await
-            {
-                Ok(r)
-                    if matches!(
-                        r.message.rcode,
-                        Rcode::NOERROR | Rcode::NXDOMAIN | Rcode::YXDOMAIN
-                    ) =>
-                {
-                    return Ok(r);
-                }
-                Ok(mut r) => {
-                    if let Some(prev) = last.take() {
-                        r.extended_errors.splice(0..0, prev.extended_errors);
-                    }
-                    last = Some(r);
-                }
-                Err(e) => last_error = Some(e.to_string()),
-            }
-            // Keep lower priority forwarders from reading the failure just cached.
-            cache = self.prefetch_cache(question);
-        }
-        match (last, last_error) {
-            (Some(r), _) => Ok(r),
-            (None, Some(e)) => Err(e),
-            (None, None) => Err("no forwarders".into()),
-        }
+            .map_err(|e| e.to_string())
     }
 
     fn prepare(&self, request: &Message, r: &Resolved) -> Message {

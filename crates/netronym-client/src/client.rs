@@ -2,11 +2,19 @@
 //!
 //! Derived from TechnitiumLibrary `TechnitiumLibrary.Net/Dns/DnsClient.cs` (`InternalResolveAsync`,
 //! `InternalNoDnssecResolveAsync`, `SanitizeResponseAnswerForQName`, `ResolveAsync`, server
-//! ordering). Behavior:
+//! ordering). The hedging of the failover strategies (`hedged_worker`) is adapted from TelltaleDNS
+//! `crates/telltale-upstream/src/group.rs` (Apache-2.0 OR MIT; used here under the MIT license,
+//! see NOTICE). Behavior:
 //!
 //! - `concurrency` workers walk the server list in parallel (default 2). With more servers than
 //!   workers the list is ordered by measured performance, exploring randomly 5% of the time
 //!   (epsilon-greedy); [`Ipv6Mode::Preferred`] then moves IPv6 servers first.
+//! - A [`Strategy`] other than `Legacy` plans each resolution from the upstreams' circuit
+//!   breakers (see `health` and `strategy`): open ones are skipped, backups are asked only while
+//!   no member is available, and when nothing is available everyone is asked at once. Outcomes
+//!   are recorded in the [`HealthRegistry`] when the settings carry one. The failover
+//!   strategies hedge: a candidate slower than its adaptive timeout is not cut off, the next one
+//!   is started beside it and the first valid answer wins.
 //! - The first NOERROR/NXDOMAIN/YXDOMAIN answer wins and cancels the other workers. Other RCODEs
 //!   move on to the next server; if nothing better arrives the last such response is returned.
 //! - Each server gets `retries` attempts of `timeout` (defaults 2 × 2 s); the whole resolution is
@@ -25,15 +33,19 @@ use std::time::{Duration, Instant};
 
 use netronym_proto::edns::{ClientSubnet, Edns, EdnsOption};
 use netronym_proto::{Header, Message, Name, Question, Rcode, Rdata, ResourceRecord, Rtype};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::address::{NameServerAddress, Protocol};
 use crate::connection::{ConnectionPool, TransportContext};
 use crate::error::ClientError;
+use crate::health::{HealthRegistry, Outcome, UpstreamEntry};
 use crate::proxy::Proxy;
 use crate::random::{fill, random_below, random_u16};
 use crate::resolve::{HostResolver, SystemResolver, ensure_address};
+use crate::strategy::{
+    Plan, Selector, Strategy, Upstream, UpstreamOptions, adaptive_timeout, plan,
+};
 use crate::tls::TlsSettings;
 
 /// RFC 8914 codes the client attaches to responses.
@@ -68,6 +80,10 @@ pub struct ClientSettings {
     pub pool: Arc<ConnectionPool>,
     /// Local addresses to send from.
     pub source: crate::connection::SourceAddresses,
+    /// How upstreams are chosen.
+    pub strategy: Strategy,
+    /// Where upstream outcomes are recorded and breakers kept; `None`: neither.
+    pub health: Option<Arc<HealthRegistry>>,
 }
 
 impl Default for ClientSettings {
@@ -86,6 +102,8 @@ impl Default for ClientSettings {
             resolver: Arc::new(SystemResolver),
             pool: ConnectionPool::global(),
             source: crate::connection::SourceAddresses::default(),
+            strategy: Strategy::default(),
+            health: None,
         }
     }
 }
@@ -201,8 +219,9 @@ impl ClientResponse {
 /// A client for a fixed set of name servers (forwarders).
 #[derive(Debug, Clone)]
 pub struct DnsClient {
-    servers: Vec<NameServerAddress>,
+    upstreams: Arc<Vec<Upstream>>,
     settings: ClientSettings,
+    selector: Arc<Selector>,
 }
 
 fn randomize_case(name: &Name) -> Name {
@@ -255,21 +274,6 @@ fn has_ecs(m: &Message) -> bool {
     })
 }
 
-/// Orders servers to prefer performance (epsilon-greedy, epsilon = 5%).
-fn order_by_performance(servers: &[NameServerAddress], ipv6: Ipv6Mode) -> Vec<NameServerAddress> {
-    let mut list = servers.to_vec();
-    for i in (1..list.len()).rev() {
-        list.swap(i, random_below(i + 1));
-    }
-    if random_below(100) >= 5 {
-        list.sort_by(|a, b| a.metadata().net_rtt().total_cmp(&b.metadata().net_rtt()));
-    }
-    if ipv6 == Ipv6Mode::Preferred {
-        list.sort_by_key(|s| !s.ip_endpoint().is_some_and(|a| a.is_ipv6()));
-    }
-    list
-}
-
 /// Keeps only answers on the chain from the QNAME
 /// (CNAMEs, DNAMEs and their RRSIGs, then records of the asked type), in chain order.
 pub fn sanitize_answer_for_qname(mut m: Message) -> Message {
@@ -314,25 +318,50 @@ pub fn sanitize_answer_for_qname(mut m: Message) -> Message {
     m
 }
 
+/// One upstream in the order a resolution walks them.
+struct Candidate {
+    address: NameServerAddress,
+    entry: Option<Arc<UpstreamEntry>>,
+    /// No candidate follows: it gets the full timeout and retries.
+    last: bool,
+}
+
 struct Shared {
-    servers: Vec<NameServerAddress>,
+    servers: Vec<Candidate>,
     next: AtomicUsize,
     request: Message,
     settings: ClientSettings,
     ctx: TransportContext,
     validator: Option<ResponseValidator>,
+    /// Candidates but the last are hedged: when one is slower than its adaptive timeout, the
+    /// next is started beside it, so failing over stays within the budget.
+    adaptive: bool,
 }
 
 impl Shared {
-    fn next_server(&self) -> Option<NameServerAddress> {
+    fn next_candidate(&self) -> Option<&Candidate> {
+        self.servers.get(self.next.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn server_list(&self) -> String {
         self.servers
-            .get(self.next.fetch_add(1, Ordering::Relaxed))
-            .cloned()
+            .iter()
+            .map(|c| c.address.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
+/// The timeout and retries for one attempt.
+#[derive(Clone, Copy)]
+struct Budget {
+    timeout: Duration,
+    retries: u32,
+}
+
 enum WorkerResult {
-    Response(Box<ClientResponse>),
+    /// The response, and the upstream that gave it.
+    Response(Box<ClientResponse>, Option<Arc<UpstreamEntry>>),
     Error(ClientError),
 }
 
@@ -343,55 +372,105 @@ fn rcode_failure_text(server: &NameServerAddress, rcode: Rcode, q: Option<&Quest
     )
 }
 
+/// What an attempt says about the upstream; `None` for failures that are not its fault.
+fn outcome_of(r: &Result<Option<ClientResponse>, ClientError>) -> Option<Outcome> {
+    match r {
+        Ok(Some(_)) | Err(ClientError::NotPreferred(_) | ClientError::Dnssec(_)) => {
+            Some(Outcome::Answer { rcode_ok: true })
+        }
+        Ok(None) => Some(Outcome::Answer { rcode_ok: false }),
+        Err(ClientError::NoResponse(_)) => Some(Outcome::Timeout),
+        Err(
+            ClientError::Malformed { .. }
+            | ClientError::Validation { .. }
+            | ClientError::Spoofed { .. },
+        ) => Some(Outcome::BadResponse),
+        Err(
+            ClientError::Io(_)
+            | ClientError::Tls(_)
+            | ClientError::Http(_)
+            | ClientError::HttpStatus { .. }
+            | ClientError::Quic(_)
+            | ClientError::Proxy(_)
+            | ClientError::NameServerLookup { .. },
+        ) => Some(Outcome::Network),
+        Err(_) => None,
+    }
+}
+
+fn record(entry: Option<&Arc<UpstreamEntry>>, outcome: Outcome, latency: Duration) {
+    if let Some(e) = entry {
+        e.health.record(outcome, latency, Instant::now());
+    }
+}
+
+/// The server to ask for `candidate` (its address resolved) and the proxy to ask through.
+async fn prepare(
+    shared: &Shared,
+    candidate: &Candidate,
+) -> Result<(NameServerAddress, Option<Arc<Proxy>>), ClientError> {
+    let s = &shared.settings;
+    let mut server = candidate.address.clone();
+    let mut proxy = s.proxy.clone();
+    if let (Some(p), Some(ep)) = (&proxy, server.endpoint())
+        && p.is_bypassed(&ep)
+    {
+        proxy = None;
+    }
+    match &proxy {
+        None => {
+            if server.is_ip_endpoint_stale() {
+                ensure_address(&server, s.resolver.as_ref(), s.ipv6_mode).await?;
+            }
+        }
+        Some(p) => {
+            if server.protocol() == Protocol::Udp
+                && !p.is_udp_available().await?
+                && let Ok(tcp) = server.with_protocol(Protocol::Tcp)
+            {
+                server = tcp;
+            }
+        }
+    }
+    Ok((server, proxy))
+}
+
+/// The request with an ID fit for `server` (DoH and DoQ use 0).
+fn request_for(shared: &Shared, server: &NameServerAddress) -> Message {
+    let mut request = shared.request.clone();
+    request.header.id = match server.protocol() {
+        Protocol::Https | Protocol::Quic => 0,
+        _ => random_u16(),
+    };
+    request
+}
+
 /// One worker: walks the shared server list until a usable answer.
 async fn worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -> WorkerResult {
     let s = &shared.settings;
     let mut last_response: Option<ClientResponse> = None;
+    let mut last_entry: Option<Arc<UpstreamEntry>> = None;
     let mut last_error: Option<ClientError> = None;
-    let full_penalty = s.timeout.as_secs_f64() * 1000.0 * f64::from(s.retries);
 
-    while let Some(mut server) = shared.next_server() {
+    while let Some(candidate) = shared.next_candidate() {
+        let entry = candidate.entry.as_ref();
         if *cancel.borrow() {
             break;
         }
-        let mut proxy = s.proxy.clone();
-        if let (Some(p), Some(ep)) = (&proxy, server.endpoint())
-            && p.is_bypassed(&ep)
-        {
-            proxy = None;
-        }
-        match &proxy {
-            None => {
-                if server.is_ip_endpoint_stale()
-                    && let Err(e) = ensure_address(&server, s.resolver.as_ref(), s.ipv6_mode).await
-                {
-                    last_error = Some(e);
-                    continue;
-                }
-            }
-            Some(p) => {
-                if server.protocol() == Protocol::Udp {
-                    match p.is_udp_available().await {
-                        Ok(false) => {
-                            if let Ok(tcp) = server.with_protocol(Protocol::Tcp) {
-                                server = tcp;
-                            }
-                        }
-                        Ok(true) => {}
-                        Err(e) => {
-                            last_error = Some(e);
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut request = shared.request.clone();
-        request.header.id = match server.protocol() {
-            Protocol::Https | Protocol::Quic => 0,
-            _ => random_u16(),
+        let budget = Budget {
+            timeout: s.timeout,
+            retries: s.retries,
         };
+        let full_penalty = budget.timeout.as_secs_f64() * 1000.0 * f64::from(budget.retries);
+        let (mut server, proxy) = match prepare(&shared, candidate).await {
+            Ok(p) => p,
+            Err(e) => {
+                record(entry, Outcome::Network, Duration::ZERO);
+                last_error = Some(e);
+                continue;
+            }
+        };
+        let mut request = request_for(&shared, &server);
         let started = Instant::now();
         let attempt = query_server(
             &shared,
@@ -399,20 +478,25 @@ async fn worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -> Worke
             proxy.as_ref(),
             &mut request,
             &mut last_response,
+            budget,
         );
         let outcome = tokio::select! {
             r = attempt => r,
             _ = cancel.changed() => {
-                // Cancelled because another worker answered (or the overall deadline passed).
+                // Cancelled because another worker answered (or the overall deadline passed):
+                // nothing is recorded for the upstream's health.
                 let taken = started.elapsed().as_secs_f64() * 1000.0;
                 let penalty = if full_penalty > taken { taken + (full_penalty - taken) / 2.0 } else { full_penalty };
                 server.metadata().update_failure(penalty);
                 break;
             }
         };
+        if let Some(o) = outcome_of(&outcome) {
+            record(entry, o, started.elapsed());
+        }
         match outcome {
-            Ok(Some(resp)) => return WorkerResult::Response(Box::new(resp)),
-            Ok(None) => {}
+            Ok(Some(resp)) => return WorkerResult::Response(Box::new(resp), entry.cloned()),
+            Ok(None) => last_entry = entry.cloned(),
             Err(e @ ClientError::NotPreferred(_)) => last_error = Some(e),
             Err(e) => {
                 server.metadata().update_failure(full_penalty);
@@ -421,16 +505,154 @@ async fn worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -> Worke
         }
     }
     match (last_response, last_error) {
-        (Some(r), _) => WorkerResult::Response(Box::new(r)),
+        (Some(r), _) => WorkerResult::Response(Box::new(r), last_entry),
         (None, Some(e)) => WorkerResult::Error(e),
-        (None, None) => WorkerResult::Error(ClientError::NoResponse(
-            shared
-                .servers
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", "),
-        )),
+        (None, None) => WorkerResult::Error(ClientError::NoResponse(shared.server_list())),
+    }
+}
+
+/// What one attempt of a hedged resolution came to.
+struct Attempt {
+    /// Index into [`Shared::servers`].
+    index: usize,
+    result: Result<Option<ClientResponse>, ClientError>,
+    /// The last response with an error RCODE, when the attempt got one.
+    fallback: Option<ClientResponse>,
+}
+
+/// One attempt against `shared.servers[index]`. It records its own outcome in the upstream's
+/// health, so a hedged-over attempt still teaches the breaker and the latency average what the
+/// upstream does after the query is done.
+async fn hedged_attempt(shared: Arc<Shared>, index: usize, budget: Budget) -> Attempt {
+    let candidate = &shared.servers[index];
+    let entry = candidate.entry.as_ref();
+    let mut fallback = None;
+    let (mut server, proxy) = match prepare(&shared, candidate).await {
+        Ok(p) => p,
+        Err(e) => {
+            record(entry, Outcome::Network, Duration::ZERO);
+            return Attempt {
+                index,
+                result: Err(e),
+                fallback,
+            };
+        }
+    };
+    let mut request = request_for(&shared, &server);
+    let started = Instant::now();
+    let result = query_server(
+        &shared,
+        &mut server,
+        proxy.as_ref(),
+        &mut request,
+        &mut fallback,
+        budget,
+    )
+    .await;
+    if let Some(o) = outcome_of(&result) {
+        match entry {
+            // Possibly hedged over: a timeout recorded after the upstream answered other
+            // queries is no sign of it being down.
+            Some(e) if !candidate.last => {
+                e.health
+                    .record_hedged(o, started.elapsed(), started, Instant::now());
+            }
+            _ => record(entry, o, started.elapsed()),
+        }
+    }
+    if matches!(&result, Err(e) if !matches!(e, ClientError::NotPreferred(_))) {
+        let full_penalty = budget.timeout.as_secs_f64() * 1000.0 * f64::from(budget.retries);
+        server.metadata().update_failure(full_penalty);
+    }
+    Attempt {
+        index,
+        result,
+        fallback,
+    }
+}
+
+/// The worker of the failover strategies. A candidate that has not answered within its
+/// adaptive timeout is hedged: the next candidate is started beside it and the first valid
+/// answer wins. The slow attempt is not cancelled: it runs on until its own timeout (also after
+/// the query is answered) and records what it came to, so an upstream that is merely slow is not
+/// taken for a dead one, and a dead one is still found out.
+async fn hedged_worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -> WorkerResult {
+    let s = &shared.settings;
+    let (tx, mut rx) = mpsc::unbounded_channel::<Attempt>();
+    let mut last_response: Option<ClientResponse> = None;
+    let mut last_entry: Option<Arc<UpstreamEntry>> = None;
+    let mut last_error: Option<ClientError> = None;
+    let mut running = 0usize;
+    let mut more = true;
+    // The running attempt has used up its adaptive timeout, or failed: start the next.
+    let mut due = false;
+    let mut hedge_at = tokio::time::Instant::now();
+    loop {
+        if more && (running == 0 || due) {
+            due = false;
+            let index = shared.next.fetch_add(1, Ordering::Relaxed);
+            match shared.servers.get(index) {
+                None => more = false,
+                Some(candidate) => {
+                    let budget = if candidate.last {
+                        more = false;
+                        Budget {
+                            timeout: s.timeout,
+                            retries: s.retries,
+                        }
+                    } else {
+                        let ewma = candidate.entry.as_ref().and_then(|e| e.health.ewma());
+                        hedge_at = tokio::time::Instant::now() + adaptive_timeout(ewma, s.timeout);
+                        Budget {
+                            timeout: s.timeout,
+                            retries: s.retries,
+                        }
+                    };
+                    running += 1;
+                    let (shared, tx) = (shared.clone(), tx.clone());
+                    tokio::spawn(async move {
+                        let _ = tx.send(hedged_attempt(shared, index, budget).await);
+                    });
+                }
+            }
+            continue;
+        }
+        if running == 0 {
+            break;
+        }
+        tokio::select! {
+            Some(attempt) = rx.recv() => {
+                running -= 1;
+                let entry = shared.servers[attempt.index].entry.clone();
+                match attempt.result {
+                    Ok(Some(resp)) => return WorkerResult::Response(Box::new(resp), entry),
+                    Ok(None) => last_entry = entry,
+                    Err(e) => last_error = Some(e),
+                }
+                if let Some(mut response) = attempt.fallback {
+                    if let Some(prev) = &last_response {
+                        response.add_errors_from(prev);
+                    }
+                    last_response = Some(response);
+                }
+                due = true;
+            }
+            () = tokio::time::sleep_until(hedge_at), if more => due = true,
+            _ = cancel.changed() => break,
+        }
+    }
+    match (last_response, last_error) {
+        (Some(r), _) => WorkerResult::Response(Box::new(r), last_entry),
+        (None, Some(e)) => WorkerResult::Error(e),
+        (None, None) => WorkerResult::Error(ClientError::NoResponse(shared.server_list())),
+    }
+}
+
+async fn run_worker(shared: Arc<Shared>, cancel: watch::Receiver<bool>) -> WorkerResult {
+    if shared.adaptive {
+        hedged_worker(shared, cancel).await
+    } else {
+        worker(shared, cancel).await
     }
 }
 
@@ -442,10 +664,11 @@ async fn query_server(
     proxy: Option<&Arc<Proxy>>,
     request: &mut Message,
     last_response: &mut Option<ClientResponse>,
+    budget: Budget,
 ) -> Result<Option<ClientResponse>, ClientError> {
     let s = &shared.settings;
-    let timeout_ms = s.timeout.as_secs_f64() * 1000.0;
-    let full_penalty = timeout_ms * f64::from(s.retries);
+    let timeout_ms = budget.timeout.as_secs_f64() * 1000.0;
+    let full_penalty = timeout_ms * f64::from(budget.retries);
     let original_id = shared.request.header.id;
     loop {
         if server.protocol() == Protocol::Udp {
@@ -464,7 +687,7 @@ async fn query_server(
             }
         }
         let conn = s.pool.get(server, proxy, &shared.ctx);
-        let result = conn.query(request, s.timeout, s.retries).await;
+        let result = conn.query(request, budget.timeout, budget.retries).await;
         let to_tcp =
             |server: &mut NameServerAddress, request: &mut Message| -> Result<(), ClientError> {
                 *server = server
@@ -591,11 +814,73 @@ async fn query_server(
 
 impl DnsClient {
     pub fn new(servers: Vec<NameServerAddress>, settings: ClientSettings) -> Self {
-        DnsClient { servers, settings }
+        Self::with_upstreams(
+            servers
+                .into_iter()
+                .map(|s| (s, UpstreamOptions::default()))
+                .collect(),
+            settings,
+        )
     }
 
-    pub fn servers(&self) -> &[NameServerAddress] {
-        &self.servers
+    /// A client for servers with options (weight, backup). Health entries come from the
+    /// settings' registry, keyed by the configured address.
+    pub fn with_upstreams(
+        servers: Vec<(NameServerAddress, UpstreamOptions)>,
+        settings: ClientSettings,
+    ) -> Self {
+        let upstreams = servers
+            .into_iter()
+            .map(|(address, options)| {
+                let entry = settings
+                    .health
+                    .as_ref()
+                    .map(|h| h.entry(address.original()));
+                Upstream::new(address, options, entry)
+            })
+            .collect();
+        Self::from_upstreams(upstreams, settings)
+    }
+
+    /// A client for upstreams that bring their own health entries.
+    pub fn from_upstreams(upstreams: Vec<Upstream>, settings: ClientSettings) -> Self {
+        DnsClient {
+            upstreams: Arc::new(upstreams),
+            settings,
+            selector: Arc::new(Selector::default()),
+        }
+    }
+
+    /// The same upstreams (and round robin and weighted state) with other settings.
+    pub fn with_settings(&self, settings: ClientSettings) -> DnsClient {
+        DnsClient {
+            upstreams: self.upstreams.clone(),
+            settings,
+            selector: self.selector.clone(),
+        }
+    }
+
+    pub fn servers(&self) -> Vec<NameServerAddress> {
+        self.upstreams.iter().map(|u| u.address.clone()).collect()
+    }
+
+    pub fn upstreams(&self) -> &[Upstream] {
+        &self.upstreams
+    }
+
+    /// Whether every upstream has a breaker that is not closed.
+    pub fn all_benched(&self, now: Instant) -> bool {
+        !self.upstreams.is_empty()
+            && self
+                .upstreams
+                .iter()
+                .all(|u| u.entry().is_some() && !u.closed(now))
+    }
+
+    fn record_win(&self, entry: Option<Arc<UpstreamEntry>>) {
+        if let (Some(registry), Some(entry)) = (&self.settings.health, entry) {
+            registry.record_win(&entry, Instant::now());
+        }
     }
 
     pub fn settings(&self) -> &ClientSettings {
@@ -652,22 +937,41 @@ impl DnsClient {
         keep_order: bool,
         validator: Option<ResponseValidator>,
     ) -> Result<ClientResponse, ClientError> {
-        if self.servers.is_empty() {
+        if self.upstreams.is_empty() {
             return Err(ClientError::NoServers);
         }
         let s = &self.settings;
-        let concurrency = s.concurrency.max(1);
-        let (servers, concurrency) = if self.servers.len() > concurrency {
-            let servers = if keep_order {
-                self.servers.clone()
-            } else {
-                order_by_performance(&self.servers, s.ipv6_mode)
-            };
-            (servers, concurrency)
+        let count = self.upstreams.len();
+        let plan = if keep_order {
+            Plan {
+                order: (0..count).collect(),
+                workers: s.concurrency.max(1).min(count),
+                adaptive: false,
+            }
         } else {
-            (self.servers.clone(), self.servers.len())
+            plan(
+                &self.upstreams,
+                s.strategy,
+                s.concurrency,
+                s.ipv6_mode,
+                &self.selector,
+                Instant::now(),
+                &mut random_below,
+            )
         };
-        let rounds = servers.len().div_ceil(concurrency) as u32;
+        let concurrency = plan.workers.max(1);
+        let rounds = plan.order.len().div_ceil(concurrency) as u32;
+        let last = plan.order.len().saturating_sub(1);
+        let servers = plan
+            .order
+            .iter()
+            .enumerate()
+            .map(|(position, &i)| Candidate {
+                address: self.upstreams[i].address.clone(),
+                entry: self.upstreams[i].entry().cloned(),
+                last: position == last,
+            })
+            .collect();
         let shared = Arc::new(Shared {
             servers,
             next: AtomicUsize::new(0),
@@ -680,21 +984,25 @@ impl DnsClient {
                 source: s.source,
             },
             validator,
+            adaptive: plan.adaptive,
         });
         let (cancel_tx, cancel_rx) = watch::channel(false);
         if concurrency == 1 {
-            return match worker(shared, cancel_rx).await {
-                WorkerResult::Response(r) => Ok(*r),
+            return match run_worker(shared, cancel_rx).await {
+                WorkerResult::Response(r, entry) => {
+                    self.record_win(entry);
+                    Ok(*r)
+                }
                 WorkerResult::Error(ClientError::NotPreferred(r)) => Ok(*r),
                 WorkerResult::Error(e) => Err(e),
             };
         }
         let mut set = JoinSet::new();
         for _ in 0..concurrency {
-            set.spawn(worker(shared.clone(), cancel_rx.clone()));
+            set.spawn(run_worker(shared.clone(), cancel_rx.clone()));
         }
         let deadline = tokio::time::Instant::now() + s.timeout * s.retries.max(1) * rounds * 2;
-        let mut last_response: Option<ClientResponse> = None;
+        let mut last_response: Option<(ClientResponse, Option<Arc<UpstreamEntry>>)> = None;
         let mut last_error: Option<ClientError> = None;
         loop {
             let next = tokio::time::timeout_at(deadline, set.join_next()).await;
@@ -708,7 +1016,7 @@ impl DnsClient {
                 Ok(Some(j)) => j,
             };
             match joined {
-                Ok(WorkerResult::Response(resp)) => {
+                Ok(WorkerResult::Response(resp, entry)) => {
                     let mut resp = *resp;
                     if matches!(
                         resp.message.rcode,
@@ -717,12 +1025,13 @@ impl DnsClient {
                         let _ = cancel_tx.send(true);
                         // Let the other workers record their cancellation penalty, then stop.
                         tokio::spawn(async move { while set.join_next().await.is_some() {} });
+                        self.record_win(entry);
                         return Ok(resp);
                     }
-                    if let Some(prev) = &last_response {
+                    if let Some((prev, _)) = &last_response {
                         resp.add_errors_from(prev);
                     }
-                    last_response = Some(resp);
+                    last_response = Some((resp, entry));
                 }
                 Ok(WorkerResult::Error(e)) => last_error = Some(e),
                 Err(join) => {
@@ -730,22 +1039,14 @@ impl DnsClient {
                 }
             }
         }
-        if let Some(r) = last_response {
+        if let Some((r, entry)) = last_response {
+            self.record_win(entry);
             return Ok(r);
         }
         if let Some(ClientError::NotPreferred(r)) = last_error {
             return Ok(*r);
         }
-        Err(last_error.unwrap_or_else(|| {
-            ClientError::NoResponse(
-                shared
-                    .servers
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )
-        }))
+        Err(last_error.unwrap_or_else(|| ClientError::NoResponse(shared.server_list())))
     }
 }
 
@@ -800,28 +1101,5 @@ mod tests {
             rr("a.new.example. 60 IN A 192.0.2.2"),
         ];
         assert_eq!(sanitize_answer_for_qname(m).answers.len(), 3);
-    }
-
-    #[test]
-    fn ordering_prefers_fast_servers() {
-        let fast = NameServerAddress::parse("192.0.2.1").unwrap();
-        let slow = NameServerAddress::parse("192.0.2.2").unwrap();
-        let v6 = NameServerAddress::parse("[2001:db8::1]").unwrap();
-        fast.metadata().update_success(10.0);
-        slow.metadata().update_failure(4000.0);
-        v6.metadata().update_success(50.0);
-        let mut first_fast = 0;
-        for _ in 0..200 {
-            let o = order_by_performance(
-                &[slow.clone(), fast.clone(), v6.clone()],
-                Ipv6Mode::Disabled,
-            );
-            if o[0] == fast {
-                first_fast += 1;
-            }
-        }
-        assert!(first_fast > 150, "{first_fast}");
-        let o = order_by_performance(&[fast.clone(), v6.clone()], Ipv6Mode::Preferred);
-        assert_eq!(o[0], v6);
     }
 }

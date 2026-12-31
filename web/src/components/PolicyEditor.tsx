@@ -545,7 +545,7 @@ export function PolicyEditor({
           <Divider label={t("Upstreams")} labelPosition="left" />
           <ListInput
             label={t("Custom upstream servers")}
-            description={t("Send these clients' queries to other resolvers than the server's forwarders (Settings → Resolution), e.g. a family DNS service. Empty: inherit.")}
+            description={t("Send these clients' queries to other resolvers than the server's forwarders (Settings → Resolution), e.g. a family DNS service. Empty: inherit. Add ;weight=3 or ;backup after an address (backups are used only while the others are down).")}
             value={value.upstreams ?? []}
             onChange={(v) => set({ upstreams: v.length ? v : null })}
             clearable

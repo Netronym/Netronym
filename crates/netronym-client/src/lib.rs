@@ -9,12 +9,14 @@ pub mod client;
 pub mod connection;
 pub mod cookie;
 pub mod error;
+pub mod health;
 pub mod http;
 pub mod metadata;
 pub mod ping;
 pub mod proxy;
 mod random;
 pub mod resolve;
+pub mod strategy;
 pub mod tls;
 pub mod xfr;
 
@@ -24,7 +26,9 @@ pub use client::{
 };
 pub use connection::{ConnectionPool, SourceAddresses};
 pub use error::ClientError;
+pub use health::{Breaker, HealthRegistry, HealthSnapshot};
 pub use proxy::{BypassItem, Proxy, ProxyKind};
 pub use resolve::{HostResolver, SystemResolver};
+pub use strategy::{Strategy, Upstream, UpstreamOptions, parse_entry};
 pub use tls::TlsSettings;
 pub use xfr::{XfrResponse, XfrSettings, stream_exchange, zone_transfer};

@@ -166,6 +166,9 @@ async fn mcp_server() {
             .unwrap()
             .is_empty()
     );
+    let r = call(&e, &admin, "get_upstream_health", json!({})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(r["structuredContent"]["window_seconds"], 600, "{r}");
     let r = call(&e, &admin, "check_domain", json!({"name": "x.ads.test"})).await;
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(r["structuredContent"]["blocked"], true, "{r}");
@@ -278,6 +281,7 @@ async fn mcp_server() {
     // tools that need Modify or Delete.
     assert!(seen.contains(&"search_query_log".into()), "{seen:?}");
     assert!(seen.contains(&"list_anomalies".into()), "{seen:?}");
+    assert!(seen.contains(&"get_upstream_health".into()), "{seen:?}");
     for t in [
         "block_domain",
         "unblock_domain",

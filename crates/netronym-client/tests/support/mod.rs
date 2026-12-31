@@ -128,6 +128,34 @@ pub async fn udp_server(addr: &str, h: Handler) -> (SocketAddr, Arc<Seen>) {
     (local, seen)
 }
 
+/// Like [`udp_server`], answering every query only after `delay`.
+pub async fn slow_udp_server(
+    addr: &str,
+    delay: std::time::Duration,
+    h: Handler,
+) -> (SocketAddr, Arc<Seen>) {
+    let sock = Arc::new(UdpSocket::bind(addr).await.unwrap());
+    let local = sock.local_addr().unwrap();
+    let seen = Arc::new(Seen::default());
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65535];
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                return;
+            };
+            if let Some(resp) = respond(&s2, &h, &buf[..n]) {
+                let sock = sock.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = sock.send_to(&resp, from).await;
+                });
+            }
+        }
+    });
+    (local, seen)
+}
+
 /// Serves length-framed DNS on an accepted stream until it closes. With `close_after_each`, the
 /// connection is closed after every response.
 async fn serve_framed<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(

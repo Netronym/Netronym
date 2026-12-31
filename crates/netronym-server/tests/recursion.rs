@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use netronym_client::{NameServerAddress, Protocol as NsProtocol};
+use netronym_client::{NameServerAddress, Protocol as NsProtocol, Strategy, UpstreamOptions};
 use netronym_proto::edns::{Edns, EdnsOption};
 use netronym_proto::{Message, Name, Question, Rcode, Rdata, Rtype};
 use netronym_resolver::{CacheSettings, RecursiveSettings};
@@ -50,6 +50,7 @@ other. 3600 IN SOA ns.other. h.other. 1 3600 600 86400 60
 other. 3600 IN NS ns.other.
 ns.other. 3600 IN A 127.0.0.5
 www.other. 3600 IN A 192.0.2.2
+short.other. 1 IN A 192.0.2.11
 ";
 
 const SUB: &str = "
@@ -151,6 +152,11 @@ impl Net {
     fn ns(&self, ip: &str) -> NameServerAddress {
         NameServerAddress::parse_with_protocol(&format!("{ip}:{}", self.port), NsProtocol::Udp)
             .unwrap()
+    }
+
+    /// A forwarder entry without options.
+    fn up(&self, ip: &str) -> (NameServerAddress, UpstreamOptions) {
+        (self.ns(ip), UpstreamOptions::default())
     }
 
     fn settings(&self) -> RecursionSettings {
@@ -351,7 +357,7 @@ async fn hosted_cname_and_delegation_use_recursion() {
     let net = Net::start().await;
     // Forwarders that never answer: a delegation from a hosted zone bypasses them.
     let settings = RecursionSettings {
-        forwarders: vec![net.ns("127.0.0.9")],
+        forwarders: vec![net.up("127.0.0.9")],
         ..net.settings()
     };
     let hosted_test = format!("{TEST}\nlocal-only.test. 3600 IN A 192.0.2.99\n");
@@ -389,8 +395,8 @@ async fn forwarders() {
     // The other. server stands in for an upstream resolver.
     let p = net.pipeline(
         RecursionSettings {
-            forwarders: vec![net.ns("127.0.0.9"), net.ns("127.0.0.5")],
-            concurrent_forwarding: false,
+            forwarders: vec![net.up("127.0.0.9"), net.up("127.0.0.5")],
+            forwarder_strategy: Strategy::Sequential,
             ..net.settings()
         },
         &[],
@@ -405,7 +411,7 @@ async fn forwarders() {
 
     let concurrent = net.pipeline(
         RecursionSettings {
-            forwarders: vec![net.ns("127.0.0.9"), net.ns("127.0.0.5")],
+            forwarders: vec![net.up("127.0.0.9"), net.up("127.0.0.5")],
             ..net.settings()
         },
         &[],
@@ -419,7 +425,7 @@ async fn downloads_resolve_host_names_through_the_forwarders() {
     let net = Net::start().await;
     let p = net.pipeline(
         RecursionSettings {
-            forwarders: vec![net.ns("127.0.0.5")],
+            forwarders: vec![net.up("127.0.0.5")],
             ..net.settings()
         },
         &[],
@@ -486,6 +492,107 @@ async fn serves_stale_when_upstream_is_down() {
     let r = ask(&p, &query("www.dead.", Rtype::A), Protocol::Udp).await;
     assert_eq!(r.rcode, Rcode::SERVFAIL);
     assert!(!ede_codes(&r).is_empty(), "{:?}", r.edns);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serves_stale_at_once_when_every_forwarder_is_down() {
+    let net = Net::start().await;
+    let p = net.pipeline(
+        RecursionSettings {
+            forwarders: vec![net.up("127.0.0.5")],
+            ..net.settings()
+        },
+        &[],
+    );
+    let r = ask(&p, &query("short.other.", Rtype::A), Protocol::Udp).await;
+    assert_eq!(a_records(&r), ["192.0.2.11"]);
+    net.down.store(true, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    // Failures that are not cached under the stale name open the breaker (three in a row).
+    for name in ["a.other.", "b.other.", "c.other."] {
+        let r = ask(&p, &query(name, Rtype::A), Protocol::Udp).await;
+        assert_eq!(r.rcode, Rcode::SERVFAIL);
+    }
+    assert!(
+        p.recursor()
+            .upstream_health()
+            .iter()
+            .all(|u| u.breaker == netronym_client::Breaker::Open)
+    );
+    let started = std::time::Instant::now();
+    let r = ask(&p, &query("short.other.", Rtype::A), Protocol::Udp).await;
+    assert_eq!(a_records(&r), ["192.0.2.11"]);
+    assert_eq!(r.answers[0].ttl, 30, "the stale answer");
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "waited {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backup_forwarders_and_group_upstreams_wait_for_open_breakers() {
+    let net = Net::start().await;
+    let backup = (
+        net.ns("127.0.0.5"),
+        UpstreamOptions {
+            weight: 1,
+            backup: true,
+        },
+    );
+    let p = net.pipeline(
+        RecursionSettings {
+            forwarders: vec![net.up("127.0.0.9"), backup],
+            forwarder_strategy: Strategy::Sequential,
+            ..net.settings()
+        },
+        &[],
+    );
+    for name in ["a.other.", "b.other.", "c.other."] {
+        let r = ask(&p, &query(name, Rtype::A), Protocol::Udp).await;
+        assert_eq!(r.rcode, Rcode::SERVFAIL, "{name}");
+    }
+    assert!(
+        net.seen_by("127.0.0.5").is_empty(),
+        "the backup was left alone"
+    );
+    let r = ask(&p, &query("www.other.", Rtype::A), Protocol::Udp).await;
+    assert_eq!(a_records(&r), ["192.0.2.2"]);
+    assert!(!net.seen_by("127.0.0.5").is_empty());
+
+    // The same for a group's upstreams, with the options in the entries.
+    let p = net.pipeline(net.settings(), &[]);
+    let port = net.port;
+    let group = p
+        .recursor()
+        .custom_upstreams(&[
+            format!("127.0.0.9:{port};weight=2"),
+            format!("127.0.0.5:{port};backup"),
+        ])
+        .unwrap();
+    let remote = "192.0.2.200".parse().unwrap();
+    let seen = net.seen_by("127.0.0.5").len();
+    for name in ["x1.other.", "x2.other.", "x3.other."] {
+        let r = p
+            .recursor()
+            .resolve_custom(&query(name, Rtype::A), remote, &group)
+            .await
+            .unwrap();
+        assert_eq!(r.rcode, Rcode::SERVFAIL, "{name}");
+    }
+    assert_eq!(net.seen_by("127.0.0.5").len(), seen);
+    let r = p
+        .recursor()
+        .resolve_custom(&query("www.other.", Rtype::A), remote, &group)
+        .await
+        .unwrap();
+    assert_eq!(a_records(&r), ["192.0.2.2"]);
+    assert!(
+        p.recursor()
+            .upstream_health()
+            .iter()
+            .any(|u| u.roles == ["group"] && u.backup)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -571,7 +678,10 @@ async fn live_dnssec_validation() {
         ..RecursionSettings::default()
     };
     let forwarding = RecursionSettings {
-        forwarders: vec![NameServerAddress::parse("1.1.1.1").unwrap()],
+        forwarders: vec![(
+            NameServerAddress::parse("1.1.1.1").unwrap(),
+            UpstreamOptions::default(),
+        )],
         ..recursive.clone()
     };
     for (label, settings) in [("recursive", recursive), ("forwarding", forwarding)] {
@@ -1073,6 +1183,108 @@ async fn filtering_group_upstreams_have_their_own_cache() {
     let r = ask_from(&p, &query("www.other.", Rtype::A), "192.0.2.200").await;
     assert_eq!(a_records(&r), ["192.0.2.2"]);
     assert!(!net.seen_by("127.0.0.2").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_group_upstreams_are_neither_reported_nor_probed() {
+    let net = Net::start().await;
+    let p = net.pipeline(
+        RecursionSettings {
+            forwarder_strategy: Strategy::Sequential,
+            ..net.settings()
+        },
+        &[],
+    );
+    // Nobody answers on 127.0.0.9.
+    let dead = format!("127.0.0.9:{}", net.port);
+    let (filters, _dir) = filter_service(&format!(
+        "hosts_files = []\n[[group]]\nname = \"fwd\"\nnetworks = [\"198.51.100.0/24\"]\nupstreams = [\"{dead}\"]"
+    ));
+    p.set_filters(filters.clone());
+    for name in ["a.other.", "b.other.", "c.other."] {
+        let r = ask_from(&p, &query(name, Rtype::A), "198.51.100.7").await;
+        assert_eq!(r.rcode, Rcode::SERVFAIL, "{name}");
+    }
+    let group = |p: &Pipeline| {
+        p.upstream_health()
+            .into_iter()
+            .filter(|u| u.roles == ["group"])
+            .collect::<Vec<_>>()
+    };
+    let g = group(&p);
+    assert_eq!((g.len(), g[0].breaker), (1, netronym_client::Breaker::Open));
+    let later = std::time::Instant::now() + Duration::from_secs(3600);
+    assert_eq!(p.recursor().health().due_probes(later).len(), 1);
+
+    // Remove the upstream from the group.
+    let mut section = filters.section();
+    section.config.groups[0].policy.upstreams = None;
+    assert!(filters.reconfigure(section).unwrap());
+    assert!(group(&p).is_empty(), "no longer reported");
+    assert!(
+        p.recursor().health().due_probes(later).is_empty(),
+        "no longer probed"
+    );
+    p.recursor().sweep_upstreams(std::time::Instant::now());
+    assert!(p.recursor().health().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conditional_forwarders_keep_their_own_statistics_and_breaker() {
+    let net = Net::start().await;
+    let p = net.pipeline(
+        RecursionSettings {
+            forwarders: vec![net.up("127.0.0.9")],
+            forwarder_strategy: Strategy::Sequential,
+            ..net.settings()
+        },
+        &[],
+    );
+    let port = net.port;
+    // The same (silent) address as the global forwarder.
+    add_forwarder_zone(
+        &p,
+        "dead.",
+        &[format!("Udp 127.0.0.9:{port} False DefaultProxy 0")],
+        &[],
+    );
+    for name in ["a.dead.", "b.dead.", "c.dead.", "d.dead."] {
+        let r = ask(&p, &query(name, Rtype::A), Protocol::Udp).await;
+        assert_eq!(r.rcode, Rcode::SERVFAIL, "{name}");
+    }
+    let health = p.recursor().upstream_health();
+    let by_role = |role: &str| {
+        health
+            .iter()
+            .filter(|u| u.roles == [role])
+            .collect::<Vec<_>>()
+    };
+    let (global, fwd) = (by_role("forwarder"), by_role("conditional"));
+    assert_eq!((global.len(), fwd.len()), (1, 1), "{health:?}");
+    assert_eq!(
+        (global[0].breaker, global[0].total_timeouts),
+        (netronym_client::Breaker::Closed, 0),
+        "the FWD record's outcomes are not the global forwarder's"
+    );
+    assert!(fwd[0].total_timeouts >= 4, "{:?}", fwd[0]);
+    assert_eq!(fwd[0].breaker, netronym_client::Breaker::Closed);
+    assert!(fwd[0].key.contains("(FWD"), "{}", fwd[0].key);
+    let later = std::time::Instant::now() + Duration::from_secs(3600);
+    assert!(
+        p.recursor().health().due_probes(later).is_empty(),
+        "neither is probed"
+    );
+
+    // Not used for a while: the FWD record's forwarder goes.
+    p.recursor()
+        .sweep_upstreams(std::time::Instant::now() + Duration::from_secs(700));
+    assert!(by_role("conditional").len() == 1, "the snapshot is a copy");
+    assert!(
+        p.recursor()
+            .upstream_health()
+            .iter()
+            .all(|u| u.roles != ["conditional"])
+    );
 }
 
 struct TagResponses;
@@ -1698,7 +1910,7 @@ async fn the_query_log_names_the_upstream() {
     let net = Net::start().await;
     let p = net.pipeline(
         RecursionSettings {
-            forwarders: vec![net.ns("127.0.0.5")],
+            forwarders: vec![net.up("127.0.0.5")],
             ..net.settings()
         },
         &[],
@@ -1727,8 +1939,8 @@ async fn fallback_private_reverse_single_label_and_bogus() {
     // Nothing answers at 127.0.0.9: the fallback does.
     let p = net.pipeline(
         RecursionSettings {
-            forwarders: vec![net.ns("127.0.0.9")],
-            fallback: vec![net.ns("127.0.0.5")],
+            forwarders: vec![net.up("127.0.0.9")],
+            fallback: vec![net.up("127.0.0.5")],
             ..net.settings()
         },
         &[],
@@ -1744,7 +1956,7 @@ async fn fallback_private_reverse_single_label_and_bogus() {
     // Private reverse names go to their own servers; other names do not.
     let p = net.pipeline(
         RecursionSettings {
-            private_ptr_upstreams: vec![net.ns("127.0.0.5")],
+            private_ptr_upstreams: vec![net.up("127.0.0.5")],
             ..net.settings()
         },
         &[],
@@ -1769,7 +1981,7 @@ async fn fallback_private_reverse_single_label_and_bogus() {
     // Single-label names and bogus answers.
     let p = net.pipeline(
         RecursionSettings {
-            forwarders: vec![net.ns("127.0.0.5")],
+            forwarders: vec![net.up("127.0.0.5")],
             forward_single_label: false,
             bogus_nxdomain: vec!["192.0.2.2/32".parse().unwrap()],
             ..net.settings()
@@ -1785,7 +1997,7 @@ async fn fallback_private_reverse_single_label_and_bogus() {
     // Local domains are never forwarded.
     let p = net.pipeline(
         RecursionSettings {
-            forwarders: vec![net.ns("127.0.0.5")],
+            forwarders: vec![net.up("127.0.0.5")],
             local_domains: vec![Name::parse("lan.").unwrap()],
             ..net.settings()
         },

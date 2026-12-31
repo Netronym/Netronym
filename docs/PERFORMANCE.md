@@ -1,5 +1,13 @@
 # Performance
 
+## Forwarder health tracking (2026-12-30)
+
+Forwarding gains one read-locked map lookup per client construction (health entries are
+resolved when a client is built, not per query), one mutex lock per upstream attempt to record
+the outcome, and the planning of the attempt order (a short sort over the upstreams). These
+are expected to be negligible next to a network round trip. `examples/hotpath.rs` does not
+cover forwarding, so this is not measured.
+
 ## Previewing a filtering change (2026-12-30)
 
 A preview (`POST /filtering/preview`) reuses the serving block and allow engines and compiles

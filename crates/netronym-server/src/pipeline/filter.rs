@@ -57,6 +57,19 @@ impl Pipeline {
         let _ = self.filters.set(filters);
     }
 
+    /// Forgets the custom upstreams no group or client uses any more, so that a removed
+    /// upstream is no longer reported or probed. Their caches go with them.
+    pub(crate) fn prune_custom_upstreams(&self) {
+        let Some(filters) = self.filters.get() else {
+            return;
+        };
+        let filtering = filters.current();
+        self.custom_upstreams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|servers, _| filtering.upstream_sets().any(|s| s == servers));
+    }
+
     fn custom_upstreams(&self, eff: &Effective) -> Option<Arc<CustomUpstreams>> {
         let servers = eff.upstreams.as_ref()?;
         let mut map = self

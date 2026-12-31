@@ -128,7 +128,6 @@ path = [
     "crates/netronym-api/src/auth/throttle.rs",
     "crates/netronym-api/src/blockpage.rs",
     "crates/netronym-client/src/address.rs",
-    "crates/netronym-client/src/client.rs",
     "crates/netronym-client/src/connection/https.rs",
     "crates/netronym-client/src/connection/mod.rs",
     "crates/netronym-client/src/connection/quic.rs",
@@ -240,6 +239,18 @@ SPDX-License-Identifier = "GPL-3.0-only"
 
 [[annotations]]
 path = [
+    "crates/netronym-client/src/client.rs",
+    "crates/netronym-client/src/strategy.rs",
+]
+precedence = "override"
+SPDX-FileComment = "provenance:technitium+telltale"
+SPDX-FileCopyrightText = ["Netronym contributors", "2015-2026 Shreyas Zare <shreyas@technitium.com>", "2026 The TelltaleDNS Authors"]
+SPDX-License-Identifier = "GPL-3.0-only AND MIT"
+
+[[annotations]]
+path = [
+    "crates/netronym-client/src/health.rs",
+    "crates/netronym-client/tests/strategy.rs",
     "crates/netronym-server/src/anomalies.rs",
     "crates/netronym-server/src/anomalies/dga.rs",
     "crates/netronym-server/src/anomalies/engine.rs",

@@ -513,6 +513,15 @@ impl Filtering {
         }
     }
 
+    /// Every custom upstream list of the configuration (global, groups, clients).
+    pub fn upstream_sets(&self) -> impl Iterator<Item = &Vec<String>> {
+        std::iter::once(&self.global)
+            .chain(&self.groups)
+            .chain(&self.clients)
+            .chain(self.client_in_group.iter().flatten())
+            .filter_map(|e| e.upstreams.as_ref())
+    }
+
     /// The effective settings for a client.
     /// A persistent client without a group of its own takes the group of the network the
     /// request comes from, like an unknown client.

@@ -378,8 +378,8 @@ fn dns(v: &Json, t: &mut Table, zones: &mut Vec<Zone>, r: &mut Report) {
         );
     }
     match s(v, "dns.upstream_mode") {
-        Some("parallel") | Some("fastest_addr") => set(t, "forwarding.concurrent", true),
-        _ => set(t, "forwarding.concurrent", false),
+        Some("parallel") | Some("fastest_addr") => set(t, "forwarding.strategy", "parallel"),
+        _ => set(t, "forwarding.strategy", "sequential"),
     }
     if s(v, "dns.upstream_mode") == Some("fastest_addr") {
         r.approximated(

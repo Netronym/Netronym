@@ -525,7 +525,10 @@ async fn forwarding_validation() {
         }
     });
     let mut s = settings(port, true);
-    s.forwarders = vec![NameServerAddress::parse(&up_addr.to_string()).unwrap()];
+    s.forwarders = vec![(
+        NameServerAddress::parse(&up_addr.to_string()).unwrap(),
+        netronym_client::UpstreamOptions::default(),
+    )];
     let p = pipeline(s, AuthZones::new());
     check_answers(&p).await;
 }
