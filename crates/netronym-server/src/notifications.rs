@@ -71,6 +71,7 @@ pub const EVENTS: &[(&str, &str)] = &[
     ),
     ("health_check_down", "A health check failed"),
     ("health_check_up", "A health check passed again"),
+    ("device_anomaly", "A device shows unusual activity"),
 ];
 
 pub const DEFAULT_DHCP_TITLE: &str = "{KIND} in DHCP scope {SCOPE_NAME}";
@@ -991,8 +992,29 @@ impl Notifier {
         targets.len()
     }
 
+    /// Whether a server event with this code would reach a channel now: it is enabled in
+    /// `[notifications.events]` and an enabled channel receives it.
+    pub fn event_deliverable(&self, code: &str) -> bool {
+        self.config()
+            .events
+            .get(code)
+            .filter(|e| e.enabled)
+            .is_some_and(|e| !self.targets(&e.channels).is_empty())
+    }
+
     /// A server message appeared: notifies if `[notifications.events]` enables its code.
     pub fn server_event(&self, code: &str, level: &str, text: &str) -> usize {
+        self.server_event_fields(code, level, text, Vec::new())
+    }
+
+    /// [`Notifier::server_event`] with more fields after the usual three.
+    pub fn server_event_fields(
+        &self,
+        code: &str,
+        level: &str,
+        text: &str,
+        extra: Vec<(String, String)>,
+    ) -> usize {
         let Some(e) = self
             .config()
             .events
@@ -1010,11 +1032,14 @@ impl Notifier {
             event: code.into(),
             title: format!("Netronym ({}): {label}", self.server_name),
             body: text.into(),
-            fields: vec![
+            fields: [
                 ("Server".into(), self.server_name.clone()),
                 ("Level".into(), level.into()),
                 ("Code".into(), code.into()),
-            ],
+            ]
+            .into_iter()
+            .chain(extra)
+            .collect(),
             time: jiff::Timestamp::now(),
         };
         self.dispatch(&e.channels, n)

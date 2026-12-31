@@ -9,6 +9,7 @@ import { DhcpPage } from "./pages/DhcpPage";
 import { CachePage } from "./pages/CachePage";
 import { SetupGuidePage } from "./pages/SetupGuidePage";
 import { QueryLogPage } from "./pages/QueryLogPage";
+import { AnomaliesPage } from "./pages/AnomaliesPage";
 import { ServerLogPage } from "./pages/ServerLogPage";
 import { AccountPage } from "./pages/AccountPage";
 import { RulesPage } from "./pages/filtering/RulesPage";
@@ -68,6 +69,7 @@ export function App() {
       <Route element={<Layout />}>
         <Route index element={<DashboardPage />} />
         <Route path="querylog" element={<QueryLogPage />} />
+        <Route path="anomalies" element={<AnomaliesPage />} />
         <Route path="logs" element={<ServerLogPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="dhcp" element={<DhcpPage />} />

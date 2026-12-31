@@ -230,6 +230,38 @@ static TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "list_anomalies",
+        title: "Unusual activity",
+        description: "Unusual activity per device (query rate spikes, heavy traffic to one domain, many new domains, regular phone-home, NXDOMAIN storms, random-looking names), each with its evidence: what was seen, what is usual for that device, and the names involved. Findings are per device and never change anything.",
+        section: Section::Logs,
+        access: Access::View,
+        read_only: true,
+        destructive: false,
+        schema: || {
+            schema(
+                json!({
+                    "state": {"type": "string", "enum": ["open", "acknowledged", "muted", "all"], "description": "Default all"},
+                    "kind": {"type": "string", "enum": ["rate_spike", "domain_volume", "drift", "beacon", "nxdomain_storm", "dga"]},
+                    "node": node_prop(),
+                }),
+                &[],
+            )
+        },
+        plan: |a| {
+            Ok(vec![(
+                "",
+                ApiCall::get(format!(
+                    "/anomalies{}",
+                    query(&[
+                        ("state", text(a, "state")),
+                        ("kind", text(a, "kind")),
+                        ("node", text(a, "node")),
+                    ])
+                )),
+            )])
+        },
+    },
+    Tool {
         name: "check_domain",
         title: "Check a domain",
         description: "Whether a name is blocked or allowed for a client and why: the client, group, matching rules and their lists, blocked service, rewrite.",

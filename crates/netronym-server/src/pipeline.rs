@@ -188,6 +188,7 @@ pub struct Pipeline {
     cluster: Arc<crate::cluster::PeersCell>,
     filters: OnceLock<Arc<crate::filterlists::FilterService>>,
     stats: OnceLock<Arc<netronym_stats::Stats>>,
+    anomalies: OnceLock<Arc<crate::anomalies::AnomalyService>>,
     log_export: RwLock<Option<Arc<crate::logexport::LogExport>>>,
     custom_upstreams:
         std::sync::Mutex<HashMap<Vec<String>, Arc<crate::recursion::CustomUpstreams>>>,
@@ -271,6 +272,7 @@ impl Pipeline {
             cluster,
             filters: OnceLock::new(),
             stats: OnceLock::new(),
+            anomalies: OnceLock::new(),
             log_export: RwLock::new(None),
             custom_upstreams: std::sync::Mutex::new(HashMap::new()),
             feature_hooks: RwLock::new(Arc::new(recordtypes::FeatureHooks::default())),
@@ -552,6 +554,21 @@ impl Pipeline {
     /// The query log and statistics, when on.
     pub fn stats(&self) -> Option<&Arc<netronym_stats::Stats>> {
         self.stats.get()
+    }
+
+    /// Turns the per-device unusual activity watch on (see `anomalies.rs`).
+    pub fn set_anomalies(&self, anomalies: Arc<crate::anomalies::AnomalyService>) {
+        let _ = self.anomalies.set(anomalies);
+    }
+
+    /// The unusual activity watch, when set up.
+    pub fn anomalies(&self) -> Option<&Arc<crate::anomalies::AnomalyService>> {
+        self.anomalies.get()
+    }
+
+    /// The filtering service, when set up.
+    pub fn filter_service(&self) -> Option<&Arc<crate::filterlists::FilterService>> {
+        self.filters.get()
     }
 
     /// Starts, restarts or stops the query log export; returns whether the settings changed.

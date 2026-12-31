@@ -49,6 +49,7 @@ export const EVENTS: [string, string][] = [
   ["trust_anchor_refresh_failed", "The root trust anchor refresh failed"],
   ["health_check_down", "A health check failed"],
   ["health_check_up", "A health check passed again"],
+  ["device_anomaly", "A device shows unusual activity"],
 ];
 
 const DEFAULT_TITLE = "{KIND} in DHCP scope {SCOPE_NAME}";

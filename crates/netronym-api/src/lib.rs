@@ -474,6 +474,7 @@ where
         (name = "cache", description = "The resolver cache: browse, remove a name, flush"),
         (name = "stats", description = "Dashboard statistics, the query log and the server log files"),
         (name = "cluster", description = "Clustering: nodes sharing zones and settings"),
+        (name = "anomalies", description = "Unusual activity per device: findings with their evidence, acknowledging, relearning and mutes"),
     ),
     modifiers(&SecuritySchemes),
 )]
@@ -510,6 +511,7 @@ fn api_router() -> OpenApiRouter<Arc<ApiState>> {
         .merge(routes::logs::router())
         .merge(routes::dhcp::router())
         .merge(routes::cluster::router())
+        .merge(routes::anomalies::router())
 }
 
 /// The OpenAPI document.

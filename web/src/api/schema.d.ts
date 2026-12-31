@@ -134,6 +134,100 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/anomalies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The findings of unusual activity, newest first, with the watch's state and the mutes. */
+        get: operations["list_anomalies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/anomalies/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledges findings (someone looked at them), or takes the acknowledgement back. The next
+         *     occurrence of an acknowledged finding is a new finding.
+         */
+        post: operations["acknowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/anomalies/mutes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adds a mute. Findings of the devices it covers are kept and listed, but not counted as open
+         *     and never notified. It applies to occurrences from now on, not to findings already listed.
+         */
+        post: operations["add_mute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/anomalies/mutes/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a mute by name. */
+        delete: operations["delete_mute"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/anomalies/relearn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Makes a device learn its usual query rate, domain volumes and daily new domains again (the
+         *     next hours and days are learned anew). Findings stay. Use it when a new normal was flagged.
+         */
+        post: operations["relearn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cache": {
         parameters: {
             query?: never;
@@ -2352,8 +2446,150 @@ export interface components {
          * @enum {string}
          */
         Access: "view" | "modify" | "delete";
+        AcknowledgeRequest: {
+            /** @description `false` takes an acknowledgement back. Default true. */
+            acknowledged?: boolean;
+            /** @description Finding ids (`id` in `GET /anomalies`), 1 to 1000. */
+            ids: string[];
+        };
+        AcknowledgeResult: {
+            /** @description Findings whose state changed. */
+            changed: number;
+        };
         AdminSession: components["schemas"]["TokenInfo"] & {
             username: string;
+        };
+        /** @description Who acknowledged a finding, and when. */
+        AnomalyAck: {
+            /** @description RFC 3339. */
+            at: string;
+            by: string;
+        };
+        /** @description One finding: something unusual about a device, with the evidence. */
+        AnomalyFinding: {
+            acknowledged?: null | components["schemas"]["AnomalyAck"];
+            /** @description The configured client. */
+            client?: string | null;
+            /**
+             * Format: int32
+             * @description How many times it happened while it was open.
+             */
+            count: number;
+            detail: string;
+            /**
+             * @description The device's address; a network (`192.168.1.0/24`) when `[query_log]
+             *     anonymize_client_ip` is on.
+             */
+            device: string;
+            device_class?: null | components["schemas"]["DeviceClass"];
+            /** @description The client's name, else the name the server learned. */
+            device_name?: string | null;
+            /** @description The registrable domain, for the domain kinds. */
+            domain?: string | null;
+            /** @description RFC 3339: the start of the first window. */
+            first_seen: string;
+            group?: string | null;
+            /** @description Stable: the same for every occurrence while the finding is open. */
+            id: string;
+            kind: components["schemas"]["AnomalyKind"];
+            /** @description RFC 3339: the start of the latest window. */
+            last_seen: string;
+            /** @description The mute that matched. */
+            muted_by?: string | null;
+            /** @description The node that saw it (in cluster views). */
+            node?: string | null;
+            /**
+             * Format: double
+             * @description What was seen (queries, new domains, seconds between beacons).
+             */
+            observed: number;
+            /** @description The names the detail mentions. */
+            samples: string[];
+            /** Format: double */
+            spread: number;
+            /**
+             * Format: double
+             * @description The value it had to exceed.
+             */
+            threshold: number;
+            /** @description What the kind means, for people. */
+            title: string;
+            /**
+             * Format: double
+             * @description What is usual for this device.
+             */
+            usual: number;
+            /** Format: int32 */
+            window_secs: number;
+        };
+        /**
+         * @description What a finding is about.
+         * @enum {string}
+         */
+        AnomalyKind: "rate_spike" | "domain_volume" | "drift" | "beacon" | "nxdomain_storm" | "dga";
+        /** @description The findings of this node (or of a node, or of the cluster) and what the watch is doing. */
+        AnomalyList: {
+            /** @description Devices with state. */
+            devices: number;
+            /**
+             * Format: int64
+             * @description Queries not observed because the queue was full.
+             */
+            dropped: number;
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Devices forgotten to stay within `max_devices`.
+             */
+            evicted: number;
+            /** @description Newest first. */
+            findings: components["schemas"]["AnomalyFinding"][];
+            /** @description Devices still in their learning period. */
+            learning: number;
+            /** Format: int32 */
+            learning_days: number;
+            mutes: components["schemas"]["AnomalyMuteInfo"][];
+            /**
+             * Format: int64
+             * @description Notifications not sent because of the hourly limit.
+             */
+            notifications_suppressed: number;
+            /** @description Findings neither acknowledged nor muted, before the filters. */
+            open: number;
+            sensitivity: components["schemas"]["Sensitivity"];
+            unreachable_nodes?: string[];
+        };
+        /**
+         * @description A mute to add: findings of these devices (and kinds) are kept and listed, but not counted as
+         *     open and never notified.
+         */
+        AnomalyMute: {
+            /** @description Configured client names. */
+            clients?: string[];
+            comment?: string | null;
+            groups?: string[];
+            /** @description Empty: every kind. */
+            kinds?: components["schemas"]["AnomalyKind"][];
+            /** @description Unique (any case), 1 to 64 characters. */
+            name: string;
+            /** @description Addresses or networks (`192.168.1.0/24`). */
+            networks?: string[];
+            /** @description RFC 3339; after it the mute no longer matches. */
+            until?: string | null;
+        };
+        /** @description A mute as configured. */
+        AnomalyMuteInfo: {
+            clients: string[];
+            comment?: string | null;
+            /** @description `until` has passed. */
+            expired: boolean;
+            groups: string[];
+            /** @description Empty: every kind. */
+            kinds: components["schemas"]["AnomalyKind"][];
+            name: string;
+            networks: string[];
+            /** @description RFC 3339; after it the mute no longer matches. */
+            until?: string | null;
         };
         AnswerRecord: {
             /** @description `secure`, `insecure`, `bogus` ... when this server validated it. */
@@ -4250,6 +4486,31 @@ export interface components {
             /** @description Transfer the whole zone again instead of checking the serial. */
             resync?: boolean;
         };
+        RelearnRequest: {
+            /**
+             * @description The device's address (a network such as `192.168.1.0/24` when addresses are
+             *     anonymized).
+             */
+            device: string;
+        };
+        /** @description What a relearn reset. */
+        RelearnResult: {
+            /**
+             * Format: int32
+             * @description The daily new-domain baseline (0 or 1).
+             */
+            daily: number;
+            /**
+             * Format: int32
+             * @description Domain volume baselines (at most 16).
+             */
+            domains: number;
+            /**
+             * Format: int32
+             * @description Hour-of-day rate baselines (at most 24).
+             */
+            hours: number;
+        };
         Reservation: {
             address: string;
             comments?: string | null;
@@ -4532,6 +4793,11 @@ export interface components {
             reserved: boolean;
             scope: string;
         };
+        /**
+         * @description Detector sensitivity: the spread multiplier for "observed > center + k × spread".
+         * @enum {string}
+         */
+        Sensitivity: "low" | "normal" | "high";
         ServerMessage: {
             /** @description Stable identifier of the kind of message. */
             code: string;
@@ -5771,6 +6037,289 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_anomalies: {
+        parameters: {
+            query?: {
+                /** @description `open` (neither acknowledged nor muted), `acknowledged`, `muted` or `all` (default). */
+                state?: string;
+                kind?: components["schemas"]["AnomalyKind"];
+                /** @description An address, or part of the device's name. */
+                device?: string;
+                /** @description Default 200, at most 1000. */
+                limit?: number;
+                /** @description In a cluster: a node's name, or `cluster` for every node. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnomalyList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    acknowledge: {
+        parameters: {
+            query?: {
+                /** @description In a cluster: a node's name, or `cluster` for every node. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcknowledgeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcknowledgeResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_mute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnomalyMute"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnomalyMuteInfo"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_mute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    relearn: {
+        parameters: {
+            query?: {
+                /** @description In a cluster: a node's name, or `cluster` for every node. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RelearnRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelearnResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

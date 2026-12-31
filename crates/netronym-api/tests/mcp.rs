@@ -142,7 +142,9 @@ async fn mcp_server() {
     .await;
     let all = names(&list);
     assert!(
-        all.contains(&"block_domain".into()) && all.contains(&"search_query_log".into()),
+        all.contains(&"block_domain".into())
+            && all.contains(&"search_query_log".into())
+            && all.contains(&"list_anomalies".into()),
         "{all:?}"
     );
     let flush = list["result"]["tools"]
@@ -155,6 +157,15 @@ async fn mcp_server() {
     assert_eq!(flush["inputSchema"]["type"], "object");
 
     // Read tools.
+    let r = call(&e, &admin, "list_anomalies", json!({"state": "open"})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(r["structuredContent"]["open"], 0, "{r}");
+    assert!(
+        r["structuredContent"]["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     let r = call(&e, &admin, "check_domain", json!({"name": "x.ads.test"})).await;
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(r["structuredContent"]["blocked"], true, "{r}");
@@ -266,6 +277,7 @@ async fn mcp_server() {
     // Read tools of the sections Watchers and the implied Everyone role may view; none of the
     // tools that need Modify or Delete.
     assert!(seen.contains(&"search_query_log".into()), "{seen:?}");
+    assert!(seen.contains(&"list_anomalies".into()), "{seen:?}");
     for t in [
         "block_domain",
         "unblock_domain",

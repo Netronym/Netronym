@@ -1,6 +1,7 @@
 //! netronym-server: DNS listeners and the request pipeline.
 
 pub mod access;
+pub mod anomalies;
 pub mod clients;
 pub mod cluster;
 pub mod config;

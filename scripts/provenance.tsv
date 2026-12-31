@@ -23,6 +23,7 @@ crates/netronym-api/src/mcp.rs	original
 crates/netronym-api/src/notifywatch.rs	original
 crates/netronym-api/src/oui.rs	original
 crates/netronym-api/src/routes/admin.rs	original
+crates/netronym-api/src/routes/anomalies.rs	original
 crates/netronym-api/src/routes/cache.rs	original
 crates/netronym-api/src/routes/cluster.rs	original
 crates/netronym-api/src/routes/dhcp.rs	original
@@ -41,6 +42,7 @@ crates/netronym-api/src/routes/zones.rs	original
 crates/netronym-api/src/tools.rs	original
 crates/netronym-api/src/web.rs	original
 crates/netronym-api/tests/admin.rs	original
+crates/netronym-api/tests/anomalies.rs	original
 crates/netronym-api/tests/blockpage.rs	original
 crates/netronym-api/tests/cache.rs	original
 crates/netronym-api/tests/cluster.rs	original
@@ -196,6 +198,10 @@ crates/netronym-server/examples/difftest.rs	original
 crates/netronym-server/examples/hotpath.rs	original
 crates/netronym-server/examples/tsigquery.rs	original
 crates/netronym-server/src/access.rs	derived:technitium
+crates/netronym-server/src/anomalies.rs	derived:telltale
+crates/netronym-server/src/anomalies/dga.rs	derived:telltale
+crates/netronym-server/src/anomalies/engine.rs	derived:telltale
+crates/netronym-server/src/anomalies/tests.rs	derived:telltale
 crates/netronym-server/src/clients.rs	derived:adguard
 crates/netronym-server/src/clients/mdns.rs	derived:telltale
 crates/netronym-server/src/clients/netlink.rs	original

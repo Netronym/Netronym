@@ -77,6 +77,13 @@ SPDX-FileComment = "Written by AdGuard Home (scripts/adguard-fixture.sh)."
 SPDX-FileCopyrightText = ["Netronym contributors", "AdGuard Software Ltd"]
 SPDX-License-Identifier = "GPL-3.0-only"
 
+[[annotations]]
+path = "crates/netronym-server/data/bigrams.bin"
+precedence = "override"
+SPDX-FileComment = "Computed by scripts/bigrams.py from words_alpha.txt of dwyl/english-words (commit 20f5cc9b3f0ccc8ce45d814c532b7c2031bba31c), which is in the public domain (the Unlicense); the table is likewise dedicated to the public domain."
+SPDX-FileCopyrightText = "Netronym contributors"
+SPDX-License-Identifier = "Unlicense"
+
 # Provenance blocks (generated; keep last).
 [[annotations]]
 path = [
@@ -233,6 +240,10 @@ SPDX-License-Identifier = "GPL-3.0-only"
 
 [[annotations]]
 path = [
+    "crates/netronym-server/src/anomalies.rs",
+    "crates/netronym-server/src/anomalies/dga.rs",
+    "crates/netronym-server/src/anomalies/engine.rs",
+    "crates/netronym-server/src/anomalies/tests.rs",
     "crates/netronym-server/src/clients/mdns.rs",
     "crates/netronym-server/src/clients/sources.rs",
     "crates/netronym-server/src/clients/sources/fritzbox.rs",

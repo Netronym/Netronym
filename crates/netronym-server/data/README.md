@@ -1,4 +1,6 @@
-# devices.toml
+# Bundled data
+
+## devices.toml
 
 Device signatures for device type recognition (`src/identify.rs`), compiled into the program.
 
@@ -28,3 +30,19 @@ weight. Score = 0.60 × matched domain weight / total + 0.25 × vendor + 0.15 ×
 does not match halves it; likely from 0.60, possibly from 0.35. Run
 `scripts/cargo.sh test -p netronym-server identify` to check the file. To try a change without
 rebuilding, put the signatures in a file and set `[runtime_clients] identify_signatures`.
+
+## bigrams.bin
+
+The letter-pair table of the random-looking-name score (`src/anomalies/dga.rs`), compiled into
+the program: 27 x 27 signed bytes, row = previous letter (`a`-`z`, 26 = start of the word),
+column = next letter (26 = end), each `round(4 * log2 P(next | previous))` with add-one smoothing.
+
+**Provenance.** Computed by `scripts/bigrams.py` from `words_alpha.txt` of
+[dwyl/english-words](https://github.com/dwyl/english-words) at commit
+`20f5cc9b3f0ccc8ce45d814c532b7c2031bba31c` (SHA-256 `3ed0c94610d8bcf7c11bbb49c56aa49c7234d32b66824df91f554169e572da48`).
+That list is in the public domain (the Unlicense); the table is dedicated to the public domain
+likewise (`LICENSES/Unlicense.txt`). The file is byte-identical to the table TelltaleDNS ships.
+
+**Rebuilding.** `scripts/bigrams.py` downloads the list, checks its SHA-256 and writes the file;
+`scripts/bigrams.py --check` only compares; `--words FILE` uses a local copy. It needs the network
+and is not run in CI.

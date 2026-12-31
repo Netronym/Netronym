@@ -41,6 +41,8 @@ test("zones: create, records, DNS client, DNSSEC, import, delete", async ({ page
   await page.getByRole("link", { name: "Query log" }).click();
   await expect(page.getByRole("heading", { name: "Query log" })).toBeVisible();
   await page.getByRole("textbox", { name: "Name" }).fill("www.e2e");
+  // The filter is applied after a short delay; the row actions below need the list it gives.
+  await expect(main.getByTestId("querylog-row")).toHaveCount(1);
   const row = main.getByTestId("querylog-row").first();
   await expect(row).toContainText("www.e2e.test");
   await expect(row).toContainText("authoritative");

@@ -5,7 +5,7 @@
 //!
 //! Forwarded: changes under `/filtering` (but not clearing this node's over-blocking
 //! suspects, previews or device recognition, which use this node's query log and tables), `/admin/users`, `/admin/roles`,
-//! `PUT /zone-aliases`, `PUT /dnsbl` (the files stay each node's own), the
+//! `/anomalies/mutes`, `PUT /zone-aliases`, `PUT /dnsbl` (the files stay each node's own), the
 //! account's password, two-factor and API tokens, deleting API tokens, the shared keys of
 //! `PATCH /settings` (the rest applies here), new primary and forwarder zones and changes to
 //! the cluster's zones. On the primary, the same changes tell the secondaries to sync.
@@ -75,6 +75,7 @@ fn is_shared_path(method: &Method, path: &str) -> bool {
         ))
         || under("/admin/users")
         || under("/admin/roles")
+        || under("/anomalies/mutes")
         || (*method == Method::PUT && matches!(path, "/zone-aliases" | "/dnsbl"))
         || path == "/session/password"
         || under("/session/totp")
@@ -388,6 +389,10 @@ mod tests {
                 false,
             ),
             (Method::PUT, "/filtering/rules", true),
+            (Method::POST, "/anomalies/mutes", true),
+            (Method::DELETE, "/anomalies/mutes/tv", true),
+            (Method::POST, "/anomalies/acknowledge", false),
+            (Method::POST, "/anomalies/relearn", false),
             (Method::DELETE, "/filtering/suspects", false),
             (Method::POST, "/filtering/preview", false),
             (Method::POST, "/filtering/runtime-clients/identify", false),

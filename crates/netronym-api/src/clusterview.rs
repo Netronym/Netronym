@@ -1,6 +1,7 @@
-//! The dashboard and query log of another node, or of the whole cluster: `?node=NAME` asks that
-//! node on the user's behalf, `?node=cluster` asks every
-//! node and merges the answers.
+//! The dashboard, query log and unusual activity of another node, or of the whole cluster:
+//! `?node=NAME` asks that node on the user's behalf, `?node=cluster` asks every node and merges
+//! the answers. Changes to what a node keeps for itself (acknowledging a finding) go to that
+//! node with [`send_one`] and [`send_all`].
 
 use std::time::Duration;
 
@@ -80,6 +81,82 @@ pub async fn get<T: DeserializeOwned>(
         return Err(r.error_message());
     }
     serde_json::from_slice(&r.body).map_err(|e| format!("{}: {e}", node.name))
+}
+
+/// `POST api/v1/{path}` with a JSON body on `node` as `username`, decoded.
+async fn post<T: DeserializeOwned>(
+    cs: &ClusterState,
+    node: &Node,
+    path: &str,
+    body: &serde_json::Value,
+    username: &str,
+) -> Result<T, String> {
+    let r = client::send(client::Request {
+        method: "POST",
+        base: &node.url,
+        path: &format!("api/v1/{}", path.trim_start_matches('/')),
+        headers: vec![
+            (TOKEN_HEADER, cs.token.clone()),
+            (USER_HEADER, username.to_string()),
+        ],
+        body: Some(serde_json::to_vec(body).map_err(|e| e.to_string())?),
+        content_type: Some("application/json"),
+        pin: node.certificate_sha256.as_deref(),
+        timeout: VIEW_TIMEOUT,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if !r.is_success() {
+        return Err(r.error_message());
+    }
+    serde_json::from_slice(&r.body).map_err(|e| format!("{}: {e}", node.name))
+}
+
+/// [`post`] for a single node, as an API error.
+pub async fn send_one<T: DeserializeOwned>(
+    cs: &ClusterState,
+    node: &Node,
+    path: &str,
+    body: &serde_json::Value,
+    username: &str,
+) -> ApiResult<T> {
+    post(cs, node, path, body, username).await.map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "bad_gateway",
+            format!("node {}: {e}", node.name),
+        )
+    })
+}
+
+/// [`post`] on several nodes at once; the answers in any order.
+pub async fn send_all<T: DeserializeOwned + Send + 'static>(
+    cs: &ClusterState,
+    nodes: impl IntoIterator<Item = Node>,
+    path: &str,
+    body: &serde_json::Value,
+    username: &str,
+) -> Vec<(Node, Result<T, String>)> {
+    let mut set = tokio::task::JoinSet::new();
+    for node in nodes {
+        let (cs, user, path, body) = (
+            cs.clone(),
+            username.to_string(),
+            path.to_string(),
+            body.clone(),
+        );
+        set.spawn(async move {
+            let r = post::<T>(&cs, &node, &path, &body, &user).await;
+            (node, r)
+        });
+    }
+    let mut out = Vec::new();
+    while let Some(r) = set.join_next().await {
+        if let Ok(r) = r {
+            out.push(r);
+        }
+    }
+    out
 }
 
 /// [`get`] on several nodes at once; the answers in any order.

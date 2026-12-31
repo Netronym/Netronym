@@ -4,7 +4,8 @@
 //! timed pauses of protection (for everyone, groups and clients), users, roles, per-zone access
 //! and API tokens. Everything else in `netronym.toml` (listeners,
 //! TLS, the web service, DHCP, notifications, log folders, TSIG keys, zone defaults) stays each
-//! node's own, and so do the GeoIP and DNSBL files: only the settings of the record types
+//! node's own, and so do what the unusual-activity detectors learned and their findings (only
+//! `[anomalies]` with its mutes is shared), and the GeoIP and DNSBL files: only the settings of the record types
 //! (`[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`) are shared. They are read
 //! without redaction, so health check URL secrets reach the secondaries.
 //!
@@ -40,6 +41,7 @@ pub const SHARED_KEYS: &[&str] = &[
     "default_records",
     "query_log",
     "statistics",
+    "anomalies",
     "health_checks",
     "geoip",
     "dnsbl",

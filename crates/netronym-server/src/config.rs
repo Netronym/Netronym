@@ -81,6 +81,7 @@
 //! [block_page]                         # the block page web server; see features.rs
 //! [query_log]                          # retention_days, max_entries, ignored; see netronym-stats
 //! [statistics]                         # retention_days
+//! [anomalies]                          # unusual activity per device; see anomalies.rs
 //! [log_export]                         # queries to a file, HTTP or syslog; see logexport.rs
 //! [dhcp]                               # enabled, [[dhcp.scope]]; see dhcp/mod.rs and netronym-dhcp
 //! [runtime_clients]                    # MAC addresses and names of clients, mdns, [[runtime_clients.source]]
@@ -568,6 +569,9 @@ pub struct Config {
     /// The statistics (see `netronym-stats`).
     #[serde(default)]
     pub statistics: netronym_stats::StatisticsConfig,
+    /// Unusual activity per device (see `anomalies.rs`).
+    #[serde(default)]
+    pub anomalies: crate::anomalies::AnomaliesConfig,
     /// The DHCP server (see `dhcp/mod.rs`).
     #[serde(default)]
     pub dhcp: crate::dhcp::DhcpSection,
@@ -1318,6 +1322,7 @@ impl Config {
             .resolve(base)
             .map_err(ConfigError::Invalid)?;
         cfg.update_check.validate().map_err(ConfigError::Invalid)?;
+        cfg.anomalies.validate().map_err(ConfigError::Invalid)?;
         cfg.notifications
             .validate(&cfg.dhcp.scopes)
             .map_err(ConfigError::Invalid)?;

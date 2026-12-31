@@ -880,6 +880,456 @@
         ]
       }
     },
+    "/anomalies": {
+      "get": {
+        "tags": [
+          "anomalies"
+        ],
+        "summary": "The findings of unusual activity, newest first, with the watch's state and the mutes.",
+        "operationId": "list_anomalies",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`open` (neither acknowledged nor muted), `acknowledged`, `muted` or `all` (default).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AnomalyKind"
+            }
+          },
+          {
+            "name": "device",
+            "in": "query",
+            "description": "An address, or part of the device's name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Default 200, at most 1000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: a node's name, or `cluster` for every node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnomalyList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/anomalies/acknowledge": {
+      "post": {
+        "tags": [
+          "anomalies"
+        ],
+        "summary": "Acknowledges findings (someone looked at them), or takes the acknowledgement back. The next\noccurrence of an acknowledged finding is a new finding.",
+        "operationId": "acknowledge",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: a node's name, or `cluster` for every node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcknowledgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcknowledgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/anomalies/mutes": {
+      "post": {
+        "tags": [
+          "anomalies"
+        ],
+        "summary": "Adds a mute. Findings of the devices it covers are kept and listed, but not counted as open\nand never notified. It applies to occurrences from now on, not to findings already listed.",
+        "operationId": "add_mute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnomalyMute"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnomalyMuteInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/anomalies/mutes/{name}": {
+      "delete": {
+        "tags": [
+          "anomalies"
+        ],
+        "summary": "Deletes a mute by name.",
+        "operationId": "delete_mute",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/anomalies/relearn": {
+      "post": {
+        "tags": [
+          "anomalies"
+        ],
+        "summary": "Makes a device learn its usual query rate, domain volumes and daily new domains again (the\nnext hours and days are learned anew). Findings stay. Use it when a new normal was flagged.",
+        "operationId": "relearn",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: a node's name, or `cluster` for every node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelearnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelearnResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/cache": {
       "get": {
         "tags": [
@@ -12691,6 +13141,38 @@
           "delete"
         ]
       },
+      "AcknowledgeRequest": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "acknowledged": {
+            "type": "boolean",
+            "description": "`false` takes an acknowledgement back. Default true."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Finding ids (`id` in `GET /anomalies`), 1 to 1000."
+          }
+        }
+      },
+      "AcknowledgeResult": {
+        "type": "object",
+        "required": [
+          "changed"
+        ],
+        "properties": {
+          "changed": {
+            "type": "integer",
+            "description": "Findings whose state changed.",
+            "minimum": 0
+          }
+        }
+      },
       "AdminSession": {
         "allOf": [
           {
@@ -12708,6 +13190,376 @@
             }
           }
         ]
+      },
+      "AnomalyAck": {
+        "type": "object",
+        "description": "Who acknowledged a finding, and when.",
+        "required": [
+          "by",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "by": {
+            "type": "string"
+          }
+        }
+      },
+      "AnomalyFinding": {
+        "type": "object",
+        "description": "One finding: something unusual about a device, with the evidence.",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "device",
+          "first_seen",
+          "last_seen",
+          "window_secs",
+          "count",
+          "observed",
+          "usual",
+          "spread",
+          "threshold",
+          "detail",
+          "samples"
+        ],
+        "properties": {
+          "acknowledged": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnomalyAck"
+              }
+            ]
+          },
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The configured client."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many times it happened while it was open.",
+            "minimum": 0
+          },
+          "detail": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string",
+            "description": "The device's address; a network (`192.168.1.0/24`) when `[query_log]\nanonymize_client_ip` is on."
+          },
+          "device_class": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceClass"
+              }
+            ]
+          },
+          "device_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's name, else the name the server learned."
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The registrable domain, for the domain kinds."
+          },
+          "first_seen": {
+            "type": "string",
+            "description": "RFC 3339: the start of the first window."
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable: the same for every occurrence while the finding is open."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AnomalyKind"
+          },
+          "last_seen": {
+            "type": "string",
+            "description": "RFC 3339: the start of the latest window."
+          },
+          "muted_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The mute that matched."
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node that saw it (in cluster views)."
+          },
+          "observed": {
+            "type": "number",
+            "format": "double",
+            "description": "What was seen (queries, new domains, seconds between beacons)."
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names the detail mentions."
+          },
+          "spread": {
+            "type": "number",
+            "format": "double"
+          },
+          "threshold": {
+            "type": "number",
+            "format": "double",
+            "description": "The value it had to exceed."
+          },
+          "title": {
+            "type": "string",
+            "description": "What the kind means, for people."
+          },
+          "usual": {
+            "type": "number",
+            "format": "double",
+            "description": "What is usual for this device."
+          },
+          "window_secs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "AnomalyKind": {
+        "type": "string",
+        "description": "What a finding is about.",
+        "enum": [
+          "rate_spike",
+          "domain_volume",
+          "drift",
+          "beacon",
+          "nxdomain_storm",
+          "dga"
+        ]
+      },
+      "AnomalyList": {
+        "type": "object",
+        "description": "The findings of this node (or of a node, or of the cluster) and what the watch is doing.",
+        "required": [
+          "enabled",
+          "sensitivity",
+          "learning_days",
+          "open",
+          "findings",
+          "mutes",
+          "devices",
+          "learning",
+          "evicted",
+          "dropped",
+          "notifications_suppressed"
+        ],
+        "properties": {
+          "devices": {
+            "type": "integer",
+            "description": "Devices with state.",
+            "minimum": 0
+          },
+          "dropped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries not observed because the queue was full.",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "evicted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Devices forgotten to stay within `max_devices`.",
+            "minimum": 0
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnomalyFinding"
+            },
+            "description": "Newest first."
+          },
+          "learning": {
+            "type": "integer",
+            "description": "Devices still in their learning period.",
+            "minimum": 0
+          },
+          "learning_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "mutes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnomalyMuteInfo"
+            }
+          },
+          "notifications_suppressed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Notifications not sent because of the hourly limit.",
+            "minimum": 0
+          },
+          "open": {
+            "type": "integer",
+            "description": "Findings neither acknowledged nor muted, before the filters.",
+            "minimum": 0
+          },
+          "sensitivity": {
+            "$ref": "#/components/schemas/Sensitivity"
+          },
+          "unreachable_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AnomalyMute": {
+        "type": "object",
+        "description": "A mute to add: findings of these devices (and kinds) are kept and listed, but not counted as\nopen and never notified.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "clients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Configured client names."
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnomalyKind"
+            },
+            "description": "Empty: every kind."
+          },
+          "name": {
+            "type": "string",
+            "description": "Unique (any case), 1 to 64 characters."
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses or networks (`192.168.1.0/24`)."
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; after it the mute no longer matches."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnomalyMuteInfo": {
+        "type": "object",
+        "description": "A mute as configured.",
+        "required": [
+          "name",
+          "clients",
+          "networks",
+          "groups",
+          "kinds",
+          "expired"
+        ],
+        "properties": {
+          "clients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expired": {
+            "type": "boolean",
+            "description": "`until` has passed."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnomalyKind"
+            },
+            "description": "Empty: every kind."
+          },
+          "name": {
+            "type": "string"
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; after it the mute no longer matches."
+          }
+        }
       },
       "AnswerRecord": {
         "type": "object",
@@ -18237,6 +19089,47 @@
           }
         }
       },
+      "RelearnRequest": {
+        "type": "object",
+        "required": [
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The device's address (a network such as `192.168.1.0/24` when addresses are\nanonymized)."
+          }
+        }
+      },
+      "RelearnResult": {
+        "type": "object",
+        "description": "What a relearn reset.",
+        "required": [
+          "hours",
+          "domains",
+          "daily"
+        ],
+        "properties": {
+          "daily": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The daily new-domain baseline (0 or 1).",
+            "minimum": 0
+          },
+          "domains": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Domain volume baselines (at most 16).",
+            "minimum": 0
+          },
+          "hours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Hour-of-day rate baselines (at most 24).",
+            "minimum": 0
+          }
+        }
+      },
       "Reservation": {
         "type": "object",
         "required": [
@@ -19028,6 +19921,15 @@
             "type": "string"
           }
         }
+      },
+      "Sensitivity": {
+        "type": "string",
+        "description": "Detector sensitivity: the spread multiplier for \"observed > center + k × spread\".",
+        "enum": [
+          "low",
+          "normal",
+          "high"
+        ]
       },
       "ServerMessage": {
         "type": "object",
@@ -21028,6 +21930,10 @@
     {
       "name": "cluster",
       "description": "Clustering: nodes sharing zones and settings"
+    },
+    {
+      "name": "anomalies",
+      "description": "Unusual activity per device: findings with their evidence, acknowledging, relearning and mutes"
     }
   ]
 }

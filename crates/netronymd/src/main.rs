@@ -363,6 +363,13 @@ fn main() -> ExitCode {
             Err(e) => return fail(&format!("query log: {e}")),
         };
         pipeline.set_stats(stats.clone());
+        let anomalies = netronym_server::anomalies::AnomalyService::open(
+            &config.data_dir,
+            &config.anomalies,
+            &config.stats_settings().query_log,
+        );
+        pipeline.set_anomalies(anomalies.clone());
+        anomalies.set_pipeline(Arc::downgrade(&pipeline));
         pipeline.set_log_export(&config.log_export);
         let _runtime_clients = pipeline.clients().spawn(Arc::downgrade(&pipeline));
         let _identify = pipeline.identifier().spawn(Arc::downgrade(&pipeline));
@@ -434,6 +441,25 @@ fn main() -> ExitCode {
             certificates,
         ));
         reloader.set_record_types(record_types.clone());
+        {
+            let rt = tokio::runtime::Handle::current();
+            let notifier = reloader.notifier().clone();
+            {
+                let notifier = notifier.clone();
+                anomalies.set_notify_ready(Box::new(move || {
+                    notifier.event_deliverable("device_anomaly")
+                }));
+            }
+            anomalies.set_notify(Box::new(move |n| {
+                let _g = rt.enter();
+                notifier.server_event_fields(
+                    "device_anomaly",
+                    "warning",
+                    &netronym_server::anomalies::note_text(n),
+                    netronym_server::anomalies::note_fields(n),
+                );
+            }));
+        }
         let dhcp = if config.dhcp.enabled {
             let service = match netronym_server::dhcp::DhcpService::new(
                 &config.dhcp,
@@ -594,6 +620,7 @@ fn main() -> ExitCode {
         }
         manager.flush();
         stats.shutdown();
+        anomalies.shutdown();
         if config.cache.save {
             match pipeline.recursor().cache().save_to(&cache_file) {
                 Ok(n) => tracing::info!(entries = n, "cache saved"),

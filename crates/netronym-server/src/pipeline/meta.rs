@@ -206,6 +206,22 @@ fn log_name(name: &netronym_proto::Name) -> String {
 }
 
 impl Pipeline {
+    /// The configured client and group a request from `ip` gets (the names in `[filtering]`).
+    pub fn describe_client(&self, ip: std::net::IpAddr) -> (Option<String>, Option<String>) {
+        let Some(f) = self.filters.get() else {
+            return (None, None);
+        };
+        let filtering = f.current();
+        let (mac, name) = self.client_extras(ip, &filtering);
+        let eff = filtering.identify(&netronym_filter::ClientInfo {
+            ip: Some(ip),
+            client_id: None,
+            mac: mac.as_ref().map(crate::clients::Mac::as_slice),
+            name: name.as_deref(),
+        });
+        (eff.client.clone(), eff.group.clone())
+    }
+
     /// Feeds the trial list counters and the over-blocking suspects (see `crate::trial`).
     fn observe_trial(&self, ctx: &RequestContext, q: &Question, kind: Kind) {
         use crate::trial::{Observation, Outcome};
@@ -300,7 +316,9 @@ impl Pipeline {
         self.observe_trial(ctx, q, kind);
         let stats = self.stats.get().filter(|s| s.wanted());
         let export = self.log_export();
-        if stats.is_none() && export.is_none() {
+        let anomalies = self.anomalies.get().filter(|a| a.enabled());
+        let entry_wanted = stats.is_some() || export.is_some();
+        if stats.is_none() && export.is_none() && anomalies.is_none() {
             return;
         }
         let meta = taken();
@@ -334,9 +352,28 @@ impl Pipeline {
             let filtering = self.filters.get().map(|f| f.current());
             self.clients.name(client, filtering.as_deref()).map(|n| n.0)
         });
-        let qname = log_name(&q.name);
+        let mut qname = log_name(&q.name);
+        let time_ms = netronym_stats::now_ms();
+        // Only a copy of the name and a queue slot here: the rest happens on the watch's thread.
+        if let Some(a) = anomalies
+            && log
+        {
+            a.observe(crate::anomalies::Seen {
+                at_ms: time_ms,
+                device: client,
+                name: if entry_wanted {
+                    qname.clone()
+                } else {
+                    std::mem::take(&mut qname)
+                },
+                nxdomain: response.is_some_and(|r| r.rcode == Rcode::NXDOMAIN),
+            });
+        }
+        if !entry_wanted {
+            return;
+        }
         let entry = Entry {
-            time_ms: netronym_stats::now_ms(),
+            time_ms,
             client,
             client_name,
             group,

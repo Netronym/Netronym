@@ -46,7 +46,9 @@ option of its Apache-2.0 OR MIT dual license:
     current configuration, reusing the serving filter with only changed lists compiled, the
     decision memo and bounded tallies), device type recognition (the signature format,
     scoring weights and levels, and the device catalog in
-    crates/netronym-server/data/devices.toml), and the dnsmasq lease file test data.
+    crates/netronym-server/data/devices.toml), device unusual-activity findings (the
+    detectors, their formulas, thresholds and bounds, the finding identifiers and the
+    random-looking-name score), and the dnsmasq lease file test data.
 
 Bundled data (compiled into the program):
 
@@ -57,6 +59,10 @@ Bundled data (compiled into the program):
     from AdGuard Home, GPL-3.0.
   crates/netronym-server/data/devices.toml
     adapted from TelltaleDNS presets/devices.toml (MIT, above).
+  crates/netronym-server/data/bigrams.bin
+    letter-pair frequencies computed by scripts/bigrams.py from words_alpha.txt of
+    dwyl/english-words (https://github.com/dwyl/english-words), which is released into the
+    public domain (the Unlicense); the table is public domain too, see LICENSES/Unlicense.txt.
   crates/netronym-api/data/oui.tsv.gz
     reformatted from the IEEE Registration Authority's MA-L public listing. IEEE does not
     assert any copyright in the listing or restrict its distribution; see

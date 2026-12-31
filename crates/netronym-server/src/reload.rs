@@ -8,8 +8,8 @@
 //! - `[tls]`: other certificate files or server name (renewed files are picked up anyway);
 //! - `rate_limit`, `trusted_proxies`, `locally_served_zones`, `access`, `default_records`,
 //!   `[[tsig_key]]`, `runtime_clients`;
-//! - `query_log`, `statistics`, `log_export`, `[dhcp]` scopes (turning DHCP on or off needs a
-//!   restart), `[notifications]`;
+//! - `query_log`, `statistics`, `anomalies`, `log_export`, `[dhcp]` scopes (turning DHCP on or
+//!   off needs a restart), `[notifications]`;
 //! - `[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`: the record types reading them
 //!   restart (see `recordtypes.rs`).
 //!
@@ -257,6 +257,11 @@ impl Reloader {
         if self.notifier.reconfigure(&new.notifications) {
             report.applied.push("notifications");
         }
+        if let Some(a) = self.pipeline.anomalies()
+            && a.reconfigure(&new.anomalies, &new.query_log)
+        {
+            report.applied.push("anomalies");
+        }
         if let Some(records) = self.records.get() {
             let changed =
                 records.reconfigure(crate::recordtypes::FeatureSettings::from_config(&new));
@@ -481,6 +486,7 @@ impl Reloader {
                 "dhcp.scope",
                 "notifications.channel",
                 "runtime_clients.source",
+                "anomalies.mute",
             ]
             .into_iter()
             .chain(crate::recordtypes::TABLE_ARRAYS.iter().copied())

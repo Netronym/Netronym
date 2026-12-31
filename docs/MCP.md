@@ -26,6 +26,7 @@ token*. To let it change filtering too, give the role Modify on Filtering.
 | `server_status` | Dashboard View | Version, uptime, listeners, protection state, alerts. |
 | `get_statistics` | Dashboard View | Counters, series and top lists (`span`, `limit`, `node`). |
 | `search_query_log` | Logs View | Recent queries (`name`, `client`, `group`, `kind`, `qtype`, `rcode`, `minutes`, `limit`, `node`). |
+| `list_anomalies` | Logs View | Unusual activity per device with its evidence (`state`, `kind`, `node`); never changes anything. |
 | `check_domain` | Filtering View | Why a name is blocked or allowed for a client. |
 | `resolve` | DNS client View | Asks this server, or another name server, and shows the answer. |
 | `list_zones`, `get_records` | Zones View | Hosted zones and their records. |

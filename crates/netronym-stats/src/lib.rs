@@ -220,16 +220,23 @@ pub struct Settings {
     pub statistics: StatisticsConfig,
 }
 
-impl Settings {
-    /// Whether `qname` (lower case, no trailing dot) is in `[query_log] ignored`.
+impl QueryLogConfig {
+    /// Whether `qname` (lower case, no trailing dot) is in `ignored`.
     pub fn ignored(&self, qname: &str) -> bool {
-        self.query_log.ignored.iter().any(|d| {
+        self.ignored.iter().any(|d| {
             let d = d.trim().trim_end_matches('.').to_ascii_lowercase();
             qname == d
                 || (qname.len() > d.len()
                     && qname.ends_with(&d)
                     && qname.as_bytes()[qname.len() - d.len() - 1] == b'.')
         })
+    }
+}
+
+impl Settings {
+    /// Whether `qname` (lower case, no trailing dot) is in `[query_log] ignored`.
+    pub fn ignored(&self, qname: &str) -> bool {
+        self.query_log.ignored(qname)
     }
 }
 

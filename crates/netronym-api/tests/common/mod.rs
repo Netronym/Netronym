@@ -244,6 +244,13 @@ impl Env {
         pipeline.set_stats(
             netronym_stats::Stats::open(&config.data_dir, config.stats_settings()).unwrap(),
         );
+        let anomalies = netronym_server::anomalies::AnomalyService::open(
+            &config.data_dir,
+            &config.anomalies,
+            &config.stats_settings().query_log,
+        );
+        pipeline.set_anomalies(anomalies.clone());
+        anomalies.set_pipeline(Arc::downgrade(&pipeline));
         let http = pipeline
             .recursor()
             .http_settings(filters.store().max_size());

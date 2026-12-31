@@ -1444,6 +1444,82 @@ enabled = true
 retention_days = 90
 ```
 
+## [anomalies]
+
+Unusual activity per device. The server watches the queries of each device and reports what the
+device does that it does not usually do, with the evidence. It never blocks or changes anything.
+Reload: applies live. In a cluster the section (with its mutes) is shared; what each node
+learned and its findings are its own (`?node=` reads and changes another node's).
+
+| Kind | What it is |
+| --- | --- |
+| `rate_spike` | A device's queries in an hour far above its usual for that hour of the day (at least 300, and twice the usual), unless one domain explains it. |
+| `domain_volume` | Queries from a device to one registrable domain in an hour far above that pair's usual (at least 200, and three times the usual). |
+| `drift` | Many more new domains in a UTC day than the device usually meets (at least 20). |
+| `beacon` | A domain asked at a regular interval (30 s to an hour, low jitter) for 4 hours in a row, which the device did not do while learning. |
+| `nxdomain_storm` | In one minute, at least `nxdomain_per_minute` NXDOMAIN answers and `nxdomain_percent` of the device's queries. Reverse names (`*.arpa`) never count: a TV looking up its neighbours is not a storm. |
+| `dga` | Two or more first-seen domains in an hour whose first label looks generated (`xjwqkzpvb`, `a8f3k2j9x1`). |
+
+Each device is learned first: for `learning_days` (7) after it is first seen it only builds its
+baselines (an exponentially weighted mean and deviation per hour of the day, per domain and per
+day), and only storms can be reported. A storm needs no learning, and is reported as soon as both
+bars are met inside the minute, at most once per device per UTC hour. A window over the bar is
+not learned, so a new normal keeps being reported until you press Relearn on the device (it
+forgets the usual rate, domain volumes and new domains per day; findings stay). `sensitivity`
+sets how far over the usual is unusual (`low` 8, `normal` 6, `high` 4 times the spread, and how
+random a name must look).
+
+Findings of one device and kind (and domain) are aggregated while open: a repeat raises `count`
+and moves `last_seen`. After you acknowledge a finding the next occurrence is a new finding.
+At most 1000 findings are kept, none older than 30 days. A **mute** keeps its findings and lists
+them (`muted`), but does not count them as open and never notifies; it applies to what happens
+after it is made. A mute covers configured client names, networks and groups, optionally only
+some kinds, optionally until a time.
+
+**Privacy.** The device is the client address, or with `[query_log] anonymize_client_ip` its
+network (/24, /48), so no device address is stored then. Clients whose policy turns the query log
+off are not watched, and names in `[query_log] ignored` are left out. The watch runs on its own
+thread, independent of `[query_log] enabled` and `[statistics] enabled`; it keeps state in
+`<data_dir>/anomalies.json` (written every hour, after a change and at shutdown; a missing or
+damaged file starts fresh), which a backup holds with the history.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Watch. |
+| `sensitivity` | `low`, `normal`, `high` | `normal` | How far over the usual a window must be. |
+| `learning_days` | integer | `7` | 1 to 60. Days before a device can raise findings other than storms. |
+| `disabled_kinds` | list | `[]` | Kinds that make no finding: `rate_spike`, `domain_volume`, `drift`, `beacon`, `nxdomain_storm`, `dga`. |
+| `nxdomain_per_minute` | integer | `30` | 5 to 10000. |
+| `nxdomain_percent` | integer | `50` | 1 to 100. |
+| `ignore_domains` | list | `[]` | Registrable domains such as `apple.com`, never reported for the domain kinds. |
+| `max_devices` | integer | `1024` | 16 to 16384; the least recently seen device is forgotten first (counted). |
+
+`[[anomalies.mute]]`: `name` (unique, 1 to 64 characters), `clients` (configured client names),
+`networks` (addresses or CIDR), `groups` (at least one of these three), `kinds` (empty: every
+kind), `until` (RFC 3339; later the mute stays but no longer matches) and `comment`.
+
+Limits: names built from dictionary words and labels under 8 characters are not caught as
+random-looking; the registrable domain is the last two labels (three under `co`, `com`, `net`,
+`org`, `gov`, `ac`, `edu`, `ne`, `or` with a two-letter country code), with no Public Suffix List,
+so subdomains of hosting providers count as one domain; hours and days are UTC.
+
+```toml
+[anomalies]
+sensitivity = "normal"
+learning_days = 7
+ignore_domains = ["apple.com"]
+
+[[anomalies.mute]]
+name = "TV sweeps"
+clients = ["Living room TV"]
+kinds = ["nxdomain_storm"]
+until = "2027-01-31T00:00:00Z"
+```
+
+The web UI lists findings under Unusual activity (with Why?, Acknowledge, Mute and Relearn);
+`GET /api/v1/anomalies` and the `list_anomalies` MCP tool read them (the fields `id`, `kind`,
+`device`, `open` and `acknowledged` are stable).
+
 ## [log_export]
 
 Every logged query as one JSON object, sent to a file, an HTTP endpoint and/or syslog. Queries
@@ -1575,9 +1651,12 @@ What each sends (title, message and fields such as scope, host name, IP and MAC 
 checked every minute and a notification goes out when one appears (numbers in its text, such as
 free space, aside; a newer release is news). The messages present are remembered in
 `<data_dir>/notified-messages.json`, so a restart does not announce them again.
-Two more codes are sent when a [health check](#health_checks) changes state, not from the
-messages: `health_check_down` (a Failover target failed) and `health_check_up` (it is healthy
-again).
+Three more codes are sent by the service itself, not from the messages:
+`health_check_down` (a Failover target failed) and `health_check_up` (it is healthy again), when
+a [health check](#health_checks) changes state, and `device_anomaly` (a device shows unusual
+activity), once for the first occurrence of each unmuted finding of [`[anomalies]`](#anomalies),
+at most 10 an hour per node (the rest are counted and logged); the kind, the domain and the
+device are in its text and fields.
 
 `[notifications.templates]` words the DHCP lease notifications: `dhcp_title` (default
 `"{KIND} in DHCP scope {SCOPE_NAME}"`) and `dhcp_body` (default `"{HOST_NAME}

@@ -4,7 +4,8 @@
 //! the users and sessions (`auth.json`), the GeoIP databases and DNSBL files (`geoip/`,
 //! `dnsbl/`) and, if asked, the downloaded filter lists (`filters/`), the query log
 //! and statistics (`querylog.db`, a consistent copy; the statistics alone when only they are
-//! asked for) and the DHCP leases (`dhcp/leases.json`). Zone files named by `[[zone]]` are not
+//! asked for), the unusual activity findings and what the detectors learned (`anomalies.json`,
+//! with the query log: it names domains per device) and the DHCP leases (`dhcp/leases.json`). Zone files named by `[[zone]]` are not
 //! included: they live wherever the configuration points.
 //!
 //! A backup, a restore and an import can each take only some sections ([`Part`]): a
@@ -78,11 +79,11 @@ pub enum Part {
     Dhcp,
     /// `[http]`: the web service, single sign-on and LDAP.
     Web,
-    /// `[log]`, `[log_export]`, `[query_log]` and `[statistics]`.
+    /// `[log]`, `[log_export]`, `[query_log]`, `[statistics]` and `[anomalies]`.
     Logging,
     /// Users, roles, sessions and API tokens.
     Users,
-    /// The query log and statistics database.
+    /// The query log and statistics database, and the unusual activity state.
     History,
 }
 
@@ -156,7 +157,7 @@ impl Part {
             | "geoip" | "dnsbl" | "zone_aliases" => Part::Zones,
             "dhcp" => Part::Dhcp,
             "http" => Part::Web,
-            "log" | "log_export" | "query_log" | "statistics" => Part::Logging,
+            "log" | "log_export" | "query_log" | "statistics" | "anomalies" => Part::Logging,
             _ => Part::Server,
         })
     }
@@ -168,7 +169,7 @@ impl Part {
             "zones" | "geoip" | "dnsbl" => Part::Zones,
             "auth.json" => Part::Users,
             "filters" => Part::Filtering,
-            QUERY_LOG => Part::History,
+            QUERY_LOG | ANOMALIES => Part::History,
             "dhcp" => Part::Dhcp,
             _ => return None,
         })
@@ -249,6 +250,7 @@ pub fn content_parts(config_path: &Path, data_dir: &Path) -> Result<Vec<Part>, S
 }
 
 const QUERY_LOG: &str = "querylog.db";
+const ANOMALIES: &str = netronym_server::anomalies::STATE_FILE;
 
 /// Writes a backup of `config_path` and `data_dir` as `.tar.gz`.
 pub fn create(config_path: &Path, data_dir: &Path, opts: BackupOptions) -> Result<Vec<u8>, String> {
@@ -303,6 +305,12 @@ pub fn create(config_path: &Path, data_dir: &Path, opts: BackupOptions) -> Resul
             add(&mut tar, QUERY_LOG, &db)?;
             held.push(Part::History);
         }
+    }
+    // Findings and baselines name domains per device, like the query log.
+    let anomalies = data_dir.join(ANOMALIES);
+    if want(Part::History) && opts.query_log && anomalies.exists() {
+        add(&mut tar, ANOMALIES, &std::fs::read(&anomalies).map_err(io)?)?;
+        held.push(Part::History);
     }
     let mut dirs = Vec::new();
     if want(Part::Zones) {
@@ -362,7 +370,12 @@ fn allowed(path: &Path) -> bool {
         })
         .collect();
     match parts.as_slice() {
-        [MANIFEST] | [CONFIG] | ["auth.json"] | [QUERY_LOG] | ["dhcp", "leases.json"] => true,
+        [MANIFEST]
+        | [CONFIG]
+        | ["auth.json"]
+        | [QUERY_LOG]
+        | [ANOMALIES]
+        | ["dhcp", "leases.json"] => true,
         ["zones" | "filters" | "geoip" | "dnsbl", f] => {
             !f.contains('/') && !f.starts_with('.') && !f.is_empty()
         }
@@ -685,6 +698,7 @@ pub fn apply_pending(config_path: &Path, data_dir: &Path) -> Result<bool, String
         "dnsbl",
         "auth.json",
         QUERY_LOG,
+        ANOMALIES,
         "dhcp/leases.json",
     ] {
         let staged = pending.join(name);
@@ -855,6 +869,7 @@ mod tests {
         std::fs::write(data.join("zones/a.test.json"), "{}").unwrap();
         std::fs::write(data.join("auth.json"), "{\"version\":1}").unwrap();
         std::fs::write(data.join("dhcp/leases.json"), "{\"lan\":[]}").unwrap();
+        std::fs::write(data.join(ANOMALIES), "{\"version\":1}").unwrap();
         let stats =
             netronym_stats::Stats::open(&data, netronym_stats::Settings::default()).unwrap();
         stats.flush();
@@ -909,6 +924,11 @@ mod tests {
                 .starts_with(b"SQLite format 3")
         );
         assert!(!data2.join("querylog.db-wal").exists());
+        assert_eq!(
+            std::fs::read_to_string(data2.join(ANOMALIES)).unwrap(),
+            "{\"version\":1}",
+            "the unusual activity state comes with the history"
+        );
         assert!(!dst.path().join("netronym.toml.before-restore").exists());
 
         // The leases, which need their folder.

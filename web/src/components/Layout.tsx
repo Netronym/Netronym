@@ -1,9 +1,9 @@
-import { ActionIcon, AppShell, Burger, Group, Indicator, Menu, NavLink, ScrollArea, Text, Tooltip, useComputedColorScheme, useMantineColorScheme } from "@mantine/core";
+import { ActionIcon, AppShell, Badge, Burger, Group, Indicator, Menu, NavLink, ScrollArea, Text, Tooltip, useComputedColorScheme, useMantineColorScheme } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
   IconBan, IconBell, IconChecklist, IconHelpCircle, IconDashboard, IconDatabaseExport, IconDevices, IconListCheck, IconLogout, IconMoon, IconRoute,
   IconSearch, IconServer, IconSettings, IconShieldCheck, IconSitemap, IconSun, IconTerminal2, IconUser, IconUsersGroup,
-  IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork,
+  IconAlertTriangle, IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork,
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -11,6 +11,7 @@ import { NavLink as RouterLink, Outlet, useLocation, useNavigate } from "react-r
 import { api, BASE_PATH } from "../api/client";
 import { useAuth } from "../auth";
 import { Logo } from "./Logo";
+import { useOpenAnomalies } from "./anomalies";
 import { useMessages } from "./Messages";
 
 interface Item {
@@ -67,13 +68,21 @@ export function Layout() {
     window.location.replace(`${BASE_PATH}/login`);
   };
 
-  const link = (item: Item) => (
+  const open = useOpenAnomalies(can("logs")).data ?? 0;
+  const link = (item: Item, badge?: number) => (
     <NavLink
       key={item.to}
       component={RouterLink}
       to={item.to}
       label={item.label}
       leftSection={<item.icon size={18} stroke={1.6} />}
+      rightSection={
+        badge ? (
+          <Badge size="sm" circle color="orange" data-testid="anomalies-badge" aria-label={t("{{n}} open", { n: badge })}>
+            {badge}
+          </Badge>
+        ) : undefined
+      }
       active={location.pathname === item.to || (item.to === "/zones" && location.pathname.startsWith("/zones/"))}
       onClick={close}
     />
@@ -126,6 +135,7 @@ export function Layout() {
         <ScrollArea>
           {link({ to: "/", label: t("Dashboard"), icon: IconDashboard })}
           {can("logs") && link({ to: "/querylog", label: t("Query log"), icon: IconListSearch })}
+          {can("logs") && link({ to: "/anomalies", label: t("Unusual activity"), icon: IconAlertTriangle }, open)}
           {can("zones") && link({ to: "/zones", label: t("Zones"), icon: IconSitemap })}
           {can("filtering") && (
             <>
@@ -135,7 +145,7 @@ export function Layout() {
                   {t("Filtering")}
                 </Group>
               </Text>
-              {filtering.map(link)}
+              {filtering.map((item) => link(item))}
             </>
           )}
           <Text size="xs" fw={600} c="dimmed" tt="uppercase" px="sm" mt="md" mb={4}>
