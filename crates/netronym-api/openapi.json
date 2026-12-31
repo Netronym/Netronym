@@ -1330,6 +1330,351 @@
         ]
       }
     },
+    "/audit": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Searches the change history, newest first.",
+        "operationId": "list_changes",
+        "parameters": [
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "A pattern on the actor's name or the API token's name (`*` and `?`; without them, a\npart of the name).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Comma-separated actions: an item ending in `.` is a prefix (`zones.`), else an exact\naction or a pattern (`zones.records.*`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "description": "A pattern on what was changed (a zone, a user, a client).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "via",
+            "in": "query",
+            "description": "How it was changed: `web`, `api`, `mcp`, `cli`, `cluster`, `dns`, `file` or `startup`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only changes since this time (RFC 3339 or Unix milliseconds).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only changes before this time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many (default 100, at most 1000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Entries older than the one with this id (the previous page's `next`).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "include_sync",
+            "in": "query",
+            "description": "Entries a secondary writes when it applies the primary's changes (`cluster.sync`):\ndefault true, but false with `node=cluster`, where the primary's entry says it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name, or `cluster` for every node's entries merged (newest\nfirst, each naming its node; page with `cursor`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "With `node=cluster`: the previous page's `cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/audit/export": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Downloads the changes matching the filters (newest first, at most 100,000) as CSV or JSON\nLines. `node` is another node or `cluster`.",
+        "operationId": "export_changes",
+        "parameters": [
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "A pattern on the actor's name or the API token's name (`*` and `?`; without them, a\npart of the name).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Comma-separated actions: an item ending in `.` is a prefix (`zones.`), else an exact\naction or a pattern (`zones.records.*`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "description": "A pattern on what was changed (a zone, a user, a client).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "via",
+            "in": "query",
+            "description": "How it was changed: `web`, `api`, `mcp`, `cli`, `cluster`, `dns`, `file` or `startup`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only changes since this time (RFC 3339 or Unix milliseconds).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only changes before this time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many (default 100, at most 1000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Entries older than the one with this id (the previous page's `next`).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "include_sync",
+            "in": "query",
+            "description": "Entries a secondary writes when it applies the primary's changes (`cluster.sync`):\ndefault true, but false with `node=cluster`, where the primary's entry says it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name, or `cluster` for every node's entries merged (newest\nfirst, each naming its node; page with `cursor`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "With `node=cluster`: the previous page's `cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "`csv` (default) or `jsonl` (one JSON object per line).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/cache": {
       "get": {
         "tags": [
@@ -13233,6 +13578,59 @@
           }
         }
       },
+      "Actor": {
+        "type": "object",
+        "description": "Who changed something, and how.",
+        "required": [
+          "kind",
+          "name",
+          "via"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ActorKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "The user name; the operating system user for the command line; the node for the cluster;\nthe key for a DNS UPDATE; the file for a file; empty for the server."
+          },
+          "origin_node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The secondary that forwarded the request."
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The API token's name, when one was used."
+          },
+          "via": {
+            "$ref": "#/components/schemas/Via"
+          }
+        }
+      },
+      "ActorKind": {
+        "type": "string",
+        "description": "Who made a change.",
+        "enum": [
+          "user",
+          "cli",
+          "cluster",
+          "dns_update",
+          "file",
+          "system"
+        ]
+      },
       "AdminSession": {
         "allOf": [
           {
@@ -13654,6 +14052,43 @@
           }
         }
       },
+      "AuditPage": {
+        "type": "object",
+        "description": "A page of the change history, newest first.",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `node=cluster`: continue with `cursor=<cursor>`."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Entry"
+            }
+          },
+          "next": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Continue with `before=<next>`."
+          },
+          "unreachable_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Nodes that did not answer."
+          }
+        }
+      },
       "BackupSections": {
         "type": "object",
         "required": [
@@ -13929,6 +14364,171 @@
             "description": "What uses it."
           }
         }
+      },
+      "Change": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "ops",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "settings"
+                ]
+              },
+              "ops": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Op"
+                }
+              },
+              "truncated": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ops",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "filtering"
+                ]
+              },
+              "ops": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Op"
+                }
+              },
+              "truncated": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ops",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "users"
+                ]
+              },
+              "ops": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Op"
+                }
+              },
+              "truncated": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A zone's kind, state and options; created: no `old`, deleted: no `new`.",
+            "required": [
+              "zone",
+              "ops",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "zone_state"
+                ]
+              },
+              "ops": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Op"
+                }
+              },
+              "truncated": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "zone": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Record lines (master file text) a zone gained and lost.",
+            "required": [
+              "zone",
+              "added",
+              "removed",
+              "kind"
+            ],
+            "properties": {
+              "added": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "zone"
+                ]
+              },
+              "removed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "truncated": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "zone": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "note"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "What a request changed."
       },
       "ChannelConfig": {
         "type": "object",
@@ -15199,6 +15799,61 @@
           }
         },
         "additionalProperties": false
+      },
+      "Entry": {
+        "type": "object",
+        "description": "One recorded change.",
+        "required": [
+          "id",
+          "uid",
+          "time_ms",
+          "actor",
+          "action",
+          "target",
+          "changes",
+          "details"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`zones.records.add`, `settings.update`, ..."
+          },
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            }
+          },
+          "details": {
+            "type": "object",
+            "description": "The masked request body (`request`), the MCP `tool`, the response `status`, ..."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node that recorded it (set when read)."
+          },
+          "target": {
+            "type": "string"
+          },
+          "time_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix milliseconds."
+          },
+          "uid": {
+            "type": "string"
+          }
+        }
       },
       "ErrorBody": {
         "type": "object",
@@ -17322,6 +17977,53 @@
           }
         },
         "additionalProperties": false
+      },
+      "Op": {
+        "type": "object",
+        "description": "One difference.",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Items an array of plain values gained."
+          },
+          "new": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "old": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "description": "`forwarding.upstreams`, `filtering.client[laptop].groups`, `users.alice.password`."
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Items an array of plain values lost."
+          },
+          "reordered": {
+            "type": "boolean",
+            "description": "The same items in another order."
+          },
+          "secret": {
+            "type": "boolean",
+            "description": "A secret changed (the values are `********`)."
+          }
+        }
       },
       "OpnsenseDhcp": {
         "type": "string",
@@ -21642,6 +22344,20 @@
         },
         "additionalProperties": false
       },
+      "Via": {
+        "type": "string",
+        "description": "How a change was made.",
+        "enum": [
+          "web",
+          "api",
+          "mcp",
+          "cli",
+          "cluster",
+          "dns",
+          "file",
+          "startup"
+        ]
+      },
       "ViewNode": {
         "type": "object",
         "description": "A node whose dashboard and query log can be shown.",
@@ -22143,6 +22859,10 @@
     {
       "name": "anomalies",
       "description": "Unusual activity per device: findings with their evidence, acknowledging, relearning and mutes"
+    },
+    {
+      "name": "audit",
+      "description": "Change history: who changed what and when, with the difference"
     }
   ]
 }

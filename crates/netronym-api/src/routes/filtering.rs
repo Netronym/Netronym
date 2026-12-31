@@ -97,7 +97,7 @@ async fn edit<T: Send + 'static>(
     change: impl FnOnce(&mut FilteringSection) -> Result<T, EditError> + Send + 'static,
 ) -> ApiResult<(FilteringSection, T)> {
     let reloader = server.reloader.clone();
-    tokio::task::spawn_blocking(move || reloader.edit_filtering(change))
+    netronym_server::audit::spawn_blocking(move || reloader.edit_filtering(change))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::from)
@@ -111,7 +111,7 @@ async fn edit_then<T: Send + 'static>(
     committed: impl FnOnce(&T) + Send + 'static,
 ) -> ApiResult<(FilteringSection, T)> {
     let reloader = server.reloader.clone();
-    tokio::task::spawn_blocking(move || reloader.edit_filtering_then(change, committed))
+    netronym_server::audit::spawn_blocking(move || reloader.edit_filtering_then(change, committed))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::from)
@@ -1882,7 +1882,7 @@ async fn runtime_clients(
         let since = netronym_stats::now_ms() - 7 * 86_400_000;
         let limit = u32::try_from(netronym_server::clients::MAX_SEEN).unwrap_or(u32::MAX);
         if let Ok(Ok(rows)) =
-            tokio::task::spawn_blocking(move || st.client_activity(since, limit)).await
+            netronym_server::audit::spawn_blocking(move || st.client_activity(since, limit)).await
         {
             let known: std::collections::HashSet<std::net::IpAddr> =
                 list.iter().map(|c| c.ip).collect();

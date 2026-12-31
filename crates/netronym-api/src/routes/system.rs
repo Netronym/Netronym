@@ -376,7 +376,7 @@ async fn tls_status(
 ) -> ApiResult<Json<Vec<CertificateStatus>>> {
     auth.require(Section::Settings, Access::View)?;
     let server = s.server()?.clone();
-    let out = tokio::task::spawn_blocking(move || certificates(&server))
+    let out = netronym_server::audit::spawn_blocking(move || certificates(&server))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(Json(out))
@@ -421,7 +421,7 @@ fn addrs(v: &[SocketAddr]) -> Vec<String> {
 async fn system(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<SystemStatus>> {
     auth.require(Section::Dashboard, Access::View)?;
     let server = s.server()?.clone();
-    let out = tokio::task::spawn_blocking(move || {
+    let out = netronym_server::audit::spawn_blocking(move || {
         let c = server.reloader.config();
         let dir = &server.data_dir;
         let zones = server
@@ -495,7 +495,7 @@ async fn diagnose(
         )
     })?;
     let config = s.server()?.reloader.path().to_path_buf();
-    let text = tokio::task::spawn_blocking(move || tools.diagnose(&config, q.logs))
+    let text = netronym_server::audit::spawn_blocking(move || tools.diagnose(&config, q.logs))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok((
@@ -852,7 +852,7 @@ async fn messages(
 ) -> ApiResult<Json<Vec<ServerMessage>>> {
     auth.require(Section::Dashboard, Access::View)?;
     let server = s.server()?.clone();
-    let out = tokio::task::spawn_blocking(move || collect(&server))
+    let out = netronym_server::audit::spawn_blocking(move || collect(&server))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(Json(out))

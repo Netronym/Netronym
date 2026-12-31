@@ -86,6 +86,44 @@ pub fn request_token(headers: &HeaderMap) -> Option<&str> {
 /// An authenticated request; rejects with 401 otherwise.
 pub struct Auth(pub Principal);
 
+/// Tells the change context of this request (if the request opened one) who acts.
+fn note(parts: &Parts, actor: netronym_server::audit::Actor) {
+    if let Some(ctx) = parts
+        .extensions
+        .get::<Arc<netronym_server::audit::Context>>()
+    {
+        ctx.set_actor(actor);
+    }
+}
+
+/// The header's value, when it is text.
+fn header_text<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
+    parts.headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// The user a request acts as, for the change history.
+fn user_actor(
+    p: &Principal,
+    parts: &Parts,
+    address: Option<IpAddr>,
+    via: netronym_server::audit::Via,
+) -> netronym_server::audit::Actor {
+    use netronym_server::audit::{Actor, ActorKind, Via};
+    let mut actor = Actor::new(ActorKind::User, p.username.clone(), via);
+    actor.token = p.token_name.clone();
+    actor.address = address;
+    if let Some(tool) = parts.extensions.get::<crate::audit::McpTool>() {
+        actor.via = Via::Mcp;
+        if let Some(ctx) = parts
+            .extensions
+            .get::<Arc<netronym_server::audit::Context>>()
+        {
+            ctx.set_detail("tool", serde_json::Value::String(tool.0.clone()));
+        }
+    }
+    actor
+}
+
 impl FromRequestParts<Arc<ApiState>> for Auth {
     type Rejection = ApiError;
 
@@ -114,28 +152,55 @@ impl FromRequestParts<Arc<ApiState>> for Auth {
             if !ok {
                 return Err(ApiError::unauthorized("wrong or missing cluster token"));
             }
-            return state
+            let principal = state
                 .auth
                 .cluster_principal(user)
-                .map(Auth)
-                .ok_or_else(|| ApiError::unauthorized(format!("no user {user} on this node")));
+                .ok_or_else(|| ApiError::unauthorized(format!("no user {user} on this node")))?;
+            // These headers are believed only here, after the cluster token matched.
+            use netronym_server::audit::Via;
+            let via = match header_text(parts, crate::cluster::VIA_HEADER) {
+                Some("web") => Via::Web,
+                Some("mcp") => Via::Mcp,
+                Some("cli") => Via::Cli,
+                _ => Via::Api,
+            };
+            let address = header_text(parts, crate::cluster::ADDRESS_HEADER)
+                .and_then(|a| a.parse::<IpAddr>().ok());
+            let mut actor = user_actor(&principal, parts, address, via);
+            actor.origin_node = header_text(parts, crate::cluster::ORIGIN_HEADER)
+                .and_then(netronym_server::audit::sanitize_name);
+            note(parts, actor);
+            return Ok(Auth(principal));
         }
         let token = request_token(&parts.headers)
             .ok_or_else(|| ApiError::unauthorized("log in or send an API token"))?;
         if token.starts_with("nrcli_")
             && let Some(p) = state.cli_principal(token, ip)
         {
+            use netronym_server::audit::{Actor, ActorKind, Via};
+            // The command line's own word for who runs it; believed only with its token.
+            let who = header_text(parts, crate::CLI_USER_HEADER)
+                .and_then(netronym_server::audit::sanitize_name)
+                .unwrap_or_else(|| "netronymd".into());
+            let mut actor = Actor::new(ActorKind::Cli, who, Via::Cli);
+            actor.address = Some(ip);
+            note(parts, actor);
             return Ok(Auth(p));
         }
         let ua = parts
             .headers
             .get(header::USER_AGENT)
             .and_then(|v| v.to_str().ok());
-        state
+        let principal = state
             .auth
             .authenticate(token, ip, ua)
-            .map(Auth)
-            .ok_or_else(|| ApiError::unauthorized("the session ended or the token is invalid"))
+            .ok_or_else(|| ApiError::unauthorized("the session ended or the token is invalid"))?;
+        let via = match principal.kind {
+            store::SessionKind::Login => netronym_server::audit::Via::Web,
+            store::SessionKind::Api => netronym_server::audit::Via::Api,
+        };
+        note(parts, user_actor(&principal, parts, Some(ip), via));
+        Ok(Auth(principal))
     }
 }
 

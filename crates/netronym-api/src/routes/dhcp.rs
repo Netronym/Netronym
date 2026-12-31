@@ -240,9 +240,10 @@ async fn delete_lease(
         .dhcp
         .clone()
         .ok_or_else(|| ApiError::not_found("DHCP is not running"))?;
-    let gone = tokio::task::spawn_blocking(move || dhcp.remove_lease(&l.scope, &l.client_id))
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let gone =
+        netronym_server::audit::spawn_blocking(move || dhcp.remove_lease(&l.scope, &l.client_id))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?;
     if !gone {
         return Err(ApiError::not_found("no such lease"));
     }

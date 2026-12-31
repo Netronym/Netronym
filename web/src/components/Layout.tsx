@@ -3,7 +3,7 @@ import { useDisclosure } from "@mantine/hooks";
 import {
   IconBan, IconBell, IconChecklist, IconHelpCircle, IconDashboard, IconDatabaseExport, IconDevices, IconListCheck, IconLogout, IconMoon, IconRoute,
   IconSearch, IconServer, IconSettings, IconShieldCheck, IconSitemap, IconSun, IconTerminal2, IconUser, IconUsersGroup,
-  IconAlertTriangle, IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork,
+  IconAlertTriangle, IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork, IconHistory,
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -172,6 +172,7 @@ export function Layout() {
               {link({ to: "/admin/users", label: t("Users"), icon: IconUsers })}
               {link({ to: "/admin/roles", label: t("Roles"), icon: IconKey })}
               {link({ to: "/admin/sessions", label: t("Sessions"), icon: IconPlugConnected })}
+              {link({ to: "/admin/audit", label: t("Change history"), icon: IconHistory })}
               {link({ to: "/admin/cluster", label: t("Cluster"), icon: IconTopologyStar3 })}
             </>
           )}

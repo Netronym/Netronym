@@ -31,6 +31,7 @@ import { UsersPage } from "./pages/admin/UsersPage";
 import { RolesPage } from "./pages/admin/RolesPage";
 import { SessionsPage } from "./pages/admin/SessionsPage";
 import { ClusterPage } from "./pages/admin/ClusterPage";
+import { AuditPage } from "./pages/admin/AuditPage";
 
 /** Where a login goes back to: the page the user was sent away from. */
 function returnTo(state: unknown): string {
@@ -91,6 +92,7 @@ export function App() {
         <Route path="admin/users" element={<UsersPage />} />
         <Route path="admin/roles" element={<RolesPage />} />
         <Route path="admin/sessions" element={<SessionsPage />} />
+        <Route path="admin/audit" element={<AuditPage />} />
         <Route path="admin/cluster" element={<ClusterPage />} />
         <Route path="account" element={<AccountPage />} />
         <Route path="login" element={<Navigate to={returnTo(location.state)} replace />} />

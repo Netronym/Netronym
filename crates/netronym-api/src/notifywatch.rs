@@ -32,7 +32,8 @@ pub fn spawn(server: Server) -> tokio::task::JoinHandle<()> {
         loop {
             tick.tick().await;
             let s = server.clone();
-            let Ok(messages) = tokio::task::spawn_blocking(move || collect(&s)).await else {
+            let Ok(messages) = netronym_server::audit::spawn_blocking(move || collect(&s)).await
+            else {
                 continue;
             };
             let current: Vec<(String, String)> = messages

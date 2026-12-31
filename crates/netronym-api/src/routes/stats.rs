@@ -53,7 +53,7 @@ async fn client_activity(
         None => netronym_stats::now_ms() - 86_400_000,
     };
     let limit = q.limit.unwrap_or(1000);
-    let rows = tokio::task::spawn_blocking(move || st.client_activity(since, limit))
+    let rows = netronym_server::audit::spawn_blocking(move || st.client_activity(since, limit))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::internal)?;
@@ -71,7 +71,7 @@ pub struct ExportQuery {
     format: Option<String>,
 }
 
-fn csv_field(s: &str) -> String {
+pub(crate) fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
@@ -137,7 +137,7 @@ async fn export_query_log(
         }
     };
     let st = stats(&s)?;
-    let rows = tokio::task::spawn_blocking(move || st.export(&q, EXPORT_MAX))
+    let rows = netronym_server::audit::spawn_blocking(move || st.export(&q, EXPORT_MAX))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::bad_request)?;
@@ -196,7 +196,7 @@ pub struct SummaryQuery {
     node: Option<String>,
 }
 
-fn parse_time(s: &str) -> ApiResult<i64> {
+pub(crate) fn parse_time(s: &str) -> ApiResult<i64> {
     if let Ok(ms) = s.parse::<i64>() {
         return Ok(ms);
     }
@@ -265,7 +265,7 @@ async fn local_summary(s: &ApiState, q: &SummaryQuery, top: usize) -> ApiResult<
         )),
         None => None,
     };
-    let sum = tokio::task::spawn_blocking(move || match range {
+    let sum = netronym_server::audit::spawn_blocking(move || match range {
         Some((since, until)) => st.summary_between(since, until, top),
         None => st.summary_with(span, top),
     })
@@ -282,7 +282,7 @@ async fn local_summary(s: &ApiState, q: &SummaryQuery, top: usize) -> ApiResult<
 async fn clear_stats(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<StatusCode> {
     auth.require(Section::Dashboard, Access::Delete)?;
     let st = stats(&s)?;
-    tokio::task::spawn_blocking(move || st.clear_stats())
+    netronym_server::audit::spawn_blocking(move || st.clear_stats())
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     tracing::info!(user = %auth.0.username, "statistics cleared");
@@ -369,7 +369,7 @@ async fn query_log(
 
 async fn local_search(s: &ApiState, q: Search) -> ApiResult<Page> {
     let st = stats(s)?;
-    tokio::task::spawn_blocking(move || st.search(&q))
+    netronym_server::audit::spawn_blocking(move || st.search(&q))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::bad_request)
@@ -394,7 +394,7 @@ pub struct NodeView {
 async fn clear_query_log(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<StatusCode> {
     auth.require(Section::Logs, Access::Delete)?;
     let st = stats(&s)?;
-    tokio::task::spawn_blocking(move || st.clear_log())
+    netronym_server::audit::spawn_blocking(move || st.clear_log())
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     tracing::info!(user = %auth.0.username, "query log cleared");

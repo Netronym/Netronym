@@ -1952,6 +1952,7 @@ dependencies = [
  "nix",
  "quinn",
  "rcgen",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",

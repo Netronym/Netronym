@@ -73,8 +73,12 @@ impl Client {
         }
         let body = match body {
             Some(b) => {
-                req = req.header(header::CONTENT_TYPE, "application/json");
-                Body::from(b.to_string())
+                let text = b.to_string();
+                // As a real client sends it.
+                req = req
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::CONTENT_LENGTH, text.len());
+                Body::from(text)
             }
             None => Body::empty(),
         };

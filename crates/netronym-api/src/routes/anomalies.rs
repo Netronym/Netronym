@@ -621,7 +621,7 @@ async fn add_mute(
     mute.validate().map_err(ApiError::bad_request)?;
     let name = mute.name.clone();
     let s2 = s.clone();
-    let list = tokio::task::spawn_blocking(move || {
+    let list = netronym_server::audit::spawn_blocking(move || {
         edit_mutes(&s2, |list| {
             if list.iter().any(|m| m.name.eq_ignore_ascii_case(&mute.name)) {
                 return Err(ApiError::new(
@@ -654,7 +654,7 @@ async fn delete_mute(
     auth.require(Section::Settings, Access::Modify)?;
     let wanted = name.clone();
     let s2 = s.clone();
-    tokio::task::spawn_blocking(move || {
+    netronym_server::audit::spawn_blocking(move || {
         edit_mutes(&s2, |list| {
             let before = list.len();
             list.retain(|m| !m.name.eq_ignore_ascii_case(wanted.trim()));

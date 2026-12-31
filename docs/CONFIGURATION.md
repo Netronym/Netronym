@@ -1506,6 +1506,101 @@ enabled = true
 retention_days = 90
 ```
 
+## [audit]
+
+The change history: who changed what and when, with the difference. Every successful request
+that changes something writes one entry, and so do changes made without a request (a reload, a
+file edited by hand, the command line). Entries live in `<data_dir>/audit.db` (SQLite); nothing
+edits or deletes them, only retention removes the oldest. Reload: applies live. In a cluster the
+section is shared.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Record changes. A change to `[audit]` itself is always recorded, even the one that turns it off. |
+| `retention_days` | integer | `365` | Entries older than this are deleted; `0` keeps them until `max_entries` is reached. |
+| `max_entries` | integer | `100000` | 100 to 10000000; the oldest entries go beyond this. |
+| `dns_updates` | boolean | `false` | Also record each applied DNS UPDATE message (RFC 2136): the TSIG key (or `unsigned`), the sender's address and the record difference. |
+
+**What is recorded.** An entry names when, the actor (a user, with the API token's name when one
+was used; the command line with the operating system user; a cluster node; a DNS UPDATE key; a
+file edited outside the server; the server itself), how (`web`, `api`, `mcp`, `cli`, `cluster`,
+`dns`, `file`, `startup`), the client address, the action (`zones.records.add`), the target, and
+the differences the request caused:
+
+| Change | What the entry holds |
+| --- | --- |
+| Settings, GeoIP and DNSBL settings, health checks, zone aliases, DHCP scopes, anomaly mutes, TSIG keys | Settings differences, path by path (`cache.maximum_entries`, before and after). |
+| Filtering: clients, groups, lists, rules, rewrites, services, global settings | Filtering differences; arrays of plain values (custom rules, a client's groups) show what was added and removed. |
+| Zone records | The record lines added and removed (master file text); the serial and DNSSEC records are left out. |
+| Zone creation, options, disabling, DNSSEC state, conversion, deletion | The zone's kind, state and options, before and after. |
+| Users, roles, zone access, API tokens, passwords, two-factor login | Differences of the users view; a password or second factor shows as changed, never its value. |
+| Pauses, acknowledgements, DNSSEC actions, cluster actions | The action, its target and the masked request body (`details.request`). |
+| Cache flush, clearing logs, restart, list refresh | The action and its target. |
+| Backups | `backup.download`, `backup.restore_staged`, `backup.applied` and the differences a restore made (`backup.restored`). |
+| Logins | `session.login` (password, LDAP, single sign-on, after the second factor). |
+| MCP tools | Normal entries, via `mcp`, with `details.tool`. |
+
+A difference over 64 KiB is cut with a count of what was left out; a value over 16 KiB shows as
+`(too large to show)`; at most 500 record lines per side.
+
+A change that was made is recorded even when the request then failed (the entry's
+`details.status` is the error status) or was cut off (`aborted`: the client went away while the
+work still ran). The masked request body is kept only for a JSON body announced as 64 KiB or
+less.
+
+**What is never recorded:** logouts, failed logins (the server log and the login throttle cover
+them), requests that failed without changing anything, previews and tests, reads (a backup download is the exception),
+zone transfers and refreshes into secondary zones, record expiry, DNSSEC timers and re-signing,
+filter list downloads, pause and session expiry, statistics.
+
+**Secrets are never stored.** Every secret the settings API hides (`proxy.password`, TSIG
+secrets, notification channel tokens and headers, LDAP and OIDC secrets, cookie secrets, health
+check URL credentials, log export headers), the users' password hashes, second factors and token
+hashes are compared before anything is written and recorded only as *changed*: both sides
+read `********` and the difference carries `secret: true`. Request bodies are masked by key name
+(`password`, `secret`, `token`, `totp`, `private`, `pem`, `key`, `code`).
+
+**Reading it.** Administration → Change history in the web UI (filters for who, kind of change,
+target and period; each row expands to the difference; a History button on every zone page;
+CSV and JSON Lines export), `GET /api/v1/audit` and `GET /api/v1/audit/export?format=csv|jsonl`
+(filters `actor`, `action` (a list: `zones.` is a prefix, `zones.records.*` a pattern), `target`,
+`via`, `since`, `until`, `limit`, `before`, `node`), and the `list_changes` MCP tool. All need
+Administration: View. In a cluster, each node records the changes it applied: a change made on a
+secondary is applied on the primary, which records it with the secondary as `origin_node` and the
+user's own address; a secondary also records what a sync applied (`cluster.sync`). `?node=NAME`
+reads another node's history; `?node=cluster` merges every node's entries, newest first, without
+the `cluster.sync` duplicates (`include_sync=true` shows them). Nothing is replicated. Entries
+are ordered by time (then id), so entries a restore or a merge added later still sort by when
+they happened, and retention removes the oldest by time. The export streams (at most 100,000
+entries) and ends when a page adds nothing, so an unreachable node cannot stall it.
+
+**Every entry is also one line in the server log** (target `netronym::audit`: who, how, action
+and target, without the difference), so the history can be shipped off the machine with the
+log; the file alone cannot prove it was not edited (see [SECURITY.md](SECURITY.md)).
+
+**Backups.** The History section of a backup holds a consistent copy of `audit.db`. A restore
+adds the backup's entries to this server's (an entry it already has stays once) and never rolls
+the history back; the restore itself is recorded.
+
+**Changes made outside the server.** The history keeps the last settings and users it saw
+(secrets hidden). When the server starts, on SIGHUP and when `auth.json` changes on disk, a
+difference is recorded as `settings.changed_outside`, `settings.reload` or `users.changed_outside`
+(actor: the file), or as `backup.restored` right after a staged restore was applied. A hand
+edit still waiting when a settings or filtering edit is made through the server is recorded first,
+as its own entry, so the edit never takes it over. A secret
+changed in `netronym.toml` outside the server is not noticed (the history keeps `********`); one
+changed in `auth.json` is. `netronymd zone` commands that write record their own entry (actor:
+the operating system user, `$SUDO_USER` first) with the record difference; `netronymd import-*`
+record one summary entry. `netronymd` commands that talk to the running server (`filter`,
+`cache`, `querylog clear`) are attributed to that operating system user.
+
+```toml
+[audit]
+retention_days = 730
+max_entries = 500000
+dns_updates = true
+```
+
 ## [anomalies]
 
 Unusual activity per device. The server watches the queries of each device and reports what the

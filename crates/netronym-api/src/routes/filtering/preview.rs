@@ -269,11 +269,12 @@ pub(super) async fn preview(
     change.precheck(server)?;
 
     let reloader = server.reloader.clone();
-    let (candidate, rename) =
-        tokio::task::spawn_blocking(move || reloader.preview_filtering(|f| change.apply(f)))
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
-            .map_err(ApiError::from)?;
+    let (candidate, rename) = netronym_server::audit::spawn_blocking(move || {
+        reloader.preview_filtering(|f| change.apply(f))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(ApiError::from)?;
 
     let hours = req.hours.unwrap_or(DEFAULT_HOURS).clamp(1, 168);
     let until = Timestamp::now();
@@ -355,7 +356,7 @@ async fn list_texts(
             ListNeed::Stored => {
                 let store = server.filters.store();
                 let url = l.url.clone();
-                tokio::task::spawn_blocking(move || store.stored_text(id, &url))
+                netronym_server::audit::spawn_blocking(move || store.stored_text(id, &url))
                     .await
                     .map_err(|e| ApiError::internal(e.to_string()))?
             }

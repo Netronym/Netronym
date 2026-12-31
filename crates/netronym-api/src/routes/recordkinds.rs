@@ -149,9 +149,10 @@ async fn edit_section_if(
     let server = s.server()?;
     let reloader = server.reloader.clone();
     let patch = serde_json::json!({ key: value });
-    let (_, report) = tokio::task::spawn_blocking(move || reloader.edit_settings_if(&patch, guard))
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))??;
+    let (_, report) =
+        netronym_server::audit::spawn_blocking(move || reloader.edit_settings_if(&patch, guard))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))??;
     server.record_types.settle().await;
     Ok(report)
 }

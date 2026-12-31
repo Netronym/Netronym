@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod anomalies;
+pub mod audit;
 pub mod cache;
 pub mod cluster;
 pub mod dhcp;

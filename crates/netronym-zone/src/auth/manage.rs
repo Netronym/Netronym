@@ -671,6 +671,53 @@ impl AuthZones {
         Ok(())
     }
 
+    /// Adds what a change does to the zone to the capture: the records as master file lines,
+    /// leaving out the DNSSEC records the server maintains.
+    fn capture_changes(&mut self, zone: &Name, deleted: &Changes, added: &Changes) {
+        let (mut deleted, mut added) = (deleted.clone(), added.clone());
+        net_changes(&mut deleted, &mut added);
+        let lines = |changes: Changes| -> Vec<String> {
+            changes
+                .into_iter()
+                .filter(|(r, _)| {
+                    !matches!(
+                        r.rtype,
+                        Rtype::RRSIG
+                            | Rtype::NSEC
+                            | Rtype::NSEC3
+                            | Rtype::NSEC3PARAM
+                            | Rtype::ZONEMD
+                    )
+                })
+                .map(|(r, i)| {
+                    if i.disabled {
+                        format!("{r} ; disabled")
+                    } else {
+                        r.to_string()
+                    }
+                })
+                .collect()
+        };
+        let (added, removed) = (lines(added), lines(deleted));
+        if added.is_empty() && removed.is_empty() {
+            return;
+        }
+        let Some(capture) = self.capture.as_mut() else {
+            return;
+        };
+        match capture.iter_mut().find(|c| c.zone == *zone) {
+            Some(c) => {
+                c.added.extend(added);
+                c.removed.extend(removed);
+            }
+            None => capture.push(super::Captured {
+                zone: zone.clone(),
+                added,
+                removed,
+            }),
+        }
+    }
+
     /// Commits a change and increments the serial, preceded in zones signed here by an update of
     /// the DNSSEC records for everything the change touched.
     pub(super) fn commit(
@@ -679,6 +726,9 @@ impl AuthZones {
         mut deleted: Changes,
         mut added: Changes,
     ) -> Result<(), ZoneError> {
+        if self.capture.is_some() {
+            self.capture_changes(zone, &deleted, &added);
+        }
         if self.signs(zone) {
             let mut touched: Vec<(Name, Rtype)> = Vec::new();
             for (r, _) in deleted.iter().chain(&added) {

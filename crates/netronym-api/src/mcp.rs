@@ -281,6 +281,45 @@ static TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "list_changes",
+        title: "Change history",
+        description: "Who changed what and when, newest first, with the difference: settings, filtering, zones and records, users and roles. Secrets are never shown, only that they changed.",
+        section: Section::Administration,
+        access: Access::View,
+        read_only: true,
+        destructive: false,
+        schema: || {
+            schema(
+                json!({
+                    "actor": {"type": "string", "description": "Who: a user or API token name, or a pattern with * and ?"},
+                    "action": {"type": "string", "description": "What, comma-separated: a prefix ending in a dot (zones.), an exact action or a pattern (zones.records.*)"},
+                    "target": {"type": "string", "description": "What was changed: a zone, user or client, or a pattern"},
+                    "since": {"type": "string", "description": "Only changes since this time (RFC 3339 or Unix milliseconds)"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Default 25"},
+                    "node": node_prop(),
+                }),
+                &[],
+            )
+        },
+        plan: |a| {
+            let limit = int(a, "limit")?.unwrap_or(25).clamp(1, 100);
+            Ok(vec![(
+                "",
+                ApiCall::get(format!(
+                    "/audit{}",
+                    query(&[
+                        ("actor", text(a, "actor")),
+                        ("action", text(a, "action")),
+                        ("target", text(a, "target")),
+                        ("since", text(a, "since")),
+                        ("limit", Some(limit.to_string())),
+                        ("node", text(a, "node")),
+                    ])
+                )),
+            )])
+        },
+    },
+    Tool {
         name: "check_domain",
         title: "Check a domain",
         description: "Whether a name is blocked or allowed for a client and why: the client, group, matching rules and their lists, blocked service, rewrite.",
@@ -772,7 +811,7 @@ impl Caller {
 }
 
 /// Makes `call` through the API router; returns the status and the decoded body.
-async fn api(state: &ApiState, caller: &Caller, call: &ApiCall) -> (StatusCode, Value) {
+async fn api(state: &ApiState, caller: &Caller, call: &ApiCall, tool: &str) -> (StatusCode, Value) {
     let Some(router) = state.router.get().cloned() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -796,6 +835,8 @@ async fn api(state: &ApiState, caller: &Caller, call: &ApiCall) -> (StatusCode, 
         return (StatusCode::BAD_REQUEST, json!("invalid request"));
     };
     req.extensions_mut().insert(ConnectInfo(caller.peer));
+    req.extensions_mut()
+        .insert(crate::audit::McpTool(tool.to_string()));
     let Ok(resp) = router.oneshot(req).await;
     let status = resp.status();
     let bytes = match axum::body::to_bytes(resp.into_body(), 16 << 20).await {
@@ -848,7 +889,7 @@ async fn call_tool(
     let mut out = Map::new();
     let mut failed = None;
     for (key, call) in &plan {
-        let (status, body) = api(state, caller, call).await;
+        let (status, body) = api(state, caller, call, name).await;
         if status.is_success() {
             if single {
                 return Ok(tool_result(if body.is_null() {

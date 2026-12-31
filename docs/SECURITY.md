@@ -104,12 +104,42 @@ The defaults:
 - **Offline user changes:** `netronymd user` edits `auth.json` directly, for a lost
   administrator password; a running server rereads the file within five seconds.
 
+## Change history
+
+Every change to settings, filtering, zones, users and tokens is recorded with who made it, how,
+from where and the difference (see [CONFIGURATION.md](CONFIGURATION.md#audit)).
+
+- **Who may read it:** Administration: View (built-in Administrators, or a custom role given
+  it). Nothing writes to the history through the API.
+- **No secrets.** Settings secrets, password hashes, second factors and token hashes are
+  recorded only as *changed*; request bodies are masked by key name. `audit.db` holds none.
+- **Not tamper-proof.** Whoever can edit `<data_dir>/audit.db` (root, or the server's user) can
+  rewrite it; there is no hash chain, because without an anchor off the machine it would prove
+  nothing. A trigger refuses updates to entries, so edits go around the application, not
+  through it. Each entry is also a line in the server log (`netronym::audit`, without the
+  difference): ship the log (journald, `[log] dir`) to another machine for a copy that the
+  server's user cannot change.
+- **Forwarded requests.** A secondary forwards a change to the primary with the user's address,
+  how they connected and its own name in headers (`x-netronym-cluster-origin`, `-via`,
+  `-address`). The primary believes them only when the request carries the cluster token, as
+  it already does for the user's name; a request without it cannot name another origin or
+  address.
+- **The command line.** `netronymd` names the operating system user in `x-netronym-cli-user`.
+  It is believed only with `cli.token` from a loopback address (the token is readable by the
+  server's user and root), and says what the local command line claims; anyone able to read the
+  token could claim another name.
+- **What it cannot see:** changes made by editing files while the server is stopped are noticed
+  at the next start as a difference, without an author; a secret changed by hand in
+  `netronym.toml` shows no difference.
+
 ## Secrets on disk
 
 - These are written mode 0600: `auth.json`, `cli.token`, the zone store (which holds DNSSEC private keys),
   `cluster.json`, `cluster-dnssec-keys.json` (a secondary's copy of the cluster's DNSSEC keys,
   fetched over the pinned cluster channel with the cluster token), and the web and block-page
   keys.
+- `audit.db` (the change history) holds no secrets; it is written with the server's umask, like the
+  other data files.
 - The systemd unit sets `UMask=0027` and runs as the `netronym` user.
 - The minimal container image runs as uid 8053, with nothing in it but `netronymd`.
 

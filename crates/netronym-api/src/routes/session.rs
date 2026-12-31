@@ -348,6 +348,13 @@ async fn setup(
         .create_first_admin(&req.username, req.display_name.as_deref(), &req.password)?;
     tracing::info!(username = %req.username.to_lowercase(), from = %ip, "first administrator created");
     let user = req.username.trim().to_lowercase();
+    if let Some(ctx) = netronym_server::audit::current() {
+        use netronym_server::audit::{Actor, ActorKind, Via};
+        let mut actor = Actor::new(ActorKind::User, user.clone(), Via::Web);
+        actor.address = Some(ip);
+        ctx.set_actor(actor);
+        ctx.set_target(&user);
+    }
     start_session(&s, &user, ip, &headers, true, secure)
 }
 
@@ -515,7 +522,7 @@ pub(crate) async fn verify_login(
             let auth = s.auth.clone();
             let (u, p) = (username.to_string(), password.to_string());
             // Argon2 takes tens of milliseconds: off the async workers.
-            tokio::task::spawn_blocking(move || auth.check_password(&u, &p))
+            netronym_server::audit::spawn_blocking(move || auth.check_password(&u, &p))
                 .await
                 .map_err(|e| ApiError::internal(e.to_string()))?
         }
@@ -624,7 +631,7 @@ async fn change_password(
 ) -> ApiResult<StatusCode> {
     let store = s.auth.clone();
     let p = auth.0;
-    tokio::task::spawn_blocking(move || {
+    netronym_server::audit::spawn_blocking(move || {
         store.change_password(
             &p.username,
             &req.current_password,
@@ -843,7 +850,7 @@ async fn totp_disable(
 ) -> ApiResult<StatusCode> {
     let store = s.auth.clone();
     let user = auth.0.username.clone();
-    tokio::task::spawn_blocking(move || store.totp_disable(&user, &req.password))
+    netronym_server::audit::spawn_blocking(move || store.totp_disable(&user, &req.password))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))??;
     tracing::info!(username = %auth.0.username, "two-factor authentication turned off");
@@ -872,7 +879,7 @@ async fn update_profile(
 ) -> ApiResult<Json<SessionInfo>> {
     let store = s.auth.clone();
     let name = auth.0.username.clone();
-    tokio::task::spawn_blocking(move || {
+    netronym_server::audit::spawn_blocking(move || {
         store.update_user(
             &name,
             crate::auth::store::UserChanges {

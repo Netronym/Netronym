@@ -63,7 +63,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
 pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f)
+    netronym_server::audit::spawn_blocking(f)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
 }

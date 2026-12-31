@@ -5,7 +5,7 @@
 //! and API tokens. Everything else in `netronym.toml` (listeners,
 //! TLS, the web service, DHCP, notifications, log folders, TSIG keys, zone defaults) stays each
 //! node's own, and so do what the unusual-activity detectors learned and their findings (only
-//! `[anomalies]` with its mutes is shared), and the GeoIP and DNSBL files: only the settings of the record types
+//! `[anomalies]` with its mutes is shared; so is `[audit]`), and the GeoIP and DNSBL files: only the settings of the record types
 //! (`[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`) are shared. They are read
 //! without redaction, so health check URL secrets reach the secondaries.
 //!
@@ -42,6 +42,7 @@ pub const SHARED_KEYS: &[&str] = &[
     "query_log",
     "statistics",
     "anomalies",
+    "audit",
     "health_checks",
     "geoip",
     "dnsbl",
@@ -177,8 +178,27 @@ fn settings_patch(current: &Value, wanted: &serde_json::Map<String, Value>) -> V
     Value::Object(patch)
 }
 
-/// Makes this node's shared settings `c`. Returns what changed.
+/// Makes this node's shared settings `c`. Returns what changed. What changed is recorded in
+/// the change history as the cluster's doing (`cluster.sync`): the primary has the entry of
+/// whoever made the change, this one is what is left if the primary is lost.
 pub async fn apply(state: &ApiState, c: SharedConfig) -> ApiResult<Vec<&'static str>> {
+    use netronym_server::audit::{self, Actor, ActorKind, Context, Via};
+    let Some(log) = state.audit().cloned() else {
+        return apply_changes(state, c).await;
+    };
+    let ctx = Context::new("cluster.sync", "", Vec::new());
+    let primary = state
+        .cluster
+        .state()
+        .and_then(|cs| cs.primary().map(|n| n.name.clone()))
+        .unwrap_or_default();
+    ctx.set_actor(Actor::new(ActorKind::Cluster, primary, Via::Cluster));
+    let result = audit::scope(ctx.clone(), apply_changes(state, c)).await;
+    log.finish(&ctx, false);
+    result
+}
+
+async fn apply_changes(state: &ApiState, c: SharedConfig) -> ApiResult<Vec<&'static str>> {
     let server = state.server()?;
     let mut changed = Vec::new();
     let current = server.reloader.settings_raw().map_err(edit_err)?;
@@ -202,6 +222,9 @@ pub async fn apply(state: &ApiState, c: SharedConfig) -> ApiResult<Vec<&'static 
         changed.push("filtering");
     }
     if server.filters.replace_pauses(c.pauses).map_err(internal)? {
+        if let Some(ctx) = netronym_server::audit::current() {
+            ctx.note("pauses replaced");
+        }
         changed.push("pauses");
     }
     if state.auth.import_shared(c.auth).map_err(internal)? {
@@ -424,7 +447,7 @@ async fn sync_keys(
     let data_dir = server.data_dir.clone();
     let zones = reply.zones;
     let count = zones.len();
-    tokio::task::spawn_blocking(move || {
+    netronym_server::audit::spawn_blocking(move || {
         if zones.is_empty() {
             netronym_cluster::keys::delete(&data_dir)
         } else {

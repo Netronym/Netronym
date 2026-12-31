@@ -740,6 +740,14 @@ async fn node_join(
             "joining a cluster needs Modify access to Administration on the primary",
         ));
     }
+    // The administrator who logged in for the node is who acts (the request carries no
+    // session of its own).
+    if let Some(ctx) = netronym_server::audit::current() {
+        use netronym_server::audit::{Actor, ActorKind, Via};
+        let mut actor = Actor::new(ActorKind::User, user.username.clone(), Via::Api);
+        actor.address = Some(ip);
+        ctx.set_actor(actor);
+    }
     let name = node_name(
         Some(&req.node.name),
         &server.zone_defaults.server_domain,

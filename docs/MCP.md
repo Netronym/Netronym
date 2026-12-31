@@ -28,6 +28,7 @@ token*. To let it change filtering too, give the role Modify on Filtering.
 | `get_upstream_health` | Dashboard View | Per-upstream latency percentiles, error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes (`node`). |
 | `search_query_log` | Logs View | Recent queries (`name`, `client`, `group`, `kind`, `qtype`, `rcode`, `minutes`, `limit`, `node`). |
 | `list_anomalies` | Logs View | Unusual activity per device with its evidence (`state`, `kind`, `node`); never changes anything. |
+| `list_changes` | Administration View | The change history, newest first, with the difference (`actor`, `action`, `target`, `since`, `limit`, `node`). Secrets are never shown. |
 | `check_domain` | Filtering View | Why a name is blocked or allowed for a client. |
 | `resolve` | DNS client View | Asks this server, or another name server, and shows the answer. |
 | `list_zones`, `get_records` | Zones View | Hosted zones and their records. |

@@ -228,6 +228,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Searches the change history, newest first. */
+        get: operations["list_changes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Downloads the changes matching the filters (newest first, at most 100,000) as CSV or JSON
+         *     Lines. `node` is another node or `cluster`.
+         */
+        get: operations["export_changes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cache": {
         parameters: {
             query?: never;
@@ -2476,6 +2513,26 @@ export interface components {
             /** @description Findings whose state changed. */
             changed: number;
         };
+        /** @description Who changed something, and how. */
+        Actor: {
+            address?: string | null;
+            kind: components["schemas"]["ActorKind"];
+            /**
+             * @description The user name; the operating system user for the command line; the node for the cluster;
+             *     the key for a DNS UPDATE; the file for a file; empty for the server.
+             */
+            name: string;
+            /** @description The secondary that forwarded the request. */
+            origin_node?: string | null;
+            /** @description The API token's name, when one was used. */
+            token?: string | null;
+            via: components["schemas"]["Via"];
+        };
+        /**
+         * @description Who made a change.
+         * @enum {string}
+         */
+        ActorKind: "user" | "cli" | "cluster" | "dns_update" | "file" | "system";
         AdminSession: components["schemas"]["TokenInfo"] & {
             username: string;
         };
@@ -2621,6 +2678,19 @@ export interface components {
             ttl: number;
             type: string;
         };
+        /** @description A page of the change history, newest first. */
+        AuditPage: {
+            /** @description With `node=cluster`: continue with `cursor=<cursor>`. */
+            cursor?: string | null;
+            entries: components["schemas"]["Entry"][];
+            /**
+             * Format: int64
+             * @description Continue with `before=<next>`.
+             */
+            next?: number | null;
+            /** @description Nodes that did not answer. */
+            unreachable_nodes?: string[];
+        };
         BackupSections: {
             /** @description The sections the backup holds. */
             available: components["schemas"]["Part"][];
@@ -2700,6 +2770,40 @@ export interface components {
             error?: string | null;
             /** @description What uses it. */
             purpose: string;
+        };
+        /** @description What a request changed. */
+        Change: {
+            /** @enum {string} */
+            kind: "settings";
+            ops: components["schemas"]["Op"][];
+            truncated?: number;
+        } | {
+            /** @enum {string} */
+            kind: "filtering";
+            ops: components["schemas"]["Op"][];
+            truncated?: number;
+        } | {
+            /** @enum {string} */
+            kind: "users";
+            ops: components["schemas"]["Op"][];
+            truncated?: number;
+        } | {
+            /** @enum {string} */
+            kind: "zone_state";
+            ops: components["schemas"]["Op"][];
+            truncated?: number;
+            zone: string;
+        } | {
+            added: string[];
+            /** @enum {string} */
+            kind: "zone";
+            removed: string[];
+            truncated?: number;
+            zone: string;
+        } | {
+            /** @enum {string} */
+            kind: "note";
+            text: string;
         };
         /** @description A notification channel. Which fields apply depends on `type`. */
         ChannelConfig: {
@@ -3117,6 +3221,26 @@ export interface components {
         };
         Enabled: {
             enabled: boolean;
+        };
+        /** @description One recorded change. */
+        Entry: {
+            /** @description `zones.records.add`, `settings.update`, ... */
+            action: string;
+            actor: components["schemas"]["Actor"];
+            changes: components["schemas"]["Change"][];
+            /** @description The masked request body (`request`), the MCP `tool`, the response `status`, ... */
+            details: Record<string, never>;
+            /** Format: int64 */
+            id: number;
+            /** @description The node that recorded it (set when read). */
+            node?: string | null;
+            target: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            time_ms: number;
+            uid: string;
         };
         /** @description An error answer. */
         ErrorBody: {
@@ -3895,6 +4019,21 @@ export interface components {
              *     most specific rule matching a name applies.
              */
             domain: string;
+        };
+        /** @description One difference. */
+        Op: {
+            /** @description Items an array of plain values gained. */
+            added?: Record<string, never>[];
+            new?: Record<string, never> | null;
+            old?: Record<string, never> | null;
+            /** @description `forwarding.upstreams`, `filtering.client[laptop].groups`, `users.alice.password`. */
+            path: string;
+            /** @description Items an array of plain values lost. */
+            removed?: Record<string, never>[];
+            /** @description The same items in another order. */
+            reordered?: boolean;
+            /** @description A secret changed (the values are `********`). */
+            secret?: boolean;
         };
         /**
          * @description Which DHCP server an OPNsense box runs.
@@ -5387,6 +5526,11 @@ export interface components {
             /** @description A new username; sessions, tokens and zone access entries follow. */
             username?: string | null;
         };
+        /**
+         * @description How a change was made.
+         * @enum {string}
+         */
+        Via: "web" | "api" | "mcp" | "cli" | "cluster" | "dns" | "file" | "startup";
         /** @description A node whose dashboard and query log can be shown. */
         ViewNode: {
             is_self: boolean;
@@ -6406,6 +6550,172 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_changes: {
+        parameters: {
+            query?: {
+                /**
+                 * @description A pattern on the actor's name or the API token's name (`*` and `?`; without them, a
+                 *     part of the name).
+                 */
+                actor?: string;
+                /**
+                 * @description Comma-separated actions: an item ending in `.` is a prefix (`zones.`), else an exact
+                 *     action or a pattern (`zones.records.*`).
+                 */
+                action?: string;
+                /** @description A pattern on what was changed (a zone, a user, a client). */
+                target?: string;
+                /** @description How it was changed: `web`, `api`, `mcp`, `cli`, `cluster`, `dns`, `file` or `startup`. */
+                via?: string;
+                /** @description Only changes since this time (RFC 3339 or Unix milliseconds). */
+                since?: string;
+                /** @description Only changes before this time. */
+                until?: string;
+                /** @description At most this many (default 100, at most 1000). */
+                limit?: number;
+                /** @description Entries older than the one with this id (the previous page's `next`). */
+                before?: number;
+                /**
+                 * @description Entries a secondary writes when it applies the primary's changes (`cluster.sync`):
+                 *     default true, but false with `node=cluster`, where the primary's entry says it.
+                 */
+                include_sync?: boolean;
+                /**
+                 * @description In a cluster: another node's name, or `cluster` for every node's entries merged (newest
+                 *     first, each naming its node; page with `cursor`).
+                 */
+                node?: string;
+                /** @description With `node=cluster`: the previous page's `cursor`. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    export_changes: {
+        parameters: {
+            query?: {
+                /**
+                 * @description A pattern on the actor's name or the API token's name (`*` and `?`; without them, a
+                 *     part of the name).
+                 */
+                actor?: string;
+                /**
+                 * @description Comma-separated actions: an item ending in `.` is a prefix (`zones.`), else an exact
+                 *     action or a pattern (`zones.records.*`).
+                 */
+                action?: string;
+                /** @description A pattern on what was changed (a zone, a user, a client). */
+                target?: string;
+                /** @description How it was changed: `web`, `api`, `mcp`, `cli`, `cluster`, `dns`, `file` or `startup`. */
+                via?: string;
+                /** @description Only changes since this time (RFC 3339 or Unix milliseconds). */
+                since?: string;
+                /** @description Only changes before this time. */
+                until?: string;
+                /** @description At most this many (default 100, at most 1000). */
+                limit?: number;
+                /** @description Entries older than the one with this id (the previous page's `next`). */
+                before?: number;
+                /**
+                 * @description Entries a secondary writes when it applies the primary's changes (`cluster.sync`):
+                 *     default true, but false with `node=cluster`, where the primary's entry says it.
+                 */
+                include_sync?: boolean;
+                /**
+                 * @description In a cluster: another node's name, or `cluster` for every node's entries merged (newest
+                 *     first, each naming its node; page with `cursor`).
+                 */
+                node?: string;
+                /** @description With `node=cluster`: the previous page's `cursor`. */
+                cursor?: string;
+                /** @description `csv` (default) or `jsonl` (one JSON object per line). */
+                format?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

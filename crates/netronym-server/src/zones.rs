@@ -19,6 +19,7 @@ use netronym_zone::record::now_secs;
 use netronym_zone::store::ZoneStore;
 use tokio::sync::Notify;
 
+use crate::audit::AuditLog;
 use crate::notify::Notifier;
 use crate::pipeline::Pipeline;
 
@@ -42,6 +43,107 @@ pub struct ZoneManager {
     notifier: OnceLock<Arc<Notifier>>,
     /// Answers the DNSSEC timer's DS and SOA lookups.
     resolver: OnceLock<Arc<Pipeline>>,
+    audit: OnceLock<Arc<AuditLog>>,
+}
+
+/// Zone states are only taken for every zone up to this many; beyond it, for the zones a
+/// request names.
+const STATE_ALL_LIMIT: usize = 512;
+
+/// What a zone looks like to the change history.
+fn zone_state(zones: &AuthZones, name: &Name) -> Option<serde_json::Value> {
+    use netronym_zone::auth::DnssecStatus;
+    let a = zones.apex(name)?;
+    Some(serde_json::json!({
+        "kind": a.kind.as_str(),
+        "disabled": a.data.disabled(),
+        "dnssec": match a.dnssec_status {
+            DnssecStatus::Unsigned => "unsigned",
+            DnssecStatus::SignedWithNsec => "nsec",
+            DnssecStatus::SignedWithNsec3 => "nsec3",
+        },
+        "options": netronym_zone::store::OptionsDoc::from(&a.options),
+    }))
+}
+
+/// The zones before an edit, as far as the change history needs them.
+struct Before {
+    names: BTreeSet<Name>,
+    states: std::collections::BTreeMap<Name, Option<serde_json::Value>>,
+}
+
+impl Before {
+    fn take(zones: &mut AuthZones, hints: &[String]) -> Before {
+        let names: BTreeSet<Name> = zones.zone_names().cloned().collect();
+        let mut wanted: BTreeSet<Name> = hints.iter().filter_map(|h| Name::parse(h).ok()).collect();
+        if names.len() <= STATE_ALL_LIMIT {
+            wanted.extend(names.iter().cloned());
+        }
+        let states = wanted
+            .into_iter()
+            .map(|n| {
+                let state = zone_state(zones, &n);
+                (n, state)
+            })
+            .collect();
+        zones.begin_capture();
+        Before { names, states }
+    }
+
+    /// Hands what changed to the change history.
+    fn record(self, zones: &mut AuthZones, audit: &AuditLog, changed: &[Name]) {
+        use crate::audit::{Change, Op, cap, diff, records};
+        let captured = zones.take_capture();
+        let after: BTreeSet<Name> = zones.zone_names().cloned().collect();
+        let mut check: BTreeSet<Name> = changed.iter().cloned().collect();
+        check.extend(self.states.keys().cloned());
+        check.extend(after.symmetric_difference(&self.names).cloned());
+        for zone in check {
+            let now = zone_state(zones, &zone);
+            let before = match self.states.get(&zone) {
+                Some(s) => s.clone(),
+                None if !self.names.contains(&zone) => None,
+                None => continue,
+            };
+            let ops = match (before, now) {
+                (Some(b), Some(a)) => diff(&b, &a),
+                (None, Some(a)) => vec![Op {
+                    path: String::new(),
+                    new: Some(a),
+                    ..Op::default()
+                }],
+                (Some(b), None) => vec![Op {
+                    path: String::new(),
+                    old: Some(b),
+                    ..Op::default()
+                }],
+                (None, None) => Vec::new(),
+            };
+            if !ops.is_empty() {
+                let (ops, truncated) = cap(ops);
+                audit.change(
+                    Change::ZoneState {
+                        zone: zone.to_string(),
+                        ops,
+                        truncated,
+                    },
+                    "zones.changed",
+                );
+            }
+        }
+        for c in captured {
+            let (added, removed, truncated) = records(&c.added, &c.removed);
+            audit.change(
+                Change::Zone {
+                    zone: c.zone.to_string(),
+                    added,
+                    removed,
+                    truncated,
+                },
+                "zones.changed",
+            );
+        }
+    }
 }
 
 impl ZoneManager {
@@ -58,7 +160,13 @@ impl ZoneManager {
             changed: Notify::new(),
             notifier: OnceLock::new(),
             resolver: OnceLock::new(),
+            audit: OnceLock::new(),
         }
+    }
+
+    /// Lets requests that edit zones record what they changed.
+    pub fn set_audit(&self, audit: Arc<AuditLog>) {
+        let _ = self.audit.set(audit);
     }
 
     /// Secondaries are notified when a zone changes.
@@ -87,9 +195,24 @@ impl ZoneManager {
         &self,
         op: impl FnOnce(&mut AuthZones) -> Result<(T, Vec<Name>), String>,
     ) -> Result<T, String> {
+        // Only inside a change context (a request) is anything captured: refreshes, expiry and
+        // DNSSEC timers don't come through here.
+        let audit = self
+            .audit
+            .get()
+            .filter(|_| crate::audit::current().is_some());
         let (out, changed) = {
             let mut zones = self.zones.write().unwrap_or_else(|e| e.into_inner());
-            op(&mut zones)?
+            let hints = crate::audit::current()
+                .map(|c| c.zone_hints.clone())
+                .unwrap_or_default();
+            let before = audit.map(|_| Before::take(&mut zones, &hints));
+            let result = op(&mut zones);
+            if let (Some(audit), Some(before)) = (audit, before) {
+                let changed = result.as_ref().map(|(_, c)| c.as_slice()).unwrap_or(&[]);
+                before.record(&mut zones, audit, changed);
+            }
+            result?
         };
         for zone in &changed {
             self.zone_changed(zone);
@@ -398,6 +521,77 @@ mod tests {
 
     fn n(s: &str) -> Name {
         Name::parse(s).unwrap()
+    }
+
+    #[test]
+    fn edits_in_a_change_context_record_state_and_record_changes() {
+        use crate::audit::{AuditConfig, AuditLog, Change, Context, with_context};
+        let dir = tempfile::tempdir().unwrap();
+        let log = AuditLog::open(dir.path(), &AuditConfig::default()).unwrap();
+        let mut z = AuthZones::new();
+        z.create_primary(&n("existing."), &PrimaryZoneDefaults::default())
+            .unwrap();
+        let m = ZoneManager::new(Arc::new(RwLock::new(z)), None, BTreeSet::new());
+        m.set_audit(log.clone());
+        let run = |hints: Vec<String>, f: &dyn Fn(&mut AuthZones)| {
+            let ctx = Context::new("zones.test", "", hints);
+            with_context(ctx.clone(), || {
+                m.edit(|z| {
+                    f(z);
+                    Ok(((), Vec::new()))
+                })
+                .unwrap()
+            });
+            ctx.changes()
+        };
+        // Nothing is captured outside a context.
+        m.edit(|z| {
+            z.add_record(
+                &n("existing."),
+                ResourceRecord::parse("a.existing. 300 A 192.0.2.1", &Name::root(), 300).unwrap(),
+                RecordInfo::new(),
+            )
+            .unwrap();
+            Ok(((), Vec::new()))
+        })
+        .unwrap();
+
+        let c = run(vec![], &|z| {
+            z.create_primary(&n("fresh."), &PrimaryZoneDefaults::default())
+                .unwrap();
+        });
+        assert!(
+            matches!(&c[..], [Change::ZoneState { zone, ops, .. }] if zone == "fresh." && ops[0].old.is_none() && ops[0].new.is_some()),
+            "{c:?}"
+        );
+
+        let c = run(vec!["existing.".into()], &|z| {
+            let mut o = z.apex(&n("existing.")).unwrap().options.clone();
+            o.validate_zone = !o.validate_zone;
+            z.set_zone_options(&n("existing."), o).unwrap();
+            z.add_record(
+                &n("existing."),
+                ResourceRecord::parse("b.existing. 300 A 192.0.2.2", &Name::root(), 300).unwrap(),
+                RecordInfo::new(),
+            )
+            .unwrap();
+        });
+        assert!(
+            matches!(&c[0], Change::ZoneState { zone, ops, .. } if zone == "existing." && ops[0].path == "options.validate_zone"),
+            "{c:?}"
+        );
+        assert!(
+            matches!(&c[1], Change::Zone { added, .. } if added == &["b.existing. 300 IN A 192.0.2.2"]),
+            "{c:?}"
+        );
+
+        let c = run(vec![], &|z| {
+            z.remove_zone(&n("fresh."));
+        });
+        assert!(
+            matches!(&c[..], [Change::ZoneState { zone, ops, .. }] if zone == "fresh." && ops[0].new.is_none() && ops[0].old.is_some()),
+            "{c:?}"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Netronym's HTTP API (`/api/v1`, described by the OpenAPI document at
 //! `/api/v1/openapi.json`, checked in as `openapi.json`) and authentication.
 
+pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod blockpage;
@@ -104,7 +105,12 @@ pub struct ApiState {
     pub(crate) router: std::sync::OnceLock<Router>,
     /// Import and the support report (set by netronymd).
     pub(crate) tools: Option<Arc<dyn tools::ServerTools>>,
+    /// The change history, once a server is attached.
+    audit: Option<Arc<netronym_server::audit::AuditLog>>,
 }
+
+/// The header `netronymd` names its operating system user in (accepted from its token only).
+pub const CLI_USER_HEADER: &str = "x-netronym-cli-user";
 
 /// The file holding the installation's id.
 pub const INSTANCE_ID_FILE: &str = "instance-id";
@@ -214,6 +220,7 @@ impl ApiState {
             oidc: None,
             router: std::sync::OnceLock::new(),
             tools: None,
+            audit: None,
             cli_token_hash: write_cli_token(data_dir),
         })
     }
@@ -251,6 +258,7 @@ impl ApiState {
                 .collect(),
             groups: vec![auth::permissions::ADMINISTRATORS.into()],
             admin: true,
+            token_name: None,
         })
     }
 
@@ -391,8 +399,30 @@ impl ApiState {
         server
             .pipeline
             .set_cluster_peers(cluster::peers_of(self.cluster.state().as_ref()));
+        // The daemon opens the change history; tests that build their own server get one here.
+        let audit = server.reloader.audit().cloned().or_else(|| {
+            let a = netronym_server::audit::AuditLog::open(
+                &server.data_dir,
+                &server.reloader.config().audit,
+            )
+            .ok()?;
+            server.reloader.set_audit(a.clone());
+            server.zones.set_audit(a.clone());
+            server.pipeline.set_audit(a.clone());
+            Some(a)
+        });
+        if let Some(a) = &audit {
+            self.auth.set_audit(a.clone());
+            a.clear_restored();
+        }
+        self.audit = audit;
         self.server = Some(server);
         self
+    }
+
+    /// The change history, when a server is attached.
+    pub fn audit(&self) -> Option<&Arc<netronym_server::audit::AuditLog>> {
+        self.audit.as_ref()
     }
 
     /// The DNS server, or 503 when the API runs without one.
@@ -475,6 +505,7 @@ where
         (name = "stats", description = "Dashboard statistics, the query log and the server log files"),
         (name = "cluster", description = "Clustering: nodes sharing zones and settings"),
         (name = "anomalies", description = "Unusual activity per device: findings with their evidence, acknowledging, relearning and mutes"),
+        (name = "audit", description = "Change history: who changed what and when, with the difference"),
     ),
     modifiers(&SecuritySchemes),
 )]
@@ -512,6 +543,7 @@ fn api_router() -> OpenApiRouter<Arc<ApiState>> {
         .merge(routes::dhcp::router())
         .merge(routes::cluster::router())
         .merge(routes::anomalies::router())
+        .merge(routes::audit::router())
 }
 
 /// The OpenAPI document.
@@ -627,7 +659,10 @@ async fn web_policy(
 pub fn app(state: Arc<ApiState>) -> Router {
     let (api, _) = api_router().split_for_parts();
     let doc = openapi();
+    // Before the MCP route is added: the outer MCP request is not a change, the API calls it
+    // makes are.
     let api = api
+        .route_layer(middleware::from_fn_with_state(state.clone(), audit::layer))
         .route(
             "/openapi.json",
             axum::routing::get(move || {

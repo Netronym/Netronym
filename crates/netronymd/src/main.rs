@@ -80,6 +80,33 @@ mod remotecmd;
 mod seed;
 mod usercmd;
 
+/// Records an import in the change history (what it wrote is noticed again at the next start
+/// as a difference in the files).
+fn record_import(config_path: &std::path::Path, cmd: &str, args: &[String]) {
+    use netronym_server::audit::{Actor, ActorKind, AuditLog, Change, Via, os_user};
+    let Ok(config) = Config::from_file(config_path) else {
+        return;
+    };
+    let Ok(audit) = AuditLog::open(&config.data_dir, &config.audit) else {
+        return;
+    };
+    let source = cmd.trim_start_matches("import-");
+    let target = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .cloned()
+        .unwrap_or_default();
+    audit.record(
+        Actor::new(ActorKind::Cli, os_user(), Via::Cli),
+        &format!("import.{source}"),
+        &target,
+        vec![Change::Note {
+            text: format!("netronymd {cmd} {}", args.join(" ")),
+        }],
+        Default::default(),
+    );
+}
+
 fn main() -> ExitCode {
     netronym_server::system::started();
     netronym_server::filterlists::set_return_freed_memory(return_freed_memory);
@@ -125,7 +152,10 @@ fn main() -> ExitCode {
                     _ => netronym_import::technitium::run,
                 };
                 return match run(&rest, &config_path, &mut std::io::stdout()) {
-                    Ok(()) => ExitCode::SUCCESS,
+                    Ok(()) => {
+                        record_import(&config_path, cmd, &rest);
+                        ExitCode::SUCCESS
+                    }
                     Err(e) => {
                         eprintln!("netronymd: {e}");
                         ExitCode::FAILURE
@@ -218,9 +248,11 @@ fn main() -> ExitCode {
         Err(e) => return fail(&e),
     };
     // A restore staged through the web API is applied before anything is opened.
+    let mut restored = false;
     if !check && zone_args.is_none() && filter_args.is_none() {
         match netronym_api::backup::apply_pending(&config_path, &config.data_dir) {
             Ok(true) => {
+                restored = true;
                 tracing::warn!("restored a backup (the replaced files end in .before-restore)");
                 config = match Config::from_file(&config_path) {
                     Ok(c) => c,
@@ -260,6 +292,30 @@ fn main() -> ExitCode {
     if !check && let Err(e) = seed::admin(&config.data_dir, &getenv) {
         return fail(&e);
     }
+    // The change history; without it the server runs, unrecorded.
+    let audit = if check {
+        None
+    } else {
+        match netronym_server::audit::AuditLog::open(&config.data_dir, &config.audit) {
+            Ok(a) => {
+                if restored {
+                    a.mark_restored();
+                    a.record(
+                        netronym_server::audit::Actor::system(),
+                        "backup.applied",
+                        "",
+                        Vec::new(),
+                        Default::default(),
+                    );
+                }
+                Some(a)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "running without a change history");
+                None
+            }
+        }
+    };
     // --check reads the store without creating it.
     let store = if check && !config.zones_dir().exists() {
         None
@@ -441,6 +497,12 @@ fn main() -> ExitCode {
             certificates,
         ));
         reloader.set_record_types(record_types.clone());
+        if let Some(a) = &audit {
+            // Compares netronym.toml with what the history last saw.
+            reloader.set_audit(a.clone());
+            manager.set_audit(a.clone());
+            pipeline.set_audit(a.clone());
+        }
         {
             let rt = tokio::runtime::Handle::current();
             let notifier = reloader.notifier().clone();

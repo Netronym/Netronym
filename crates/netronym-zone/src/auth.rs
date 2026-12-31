@@ -672,6 +672,17 @@ pub struct AuthZones {
     tree: DomainTree<AuthNode>,
     /// UDP payload size advertised in EDNS responses.
     pub udp_payload_size: u16,
+    /// Record changes committed since [`AuthZones::begin_capture`], for the change history.
+    capture: Option<Vec<Captured>>,
+}
+
+/// The records a zone gained and lost, as master file lines (DNSSEC records and the serial
+/// bump left out).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Captured {
+    pub zone: Name,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
 }
 
 impl Default for AuthZones {
@@ -679,6 +690,7 @@ impl Default for AuthZones {
         AuthZones {
             tree: DomainTree::new(),
             udp_payload_size: netronym_proto::edns::DEFAULT_UDP_PAYLOAD_SIZE,
+            capture: None,
         }
     }
 }
@@ -698,6 +710,16 @@ fn response_header(req: &Message, aa: bool, ra: bool) -> Header {
 impl AuthZones {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Starts listing the record changes committed from now on.
+    pub fn begin_capture(&mut self) {
+        self.capture = Some(Vec::new());
+    }
+
+    /// The record changes committed since [`AuthZones::begin_capture`]; capturing stops.
+    pub fn take_capture(&mut self) -> Vec<Captured> {
+        self.capture.take().unwrap_or_default()
     }
 
     pub fn tree(&self) -> &DomainTree<AuthNode> {

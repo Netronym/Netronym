@@ -11,6 +11,13 @@ use netronym_server::cluster::ClusterPeers;
 pub const TOKEN_HEADER: &str = "x-netronym-cluster-token";
 /// The header a secondary names the user it acts for in, with the token.
 pub const USER_HEADER: &str = "x-netronym-cluster-user";
+/// The node that forwarded a request (the cluster token proves it came from a node).
+pub const ORIGIN_HEADER: &str = "x-netronym-cluster-origin";
+/// How the user of a forwarded request reached the node that forwarded it: `web`, `api`, `mcp`
+/// or `cli`.
+pub const VIA_HEADER: &str = "x-netronym-cluster-via";
+/// The address of the user of a forwarded request.
+pub const ADDRESS_HEADER: &str = "x-netronym-cluster-address";
 
 /// What the DNS server allows the cluster's secondaries: nothing unless this node is the
 /// primary.

@@ -79,9 +79,11 @@ impl Server {
         };
         let request = format!(
             "{method} /api/v1{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\n\
+             X-Netronym-Cli-User: {}\r\n\
              User-Agent: netronymd\r\nAccept: application/json\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             self.token,
+            netronym_server::audit::os_user(),
             body.len()
         );
         let raw = self

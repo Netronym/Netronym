@@ -83,6 +83,7 @@ pub struct Reloader {
     dhcp: std::sync::OnceLock<Arc<crate::dhcp::DhcpService>>,
     records: std::sync::OnceLock<Arc<crate::recordtypes::RecordTypes>>,
     notifier: Arc<crate::notifications::Notifier>,
+    audit: std::sync::OnceLock<Arc<crate::audit::AuditLog>>,
 }
 
 /// The settings that differ (compared by their debug form, which covers every field).
@@ -167,7 +168,22 @@ impl Reloader {
             certificates,
             dhcp: std::sync::OnceLock::new(),
             records: std::sync::OnceLock::new(),
+            audit: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Lets edits and reloads record what they change. The settings file is compared with what
+    /// the history last saw: a difference was made outside the server (or by a restore).
+    pub fn set_audit(&self, audit: Arc<crate::audit::AuditLog>) {
+        if self.audit.set(audit).is_ok() {
+            let _current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            self.compare_snapshot(Seen::Startup);
+        }
+    }
+
+    /// The change history, once set.
+    pub fn audit(&self) -> Option<&Arc<crate::audit::AuditLog>> {
+        self.audit.get()
     }
 
     /// Lets reloads reconfigure the DHCP scopes (and DHCP send lease notifications).
@@ -212,7 +228,80 @@ impl Reloader {
     /// Re-reads the configuration file and applies what can be applied.
     pub fn reload(&self) -> Result<ReloadReport, String> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        self.reload_locked(&mut current)
+        let report = self.reload_locked(&mut current)?;
+        self.compare_snapshot(Seen::Reload);
+        Ok(report)
+    }
+
+    /// Records what differs between the file and the settings the history last saw, then keeps
+    /// the file as the new state. Inside a change context the differences join it, except
+    /// before an edit: those were made by hand, not by the edit.
+    fn compare_snapshot(&self, seen: Seen) {
+        let startup = seen == Seen::Startup;
+        use crate::audit::{Actor, ActorKind, Via};
+        let Some(audit) = self.audit.get() else {
+            return;
+        };
+        let Some(new) = std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|t| snapshot_of(&t).ok())
+        else {
+            return;
+        };
+        if let Some(old) = audit.snapshot("config")
+            && old != new
+        {
+            let changes = snapshot_changes(&old, &new);
+            if !changes.is_empty() {
+                if let Some(ctx) = crate::audit::current()
+                    && seen == Seen::Reload
+                {
+                    changes.into_iter().for_each(|c| ctx.push(c));
+                } else if startup && audit.restored_pending() {
+                    audit.record(
+                        Actor::system(),
+                        "backup.restored",
+                        "",
+                        changes,
+                        serde_json::Map::new(),
+                    );
+                } else {
+                    let action = if seen == Seen::Reload {
+                        "settings.reload"
+                    } else {
+                        "settings.changed_outside"
+                    };
+                    audit.record(
+                        Actor::new(ActorKind::File, "netronym.toml", Via::File),
+                        action,
+                        "",
+                        changes,
+                        serde_json::Map::new(),
+                    );
+                }
+            }
+        }
+        audit.set_snapshot("config", &new);
+    }
+
+    /// Keeps the history's idea of the file current after an edit: only the `part` the edit
+    /// changed (`settings` or `filtering`), so a change made by hand to the other part is still
+    /// noticed.
+    fn store_snapshot(&self, text: &str, part: &str) {
+        let Some(audit) = self.audit.get() else {
+            return;
+        };
+        let Ok(new) = snapshot_of(text) else {
+            return;
+        };
+        let value = match audit.snapshot("config") {
+            Some(mut old) if old.is_object() && new.get(part).is_some() => {
+                old[part] = new[part].clone();
+                old
+            }
+            _ => new,
+        };
+        audit.set_snapshot("config", &value);
     }
 
     fn reload_locked(&self, current: &mut Config) -> Result<ReloadReport, String> {
@@ -286,6 +375,11 @@ impl Reloader {
                 }
             }
         }
+        if let Some(a) = self.audit.get()
+            && a.reconfigure(&new.audit)
+        {
+            report.applied.push("audit");
+        }
         restart_fields(current, &new, &mut report.restart_needed);
         *current = new;
         Ok(report)
@@ -334,19 +428,7 @@ impl Reloader {
         let doc: toml_edit::DocumentMut = text
             .parse()
             .map_err(|e| EditError::Io(format!("{}: {e}", self.path.display())))?;
-        // The section as written, from the file itself (unresolved paths).
-        let written: crate::filterlists::FilteringSection = match doc.get("filtering") {
-            Some(item) => {
-                let mut t = toml_edit::DocumentMut::new();
-                t.insert("filtering", item.clone());
-                let parsed: std::collections::BTreeMap<
-                    String,
-                    crate::filterlists::FilteringSection,
-                > = toml::from_str(&t.to_string()).map_err(|e| EditError::Io(e.to_string()))?;
-                parsed.into_values().next().unwrap_or_default()
-            }
-            None => crate::filterlists::FilteringSection::default(),
-        };
+        let written = written_filtering(&doc)?;
         let mut section = written.clone();
         let out = change(&mut section)?;
         Ok(FilteringEdit {
@@ -390,6 +472,7 @@ impl Reloader {
         committed: impl FnOnce(&T),
     ) -> Result<(crate::filterlists::FilteringSection, T), EditError> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        self.compare_snapshot(Seen::BeforeEdit);
         let io = |e: std::io::Error| EditError::Io(format!("{}: {e}", self.path.display()));
         let FilteringEdit {
             mut doc,
@@ -417,6 +500,21 @@ impl Reloader {
         }
         self.forget_removed_lists(&previous, &new.filtering);
         current.filtering = new.filtering;
+        if let Some(audit) = self.audit.get() {
+            let (old, now) = (
+                serde_json::to_value(&written).unwrap_or_default(),
+                serde_json::to_value(&section).unwrap_or_default(),
+            );
+            let (ops, truncated) =
+                crate::audit::cap(crate::audit::diff_at("filtering", &old, &now));
+            if !ops.is_empty() {
+                audit.change(
+                    crate::audit::Change::Filtering { ops, truncated },
+                    "filtering.changed",
+                );
+            }
+            self.store_snapshot(&new_text, "filtering");
+        }
         committed(&out);
         Ok((section, out))
     }
@@ -469,6 +567,7 @@ impl Reloader {
         let io = |e: std::io::Error| EditError::Io(format!("{}: {e}", self.path.display()));
         let report = {
             let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            self.compare_snapshot(Seen::BeforeEdit);
             let text = std::fs::read_to_string(&self.path).map_err(io)?;
             let old = settings_json(&text)?;
             guard(&old)?;
@@ -476,8 +575,8 @@ impl Reloader {
             merge_patch(&mut new, patch);
             restore_secrets(&mut new, &old);
             restore_health_check_urls(&mut new, &old)?;
-            let table: toml::Table =
-                serde_json::from_value(new).map_err(|e| EditError::Invalid(e.to_string()))?;
+            let table: toml::Table = serde_json::from_value(new.clone())
+                .map_err(|e| EditError::Invalid(e.to_string()))?;
             let mut table = crate::tomledit::to_table(&table).map_err(EditError::Invalid)?;
             let arrays: Vec<&str> = [
                 "zone",
@@ -517,7 +616,10 @@ impl Reloader {
                 }
                 write_atomic(&self.path, new_text.as_bytes()).map_err(io)?;
                 match self.reload_locked(&mut current) {
-                    Ok(r) => r,
+                    Ok(r) => {
+                        self.record_settings(&old, &new, &new_text);
+                        r
+                    }
                     Err(e) => {
                         let _ = write_atomic(&self.path, text.as_bytes());
                         return Err(EditError::Invalid(e));
@@ -526,6 +628,27 @@ impl Reloader {
             }
         };
         Ok((self.settings()?, report))
+    }
+
+    /// Records the settings an edit changed (secrets only as changed) and keeps the history's
+    /// idea of the file current.
+    fn record_settings(&self, old: &serde_json::Value, new: &serde_json::Value, new_text: &str) {
+        let Some(audit) = self.audit.get() else {
+            return;
+        };
+        let (mut a, mut b) = (old.clone(), new.clone());
+        crate::audit::fingerprint_secrets(&mut a);
+        crate::audit::fingerprint_secrets(&mut b);
+        let mut ops = crate::audit::diff(&a, &b);
+        crate::audit::mask(&mut ops);
+        let (ops, truncated) = crate::audit::cap(ops);
+        if !ops.is_empty() {
+            audit.change(
+                crate::audit::Change::Settings { ops, truncated },
+                "settings.changed",
+            );
+        }
+        self.store_snapshot(new_text, "settings");
     }
 
     /// Reloads on SIGHUP, logging the outcome.
@@ -550,8 +673,66 @@ impl Reloader {
     }
 }
 
+/// When the history compares the file with what it last saw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Startup,
+    Reload,
+    BeforeEdit,
+}
+
 /// Shown instead of secrets; sending it back keeps the secret.
 pub const REDACTED: &str = "********";
+
+/// The `[filtering]` section as written in the file (unresolved paths).
+fn written_filtering(
+    doc: &toml_edit::DocumentMut,
+) -> Result<crate::filterlists::FilteringSection, EditError> {
+    match doc.get("filtering") {
+        Some(item) => {
+            let mut t = toml_edit::DocumentMut::new();
+            t.insert("filtering", item.clone());
+            let parsed: std::collections::BTreeMap<String, crate::filterlists::FilteringSection> =
+                toml::from_str(&t.to_string()).map_err(|e| EditError::Io(e.to_string()))?;
+            Ok(parsed.into_values().next().unwrap_or_default())
+        }
+        None => Ok(crate::filterlists::FilteringSection::default()),
+    }
+}
+
+/// What the change history keeps of the file: the settings with secrets hidden, and the
+/// filtering section as written.
+fn snapshot_of(text: &str) -> Result<serde_json::Value, EditError> {
+    let mut settings = settings_json(text)?;
+    redact(&mut settings);
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| EditError::Io(e.to_string()))?;
+    let filtering =
+        serde_json::to_value(written_filtering(&doc)?).map_err(|e| EditError::Io(e.to_string()))?;
+    Ok(serde_json::json!({"settings": settings, "filtering": filtering}))
+}
+
+/// The differences between two [`snapshot_of`] documents.
+fn snapshot_changes(old: &serde_json::Value, new: &serde_json::Value) -> Vec<crate::audit::Change> {
+    use crate::audit::{Change, cap, diff, diff_at};
+    let null = serde_json::Value::Null;
+    let part = |v: &'_ serde_json::Value, k: &str| v.get(k).cloned().unwrap_or(null.clone());
+    let mut out = Vec::new();
+    let (ops, truncated) = cap(diff(&part(old, "settings"), &part(new, "settings")));
+    if !ops.is_empty() {
+        out.push(Change::Settings { ops, truncated });
+    }
+    let (ops, truncated) = cap(diff_at(
+        "filtering",
+        &part(old, "filtering"),
+        &part(new, "filtering"),
+    ));
+    if !ops.is_empty() {
+        out.push(Change::Filtering { ops, truncated });
+    }
+    out
+}
 
 /// The file's settings as JSON, without `[filtering]`.
 fn settings_json(text: &str) -> Result<serde_json::Value, EditError> {
@@ -561,21 +742,33 @@ fn settings_json(text: &str) -> Result<serde_json::Value, EditError> {
 }
 
 fn redact(v: &mut serde_json::Value) {
+    for_each_secret(v, &mut |s, shown| {
+        *s = shown.map_or_else(|| REDACTED.into(), serde_json::Value::from)
+    });
+}
+
+/// Calls `f` on every secret of a settings document (see [`redact`]). A health check URL is
+/// only passed when it holds credentials or a query; `f` then also gets the URL as it shows
+/// with those hidden.
+pub(crate) fn for_each_secret(
+    v: &mut serde_json::Value,
+    f: &mut dyn FnMut(&mut serde_json::Value, Option<String>),
+) {
     for key in ["cookie_secret", "cookie_previous_secret"] {
         if let Some(s) = v.get_mut(key).filter(|s| s.is_string()) {
-            *s = REDACTED.into();
+            f(s, None);
         }
     }
     if let Some(keys) = v.get_mut("tsig_key").and_then(|k| k.as_array_mut()) {
         for k in keys {
             if let Some(s) = k.get_mut("secret") {
-                *s = REDACTED.into();
+                f(s, None);
             }
         }
     }
     for path in SECRET_PATHS {
         if let Some(s) = v.pointer_mut(path).filter(|s| s.is_string()) {
-            *s = REDACTED.into();
+            f(s, None);
         }
     }
     if let Some(channels) = v
@@ -585,12 +778,12 @@ fn redact(v: &mut serde_json::Value) {
         for c in channels {
             for key in crate::notifications::SECRET_FIELDS {
                 if let Some(s) = c.get_mut(*key).filter(|s| s.is_string()) {
-                    *s = REDACTED.into();
+                    f(s, None);
                 }
             }
             if let Some(h) = c.get_mut("headers").and_then(|h| h.as_object_mut()) {
                 for value in h.values_mut() {
-                    *value = REDACTED.into();
+                    f(value, None);
                 }
             }
         }
@@ -602,7 +795,7 @@ fn redact(v: &mut serde_json::Value) {
         for c in sources {
             for key in crate::clients::sources::SECRET_FIELDS {
                 if let Some(s) = c.get_mut(*key).filter(|s| s.is_string()) {
-                    *s = REDACTED.into();
+                    f(s, None);
                 }
             }
         }
@@ -615,8 +808,9 @@ fn redact(v: &mut serde_json::Value) {
         for c in checks {
             if let Some(u) = c.get_mut("url")
                 && let Some(shown) = u.as_str().and_then(crate::recordtypes::redact_url)
+                && u.as_str() != Some(shown.as_str())
             {
-                *u = shown.into();
+                f(u, Some(shown));
             }
         }
     }
@@ -626,7 +820,7 @@ fn redact(v: &mut serde_json::Value) {
         .and_then(|h| h.as_object_mut())
     {
         for value in h.values_mut() {
-            *value = REDACTED.into();
+            f(value, None);
         }
     }
 }
@@ -1667,6 +1861,233 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
             "{written}"
         );
         assert_eq!(reloader.config().zone_aliases.alias.len(), 1);
+    }
+
+    fn with_audit(dir: &Path) -> (Reloader, Arc<crate::audit::AuditLog>) {
+        let (reloader, _pipeline) = setup(dir);
+        let audit =
+            crate::audit::AuditLog::open(dir, &crate::audit::AuditConfig::default()).unwrap();
+        reloader.set_audit(audit.clone());
+        (reloader, audit)
+    }
+
+    fn entries(audit: &crate::audit::AuditLog) -> Vec<crate::audit::Entry> {
+        audit
+            .query(&crate::audit::Query {
+                include_sync: true,
+                ..Default::default()
+            })
+            .unwrap()
+            .entries
+    }
+
+    #[tokio::test]
+    async fn edits_inside_a_context_record_their_differences() {
+        use crate::audit::{ActorKind, Change, Context};
+        let dir = tempfile::tempdir().unwrap();
+        let (reloader, audit) = with_audit(dir.path());
+        assert!(entries(&audit).is_empty(), "first start records nothing");
+
+        let ctx = Context::new("settings.update", "", vec![]);
+        crate::audit::scope(ctx.clone(), async {
+            reloader
+                .edit_settings(&serde_json::json!({"cache": {"maximum_entries": 123}, "proxy": {"type": "http", "address": "p:3128", "password": "hunter2"}}))
+                .unwrap();
+        })
+        .await;
+        audit.finish(&ctx, false);
+        let e = entries(&audit);
+        assert_eq!(e.len(), 1);
+        let Change::Settings { ops, .. } = &e[0].changes[0] else {
+            panic!("{:?}", e[0].changes)
+        };
+        let cache = ops.iter().find(|o| o.path == "cache").unwrap();
+        assert_eq!(cache.new, Some(serde_json::json!({"maximum_entries": 123})));
+        let proxy = ops.iter().find(|o| o.path == "proxy").unwrap();
+        assert_eq!(proxy.new.as_ref().unwrap()["password"], "********");
+        assert!(!serde_json::to_string(&e).unwrap().contains("hunter2"));
+
+        // A password change shows as a change only.
+        let ctx = Context::new("settings.update", "", vec![]);
+        crate::audit::scope(ctx.clone(), async {
+            reloader
+                .edit_settings(&serde_json::json!({"proxy": {"password": "other-secret"}}))
+                .unwrap();
+        })
+        .await;
+        audit.finish(&ctx, false);
+        let e = entries(&audit);
+        let Change::Settings { ops, .. } = &e[0].changes[0] else {
+            panic!()
+        };
+        assert_eq!(ops.len(), 1);
+        assert!(ops[0].secret && ops[0].old == ops[0].new);
+        assert!(
+            !serde_json::to_string(&e)
+                .unwrap()
+                .contains("secret\":\"other")
+        );
+
+        // Filtering edits record under filtering.*; a preview and an unchanged edit don't.
+        let ctx = Context::new("filtering.update", "", vec![]);
+        crate::audit::scope(ctx.clone(), async {
+            reloader
+                .preview_filtering(|s| {
+                    s.config.global.rewrites[0].answer = "10.9.9.9".into();
+                    Ok(())
+                })
+                .unwrap();
+            assert!(!ctx.has_changes());
+            reloader.edit_filtering(|_| Ok(())).unwrap();
+            assert!(!ctx.has_changes());
+            reloader
+                .edit_filtering(|s| {
+                    s.config.global.rewrites[0].answer = "10.0.0.7".into();
+                    Ok(())
+                })
+                .unwrap();
+        })
+        .await;
+        audit.finish(&ctx, false);
+        let e = entries(&audit);
+        assert_eq!(e.len(), 3);
+        let Change::Filtering { ops, .. } = &e[0].changes[0] else {
+            panic!("{:?}", e[0].changes)
+        };
+        assert!(
+            ops[0].path.starts_with("filtering.") && ops[0].path.ends_with(".answer"),
+            "{}",
+            ops[0].path
+        );
+        assert_eq!(ops[0].new, Some(serde_json::json!("10.0.0.7")));
+        assert_ne!(e[0].actor.kind, ActorKind::File);
+    }
+
+    #[tokio::test]
+    async fn files_changed_outside_the_server_are_recorded_when_noticed() {
+        use crate::audit::{ActorKind, Change};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, audit) = with_audit(dir.path());
+
+        // SIGHUP after a hand edit.
+        std::fs::write(
+            &path,
+            BASE.replace(
+                "data_dir = \"data\"",
+                "data_dir = \"data\"\n[cache]\nmaximum_entries = 77",
+            ),
+        )
+        .unwrap();
+        reloader.reload().unwrap();
+        let e = entries(&audit);
+        assert_eq!(e.len(), 1);
+        assert_eq!(
+            (
+                e[0].action.as_str(),
+                e[0].actor.kind,
+                e[0].actor.name.as_str()
+            ),
+            ("settings.reload", ActorKind::File, "netronym.toml")
+        );
+        assert!(
+            matches!(&e[0].changes[0], Change::Settings { ops, .. } if ops[0].path.starts_with("cache"))
+        );
+        reloader.reload().unwrap();
+        assert_eq!(entries(&audit).len(), 1, "nothing new, nothing recorded");
+
+        // Edited while the server was stopped: noticed at the next start.
+        std::fs::write(&path, BASE.replace("10.0.0.1", "10.0.0.2")).unwrap();
+        let (again, _) = setup_at(dir.path(), &path);
+        again.set_audit(audit.clone());
+        let e = entries(&audit);
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[0].action, "settings.changed_outside");
+        assert!(
+            matches!(&e[0].changes[..], [Change::Settings { ops: s, .. }, Change::Filtering { ops, .. }] if s[0].path == "cache" && ops[0].path.ends_with(".answer") && ops[0].new == Some(serde_json::json!("10.0.0.2"))),
+            "{:?}",
+            e[0].changes
+        );
+
+        // After a restore was applied the same difference is the restore's.
+        std::fs::write(&path, BASE).unwrap();
+        audit.mark_restored();
+        let (third, _) = setup_at(dir.path(), &path);
+        third.set_audit(audit.clone());
+        assert_eq!(entries(&audit)[0].action, "backup.restored");
+    }
+
+    #[tokio::test]
+    async fn an_edit_does_not_absorb_a_pending_hand_edit() {
+        use crate::audit::{ActorKind, Change, Context};
+        for through_filtering in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("netronym.toml");
+            let (reloader, audit) = with_audit(dir.path());
+            // A hand edit nobody has been told about yet.
+            std::fs::write(
+                &path,
+                BASE.replace(
+                    "data_dir = \"data\"",
+                    "data_dir = \"data\"\n[cache]\nmaximum_entries = 77",
+                ),
+            )
+            .unwrap();
+            let ctx = Context::new("edit", "", vec![]);
+            crate::audit::scope(ctx.clone(), async {
+                if through_filtering {
+                    reloader
+                        .edit_filtering(|s| {
+                            s.config.global.rewrites[0].answer = "10.0.0.7".into();
+                            Ok(())
+                        })
+                        .unwrap();
+                } else {
+                    reloader
+                        .edit_settings(&serde_json::json!({"udp_payload_size": 1400}))
+                        .unwrap();
+                }
+            })
+            .await;
+            let edit = ctx.changes();
+            assert!(
+                !edit.is_empty()
+                    && edit.iter().all(|c| match c {
+                        Change::Settings { ops, .. } => ops.iter().all(|o| o.path != "cache"),
+                        _ => true,
+                    }),
+                "the edit's own changes only: {edit:?}"
+            );
+            let e = entries(&audit);
+            assert_eq!(e.len(), 1, "{e:?}");
+            assert_eq!(
+                (e[0].action.as_str(), e[0].actor.kind),
+                ("settings.changed_outside", ActorKind::File)
+            );
+            assert!(
+                matches!(&e[0].changes[0], Change::Settings { ops, .. } if ops[0].path == "cache")
+            );
+            reloader.reload().unwrap();
+            assert_eq!(entries(&audit).len(), 1, "recorded once");
+        }
+    }
+
+    /// A reloader over the file as it is now.
+    fn setup_at(dir: &Path, path: &Path) -> (Reloader, Arc<Pipeline>) {
+        let config = Config::from_file(path).unwrap();
+        let pipeline = Arc::new(Pipeline::new(
+            AuthZones::new(),
+            PipelineSettings::from_config(&config).unwrap(),
+        ));
+        let filters = Arc::new(
+            FilterService::new(&config.data_dir, config.filtering.clone(), Name::root()).unwrap(),
+        );
+        pipeline.set_filters(filters.clone());
+        let _ = dir;
+        (
+            Reloader::new(path, config, pipeline.clone(), filters, None),
+            pipeline,
+        )
     }
 
     #[test]

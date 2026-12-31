@@ -5,7 +5,8 @@
 //! `dnsbl/`) and, if asked, the downloaded filter lists (`filters/`), the query log
 //! and statistics (`querylog.db`, a consistent copy; the statistics alone when only they are
 //! asked for), the unusual activity findings and what the detectors learned (`anomalies.json`,
-//! with the query log: it names domains per device) and the DHCP leases (`dhcp/leases.json`). Zone files named by `[[zone]]` are not
+//! with the query log: it names domains per device), the change history (`audit.db`, a consistent
+//! copy, with the History section) and the DHCP leases (`dhcp/leases.json`). Zone files named by `[[zone]]` are not
 //! included: they live wherever the configuration points.
 //!
 //! A backup, a restore and an import can each take only some sections ([`Part`]): a
@@ -16,6 +17,10 @@
 //! before anything is opened, keeping the replaced files as `*.before-restore`; restoring
 //! under a running server would let its in-memory state overwrite the restored files. The
 //! configuration always keeps this server's `data_dir`, so a backup moves between machines.
+//!
+//! The change history is the exception to replacing: restoring it adds the backup's entries to
+//! this server's (entries it already has are kept once), so a restore can never roll the
+//! history back; the restore itself is then recorded.
 
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -83,7 +88,8 @@ pub enum Part {
     Logging,
     /// Users, roles, sessions and API tokens.
     Users,
-    /// The query log and statistics database, and the unusual activity state.
+    /// The query log and statistics database, the unusual activity state and the change
+    /// history.
     History,
 }
 
@@ -157,7 +163,9 @@ impl Part {
             | "geoip" | "dnsbl" | "zone_aliases" => Part::Zones,
             "dhcp" => Part::Dhcp,
             "http" => Part::Web,
-            "log" | "log_export" | "query_log" | "statistics" | "anomalies" => Part::Logging,
+            "log" | "log_export" | "query_log" | "statistics" | "anomalies" | "audit" => {
+                Part::Logging
+            }
             _ => Part::Server,
         })
     }
@@ -169,7 +177,7 @@ impl Part {
             "zones" | "geoip" | "dnsbl" => Part::Zones,
             "auth.json" => Part::Users,
             "filters" => Part::Filtering,
-            QUERY_LOG | ANOMALIES => Part::History,
+            QUERY_LOG | ANOMALIES | AUDIT => Part::History,
             "dhcp" => Part::Dhcp,
             _ => return None,
         })
@@ -251,6 +259,7 @@ pub fn content_parts(config_path: &Path, data_dir: &Path) -> Result<Vec<Part>, S
 
 const QUERY_LOG: &str = "querylog.db";
 const ANOMALIES: &str = netronym_server::anomalies::STATE_FILE;
+const AUDIT: &str = netronym_server::audit::FILE;
 
 /// Writes a backup of `config_path` and `data_dir` as `.tar.gz`.
 pub fn create(config_path: &Path, data_dir: &Path, opts: BackupOptions) -> Result<Vec<u8>, String> {
@@ -303,6 +312,26 @@ pub fn create(config_path: &Path, data_dir: &Path, opts: BackupOptions) -> Resul
         let _ = std::fs::remove_file(&copy);
         if let Some(db) = read? {
             add(&mut tar, QUERY_LOG, &db)?;
+            held.push(Part::History);
+        }
+    }
+    // The change history comes with the History section whatever else was asked for.
+    if want(Part::History) {
+        let mut rnd = [0u8; 8];
+        crate::random(&mut rnd);
+        let copy = data_dir.join(format!(
+            ".backup-audit-{}.db.tmp",
+            data_encoding::HEXLOWER.encode(&rnd)
+        ));
+        let taken = netronym_server::audit::backup_copy_file(data_dir, &copy);
+        let read = match taken {
+            Ok(true) => std::fs::read(&copy).map(Some).map_err(io),
+            Ok(false) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let _ = std::fs::remove_file(&copy);
+        if let Some(db) = read? {
+            add(&mut tar, AUDIT, &db)?;
             held.push(Part::History);
         }
     }
@@ -374,6 +403,7 @@ fn allowed(path: &Path) -> bool {
         | [CONFIG]
         | ["auth.json"]
         | [QUERY_LOG]
+        | [AUDIT]
         | [ANOMALIES]
         | ["dhcp", "leases.json"] => true,
         ["zones" | "filters" | "geoip" | "dnsbl", f] => {
@@ -490,6 +520,11 @@ impl Archive {
             && !db.starts_with(b"SQLite format 3\0")
         {
             return Err("querylog.db in the backup is not an SQLite database".into());
+        }
+        if let Some((_, db)) = files.iter().find(|(p, _)| p == Path::new(AUDIT))
+            && !db.starts_with(b"SQLite format 3\0")
+        {
+            return Err("audit.db in the backup is not an SQLite database".into());
         }
         Ok(Archive {
             manifest,
@@ -717,6 +752,15 @@ pub fn apply_pending(config_path: &Path, data_dir: &Path) -> Result<bool, String
             std::fs::rename(&staged, &target).map_err(io)?;
         }
     }
+    // The history is added to, never replaced.
+    let staged = pending.join(AUDIT);
+    if staged.exists() {
+        match netronym_server::audit::merge_into(&data_dir.join(AUDIT), &staged) {
+            Ok(n) => tracing::info!(entries = n, "change history of the restore merged"),
+            Err(e) => tracing::warn!(error = %e, "the restored change history was not merged"),
+        }
+        let _ = std::fs::remove_file(&staged);
+    }
     std::fs::remove_dir_all(&pending).map_err(io)?;
     Ok(true)
 }
@@ -750,6 +794,94 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(out["http"]["listen"][0].as_str(), Some("0.0.0.0:8053"));
+    }
+
+    #[test]
+    fn the_change_history_is_backed_up_and_merged_on_restore() {
+        use netronym_server::audit::{Actor, ActorKind, AuditConfig, AuditLog, Query, Via};
+        let record = |log: &AuditLog, action: &str| {
+            log.record(
+                Actor::new(ActorKind::User, "alice", Via::Api),
+                action,
+                "",
+                Vec::new(),
+                Default::default(),
+            )
+        };
+        let actions = |dir: &Path| {
+            let log = AuditLog::open(dir, &AuditConfig::default()).unwrap();
+            let q = Query {
+                include_sync: true,
+                limit: 100,
+                ..Query::default()
+            };
+            let mut a: Vec<String> = log
+                .query(&q)
+                .unwrap()
+                .entries
+                .into_iter()
+                .map(|e| e.action)
+                .collect();
+            a.sort();
+            a
+        };
+        let src = tempfile::tempdir().unwrap();
+        let cfg = src.path().join("netronym.toml");
+        std::fs::write(&cfg, "data_dir = \"data\"\n").unwrap();
+        let data = src.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let log = AuditLog::open(&data, &AuditConfig::default()).unwrap();
+        record(&log, "from.backup");
+        record(&log, "in.both");
+
+        // History alone brings it, without asking for the query log.
+        let archive = create(
+            &cfg,
+            &data,
+            BackupOptions {
+                parts: Some(vec![Part::History]),
+                ..BackupOptions::default()
+            },
+        )
+        .unwrap();
+        let mut names = Vec::new();
+        for e in tar::Archive::new(flate2::read::GzDecoder::new(&archive[..]))
+            .entries()
+            .unwrap()
+        {
+            names.push(e.unwrap().path().unwrap().to_string_lossy().into_owned());
+        }
+        assert!(names.contains(&"audit.db".to_string()), "{names:?}");
+        let without = create(
+            &cfg,
+            &data,
+            BackupOptions {
+                parts: Some(vec![Part::Filtering]),
+                ..BackupOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!format!("{:?}", sections(&without).unwrap()).contains("History"));
+
+        // Another server's history is added to, not replaced.
+        let dst = tempfile::tempdir().unwrap();
+        let cfg2 = dst.path().join("netronym.toml");
+        std::fs::write(&cfg2, "data_dir = \"data\"\n").unwrap();
+        let data2 = dst.path().join("data");
+        std::fs::create_dir_all(&data2).unwrap();
+        {
+            let own = AuditLog::open(&data2, &AuditConfig::default()).unwrap();
+            record(&own, "only.here");
+        }
+        stage(&archive, &cfg2, &data2, None, false).unwrap();
+        assert!(apply_pending(&cfg2, &data2).unwrap());
+        assert!(!data2.join("audit.db.before-restore").exists());
+        assert_eq!(actions(&data2), ["from.backup", "in.both", "only.here"]);
+
+        // The same backup again adds nothing.
+        stage(&archive, &cfg2, &data2, None, false).unwrap();
+        apply_pending(&cfg2, &data2).unwrap();
+        assert_eq!(actions(&data2).len(), 3);
     }
 
     #[test]

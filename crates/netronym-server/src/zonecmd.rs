@@ -70,10 +70,38 @@ fn store(config: &Config) -> Result<ZoneStore, String> {
 }
 
 fn load(config: &Config, store: &ZoneStore) -> Result<AuthZones, String> {
-    config
+    let mut zones = config
         .load_all_zones(Some(store))
         .map(|(z, _)| z)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    zones.begin_capture();
+    Ok(zones)
+}
+
+/// What a write command did, for the change history.
+#[derive(Default)]
+struct Written {
+    wrote: bool,
+    captured: Vec<netronym_zone::auth::Captured>,
+}
+
+thread_local! {
+    static WRITTEN: std::cell::RefCell<Written> = std::cell::RefCell::new(Written::default());
+}
+
+fn note_written(captured: Vec<netronym_zone::auth::Captured>) {
+    WRITTEN.with(|w| {
+        let mut w = w.borrow_mut();
+        w.wrote = true;
+        w.captured.extend(captured);
+    });
+}
+
+/// Saves `name`, remembering the record changes made so far for the change history.
+fn persist(store: &ZoneStore, zones: &mut AuthZones, name: &Name) -> Result<(), String> {
+    note_written(zones.take_capture());
+    zones.begin_capture();
+    store.save(zones, name).map_err(|e| e.to_string())
 }
 
 /// A zone in the store that may be edited here.
@@ -134,6 +162,75 @@ fn zone_arg(args: &[String], i: usize) -> Result<Name, String> {
 /// Runs a `zone` subcommand; `args` are the words after `zone`. Commands that write take the
 /// store lock, so they fail while netronymd runs; `list`, `show` and `export` only read.
 pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), String> {
+    WRITTEN.with(|w| *w.borrow_mut() = Written::default());
+    let result = run_command(config, args, out);
+    let written = WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    if result.is_ok() && written.wrote {
+        record(config, args, written);
+    }
+    result
+}
+
+/// The command line with key material left out.
+fn command_line(args: &[String]) -> String {
+    let words: Vec<String> = args
+        .iter()
+        .map(|a| match a.split_once('=') {
+            Some((k @ ("pem" | "file"), _)) => format!("{k}=********"),
+            _ => a.clone(),
+        })
+        .collect();
+    format!("zone {}", words.join(" "))
+}
+
+/// Writes the change history entry of a write command (a history that cannot be opened is
+/// only warned about).
+fn record(config: &Config, args: &[String], written: Written) {
+    use crate::audit::{Actor, ActorKind, AuditLog, Change, Via, os_user, records};
+    let audit = match AuditLog::open(&config.data_dir, &config.audit) {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::warn!(error = %e, "the change was not recorded in the change history");
+            return;
+        }
+    };
+    let command = match args.first().map(String::as_str) {
+        Some("dnssec") => {
+            format!("dnssec.{}", args.get(1).map_or("", String::as_str)).replace('-', "_")
+        }
+        Some(c) => c.to_string(),
+        None => return,
+    };
+    let target = args
+        .get(if command.starts_with("dnssec.") { 2 } else { 1 })
+        .cloned()
+        .unwrap_or_default();
+    let mut changes: Vec<Change> = written
+        .captured
+        .into_iter()
+        .map(|c| {
+            let (added, removed, truncated) = records(&c.added, &c.removed);
+            Change::Zone {
+                zone: c.zone.to_string(),
+                added,
+                removed,
+                truncated,
+            }
+        })
+        .collect();
+    changes.push(Change::Note {
+        text: command_line(args),
+    });
+    audit.record(
+        Actor::new(ActorKind::Cli, os_user(), Via::Cli),
+        &format!("zones.cli.{command}"),
+        &target,
+        changes,
+        serde_json::Map::new(),
+    );
+}
+
+fn run_command(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let _lock = match args.first().map(String::as_str) {
         Some("list" | "show" | "export") | None => None,
         Some(_) => Some(store(config)?.lock().map_err(|e| e.to_string())?),
@@ -209,7 +306,17 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
             zones
                 .load_primary(&name, entries)
                 .map_err(|e| e.to_string())?;
-            store.save(&zones, &name).map_err(|e| e.to_string())?;
+            let lines = zones
+                .zone_records(&name)
+                .into_iter()
+                .map(|(r, _)| r.to_string())
+                .collect();
+            note_written(vec![netronym_zone::auth::Captured {
+                zone: name.clone(),
+                added: lines,
+                removed: Vec::new(),
+            }]);
+            persist(&store, &mut zones, &name)?;
             w(
                 out,
                 format!(
@@ -233,6 +340,7 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
             }
             let mut zones = load(config, &store)?;
             let d = zoneops::delete_zone(&mut zones, &name)?;
+            note_written(Vec::new());
             for m in d.released.iter().chain(&d.catalogs) {
                 store.save(&zones, m).map_err(|e| e.to_string())?;
             }
@@ -254,6 +362,7 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
             let mut zones = load(config, &store)?;
             let (converted, changed) =
                 zoneops::convert_zone(&mut zones, &name, kind, &config.primary_zone_defaults())?;
+            note_written(zones.take_capture());
             for z in &changed {
                 store.save(&zones, z).map_err(|e| e.to_string())?;
             }
@@ -330,7 +439,7 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
                     &config.primary_zone_defaults(),
                 )?
             };
-            store.save(&zones, &name).map_err(|e| e.to_string())?;
+            persist(&store, &mut zones, &name)?;
             for c in &catalogs {
                 store.save(&zones, c).map_err(|e| e.to_string())?;
             }
@@ -433,7 +542,7 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
             let (store, mut zones, name) = store_zone(config, args)?;
             let opts = parse_options(&args[2..])?;
             let catalogs = zoneops::set_zone_options(&mut zones, &name, &opts)?;
-            store.save(&zones, &name).map_err(|e| e.to_string())?;
+            persist(&store, &mut zones, &name)?;
             for c in &catalogs {
                 store.save(&zones, c).map_err(|e| e.to_string())?;
             }
@@ -450,7 +559,7 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
                     added += 1;
                 }
             }
-            store.save(&zones, &name).map_err(|e| e.to_string())?;
+            persist(&store, &mut zones, &name)?;
             w(
                 out,
                 format!(
@@ -473,7 +582,7 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
                     removed += 1;
                 }
             }
-            store.save(&zones, &name).map_err(|e| e.to_string())?;
+            persist(&store, &mut zones, &name)?;
             w(
                 out,
                 format!(
@@ -500,7 +609,7 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
             }
             let outcome = zoneops::dnssec(&mut zones, &name, action, &words)?;
             if outcome.changed {
-                store.save(&zones, &name).map_err(|e| e.to_string())?;
+                persist(&store, &mut zones, &name)?;
             }
             w(out, outcome.message)
         }
@@ -542,6 +651,48 @@ mod tests {
         assert!(run_ok(&cfg, &["show", "a.test"]).contains("serial 5"));
         drop(server);
         run(&cfg, &args, &mut Vec::new()).unwrap();
+    }
+
+    #[test]
+    fn write_commands_are_recorded_for_the_change_history() {
+        use crate::audit::{ActorKind, AuditLog, Change, Query};
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("netronym.toml");
+        std::fs::write(
+            dir.path().join("a.zone"),
+            "$TTL 300\n@ SOA ns hostmaster 5 3600 600 86400 60\n@ NS ns\nns A 192.0.2.1\n",
+        )
+        .unwrap();
+        let cfg = Config::from_toml("data_dir = \"data\"\n", &cfg_path).unwrap();
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let zone_file = dir.path().join("a.zone").display().to_string();
+        run_ok(&cfg, &["import", "a.test", &zone_file]);
+        run_ok(&cfg, &["add", "a.test", "www 300 A 192.0.2.2"]);
+        run_ok(&cfg, &["show", "a.test"]);
+        let log = AuditLog::open(&cfg.data_dir, &cfg.audit).unwrap();
+        let e = log
+            .query(&Query {
+                include_sync: true,
+                ..Query::default()
+            })
+            .unwrap()
+            .entries;
+        assert_eq!(
+            e.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
+            ["zones.cli.add", "zones.cli.import"],
+            "reading records nothing"
+        );
+        assert_eq!(
+            (e[0].actor.kind, e[0].target.as_str()),
+            (ActorKind::Cli, "a.test")
+        );
+        assert!(!e[0].actor.name.is_empty());
+        assert!(
+            matches!(&e[0].changes[0], Change::Zone { added, .. } if added == &["www.a.test. 300 IN A 192.0.2.2"])
+        );
+        assert!(
+            matches!(&e[0].changes[1], Change::Note { text } if text == "zone add a.test www 300 A 192.0.2.2")
+        );
     }
 
     #[test]

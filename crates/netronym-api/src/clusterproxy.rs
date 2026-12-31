@@ -9,7 +9,9 @@
 //! account's password, two-factor and API tokens, deleting API tokens, the shared keys of
 //! `PATCH /settings` (the rest applies here), new primary and forwarder zones and changes to
 //! the cluster's zones. On the primary, the same changes tell the secondaries to sync.
-//! `If-Match` goes to the primary and the answer's `ETag` comes back.
+//! `If-Match` goes to the primary and the answer's `ETag` comes back. The primary's change
+//! history records the change with the secondary as its origin and the user's own address: the
+//! forwarded request names both (believed only with the cluster token).
 
 use std::sync::Arc;
 
@@ -26,7 +28,7 @@ use serde_json::Value;
 use crate::ApiState;
 use crate::auth::Auth;
 use crate::auth::store::SessionKind;
-use crate::cluster::{TOKEN_HEADER, USER_HEADER};
+use crate::cluster::{ADDRESS_HEADER, ORIGIN_HEADER, TOKEN_HEADER, USER_HEADER, VIA_HEADER};
 use crate::clustersync::{NODE_TIMEOUT, SHARED_BLOCK_PAGE, SHARED_KEYS};
 use crate::error::ApiError;
 
@@ -149,8 +151,10 @@ fn forwarded_headers(
     parts: &axum::http::request::Parts,
     token: String,
     user: &str,
+    who: Vec<(&'static str, String)>,
 ) -> Vec<(&'static str, String)> {
     let mut headers = vec![(TOKEN_HEADER, token), (USER_HEADER, user.to_string())];
+    headers.extend(who);
     let if_match: Vec<&str> = parts
         .headers
         .get_all(header::IF_MATCH)
@@ -163,12 +167,38 @@ fn forwarded_headers(
     headers
 }
 
+/// What the primary's change history records of who made the request: this node, the client's
+/// address and how the user connected.
+fn who_headers(
+    cs: &ClusterState,
+    parts: &axum::http::request::Parts,
+    login: bool,
+    client: Option<std::net::IpAddr>,
+) -> Vec<(&'static str, String)> {
+    let via = if parts.extensions.get::<crate::audit::McpTool>().is_some() {
+        "mcp"
+    } else if login {
+        "web"
+    } else {
+        "api"
+    };
+    let mut out = vec![(VIA_HEADER, via.to_string())];
+    if let Some(n) = cs.self_node() {
+        out.push((ORIGIN_HEADER, n.name.clone()));
+    }
+    if let Some(ip) = client {
+        out.push((ADDRESS_HEADER, ip.to_string()));
+    }
+    out
+}
+
 /// Sends the request to the primary on behalf of `username`.
 async fn forward(
     cs: &ClusterState,
     parts: &axum::http::request::Parts,
     body: Vec<u8>,
     username: &str,
+    who: Vec<(&'static str, String)>,
 ) -> Result<client::Reply, ApiError> {
     let primary = cs
         .primary()
@@ -187,7 +217,7 @@ async fn forward(
         method: parts.method.as_str(),
         base: &primary.url,
         path,
-        headers: forwarded_headers(parts, cs.token.clone(), username),
+        headers: forwarded_headers(parts, cs.token.clone(), username, who),
         body: (!body.is_empty()).then_some(body),
         content_type,
         pin: primary.certificate_sha256.as_deref(),
@@ -281,8 +311,13 @@ pub async fn layer(State(state): State<Arc<ApiState>>, req: Request, next: Next)
         Err(e) => return e.into_response(),
     };
     let user = auth.0.username.clone();
+    let client = crate::auth::ClientAddr::from_request_parts(&mut parts, &state)
+        .await
+        .ok()
+        .map(|c| c.0);
+    let who = || who_headers(&cs, &parts, auth.0.kind == SessionKind::Login, client);
     match kind {
-        Kind::Shared => match forward(&cs, &parts, bytes, &user).await {
+        Kind::Shared => match forward(&cs, &parts, bytes, &user, who()).await {
             Ok(r) => {
                 if (200..300).contains(&r.status) {
                     sync_after(&state).await;
@@ -304,7 +339,7 @@ pub async fn layer(State(state): State<Arc<ApiState>>, req: Request, next: Next)
             let (shared, local) = split_settings(patch);
             if !shared.is_empty() {
                 let body = serde_json::to_vec(&Value::Object(shared)).unwrap_or_default();
-                match forward(&cs, &parts, body, &user).await {
+                match forward(&cs, &parts, body, &user, who()).await {
                     Ok(r) if (200..300).contains(&r.status) => sync_after(&state).await,
                     Ok(r) => return reply_response(r),
                     Err(e) => return e.into_response(),
@@ -326,7 +361,7 @@ pub async fn layer(State(state): State<Arc<ApiState>>, req: Request, next: Next)
                     .run(Request::from_parts(parts, Body::from(bytes)))
                     .await;
             }
-            match forward(&cs, &parts, bytes, &user).await {
+            match forward(&cs, &parts, bytes, &user, who()).await {
                 Ok(r) => {
                     if (200..300).contains(&r.status)
                         && let Ok(server) = state.server()
@@ -339,7 +374,7 @@ pub async fn layer(State(state): State<Arc<ApiState>>, req: Request, next: Next)
                 Err(e) => e.into_response(),
             }
         }
-        Kind::Zone(zone) => match forward(&cs, &parts, bytes, &user).await {
+        Kind::Zone(zone) => match forward(&cs, &parts, bytes, &user, who()).await {
             Ok(r) => {
                 if (200..300).contains(&r.status)
                     && let Ok(server) = state.server()
@@ -410,10 +445,18 @@ mod tests {
             }
             req.body(()).unwrap().into_parts().0
         };
-        let with = forwarded_headers(&parts(Some("\"a\"")), "tok".into(), "bob");
+        let who = vec![
+            (VIA_HEADER, "web".to_string()),
+            (ORIGIN_HEADER, "ns2".to_string()),
+            (ADDRESS_HEADER, "192.0.2.7".to_string()),
+        ];
+        let with = forwarded_headers(&parts(Some("\"a\"")), "tok".into(), "bob", who.clone());
         assert!(with.contains(&("if-match", "\"a\"".to_string())));
         assert!(with.contains(&(USER_HEADER, "bob".to_string())));
-        let without = forwarded_headers(&parts(None), "tok".into(), "bob");
+        for h in &who {
+            assert!(with.contains(h), "{h:?}");
+        }
+        let without = forwarded_headers(&parts(None), "tok".into(), "bob", Vec::new());
         assert!(without.iter().all(|(k, _)| *k != "if-match"));
 
         let r = reply_response(client::Reply {

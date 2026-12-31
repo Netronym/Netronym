@@ -270,6 +270,8 @@ pub struct Principal {
     pub groups: Vec<String>,
     /// Member of Administrators.
     pub admin: bool,
+    /// The name of the API token the request used, if it used one.
+    pub token_name: Option<String>,
 }
 
 impl Principal {
@@ -304,6 +306,10 @@ pub struct AuthStore {
     /// The file's modification time and size as last read or written, to notice changes made
     /// by `netronymd user` while the server runs.
     stamp: Mutex<Option<(std::time::SystemTime, u64)>>,
+    /// Where users, roles and tokens are recorded when they change.
+    audit: std::sync::OnceLock<Arc<netronym_server::audit::AuditLog>>,
+    /// The users as the change history last saw them (see [`view_of`]).
+    view: Mutex<Option<serde_json::Value>>,
 }
 
 fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
@@ -409,6 +415,8 @@ impl AuthStore {
             // Dropped permissions are written with the next save.
             dirty: AtomicBool::new(stripped),
             stamp: Mutex::new(file_stamp(path)),
+            audit: std::sync::OnceLock::new(),
+            view: Mutex::new(None),
         };
         if stripped {
             tracing::debug!(path = %path.display(), "permissions of removed sections dropped");
@@ -437,7 +445,87 @@ impl AuthStore {
         std::fs::rename(&tmp, &self.path).map_err(io)?;
         self.dirty.store(false, Ordering::Release);
         *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) = file_stamp(&self.path);
+        self.record_changes(data);
         Ok(())
+    }
+
+    /// Lets changes to users, roles, tokens and zone access be recorded. What the file holds
+    /// now is compared with what the history last saw: a difference was made outside the
+    /// server (`netronymd user`), or by a restore.
+    pub fn set_audit(&self, audit: Arc<netronym_server::audit::AuditLog>) {
+        if self.audit.set(audit).is_err() {
+            return;
+        }
+        let g = self.lock();
+        self.compare_view(&view_of(&g, Timestamp::now()), true);
+    }
+
+    /// Records the difference between the users now and when the history last looked.
+    fn record_changes(&self, data: &AuthData) {
+        use netronym_server::audit::{Change, cap, diff, mask};
+        let Some(audit) = self.audit.get() else {
+            return;
+        };
+        let now = Timestamp::now();
+        let new = view_of(data, now);
+        let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut old) = view.take() else {
+            audit.set_snapshot("users", &new);
+            *view = Some(new);
+            return;
+        };
+        drop_expired_tokens(&mut old, now);
+        if old != new {
+            let mut ops = diff(&old, &new);
+            mask(&mut ops);
+            let (ops, truncated) = cap(ops);
+            if !ops.is_empty() {
+                audit.change(Change::Users { ops, truncated }, "users.changed");
+            }
+            audit.set_snapshot("users", &new);
+        }
+        *view = Some(new);
+    }
+
+    /// Records what differs from the history's last snapshot as made outside the server.
+    fn compare_view(&self, new: &serde_json::Value, startup: bool) {
+        use netronym_server::audit::{Actor, ActorKind, Change, Via, cap, diff, mask};
+        let Some(audit) = self.audit.get() else {
+            return;
+        };
+        let old = audit.snapshot("users").map(|mut o| {
+            drop_expired_tokens(&mut o, Timestamp::now());
+            o
+        });
+        if let Some(old) = old
+            && old != *new
+        {
+            let mut ops = diff(&old, new);
+            mask(&mut ops);
+            let (ops, truncated) = cap(ops);
+            if !ops.is_empty() {
+                let change = Change::Users { ops, truncated };
+                if startup && audit.restored_pending() {
+                    audit.record(
+                        Actor::system(),
+                        "backup.restored",
+                        "",
+                        vec![change],
+                        serde_json::Map::new(),
+                    );
+                } else {
+                    audit.record(
+                        Actor::new(ActorKind::File, "auth.json", Via::File),
+                        "users.changed_outside",
+                        "",
+                        vec![change],
+                        serde_json::Map::new(),
+                    );
+                }
+            }
+        }
+        audit.set_snapshot("users", new);
+        *self.view.lock().unwrap_or_else(|e| e.into_inner()) = Some(new.clone());
     }
 
     /// Reads the file again when something else changed it (`netronymd user` beside the
@@ -484,6 +572,7 @@ impl AuthStore {
             self.dirty.store(true, Ordering::Release);
         }
         *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) = now;
+        self.compare_view(&view_of(&g, Timestamp::now()), false);
         tracing::info!(path = %self.path.display(), "authentication file changed on disk; reloaded");
         true
     }
@@ -728,6 +817,8 @@ impl AuthStore {
             }),
             dirty: AtomicBool::new(false),
             stamp: Mutex::new(None),
+            audit: std::sync::OnceLock::new(),
+            view: Mutex::new(None),
         };
         let g = store.lock();
         store.write(&g)
@@ -810,6 +901,7 @@ impl AuthStore {
             permissions: permissions_of(&g.groups, user),
             groups: user.groups.clone(),
             admin: is_admin(user),
+            token_name: None,
         })
     }
 
@@ -871,6 +963,21 @@ impl AuthStore {
         }
         g.sessions.push(session.clone());
         self.write(&g)?;
+        drop(g);
+        if kind == SessionKind::Login
+            && let Some(audit) = self.audit.get()
+        {
+            use netronym_server::audit::{Actor, ActorKind, Via};
+            let mut actor = Actor::new(ActorKind::User, username, Via::Web);
+            actor.address = Some(from);
+            audit.record(
+                actor,
+                "session.login",
+                username,
+                Vec::new(),
+                Default::default(),
+            );
+        }
         Ok((token, session))
     }
 
@@ -917,6 +1024,10 @@ impl AuthStore {
             permissions: permissions_of(&data.groups, user),
             groups: user.groups.clone(),
             admin: is_admin(user),
+            token_name: session
+                .name
+                .clone()
+                .filter(|_| session.kind == SessionKind::Api),
         })
     }
 
@@ -1605,6 +1716,85 @@ fn permissions_of(groups: &[Group], user: &User) -> Permissions {
     p
 }
 
+/// The first 16 hex digits of the SHA-256 of `text`, marking a secret so that a change of it
+/// can be told without keeping it (the change history drops the marker before storing).
+fn secret_mark(text: &str) -> String {
+    let d = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    format!(
+        "********#{}",
+        &data_encoding::HEXLOWER.encode(d.as_ref())[..16]
+    )
+}
+
+/// Tokens that expired since `view` was taken are not a change anyone made.
+fn drop_expired_tokens(view: &mut serde_json::Value, now: Timestamp) {
+    if let Some(t) = view.get_mut("tokens").and_then(|t| t.as_object_mut()) {
+        t.retain(|_, v| {
+            v.get("expires")
+                .and_then(|e| e.as_str())
+                .and_then(|e| e.parse::<Timestamp>().ok())
+                .is_none_or(|e| e > now)
+        });
+    }
+}
+
+/// What the change history keeps of the users: their settings, roles, zone access and API
+/// tokens, with passwords and second factors only as marks. Login sessions and activity
+/// (last login, last seen) are left out.
+fn view_of(data: &AuthData, now: Timestamp) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let users: serde_json::Map<String, Value> = data
+        .users
+        .iter()
+        .map(|u| {
+            let password = serde_json::to_string(&u.password).unwrap_or_default();
+            let totp = u
+                .totp
+                .as_ref()
+                .map(|t| secret_mark(&format!("{}|{}", t.secret, t.pending)));
+            (
+                u.username.clone(),
+                json!({
+                    "display_name": u.display_name,
+                    "disabled": u.disabled,
+                    "session_timeout_secs": u.session_timeout_secs,
+                    "groups": u.groups,
+                    "source": source_name(u.source),
+                    "password": secret_mark(&password),
+                    "totp": totp,
+                }),
+            )
+        })
+        .collect();
+    let roles: serde_json::Map<String, Value> = data
+        .groups
+        .iter()
+        .map(|g| {
+            (
+                g.name.clone(),
+                json!({"description": g.description, "permissions": g.permissions}),
+            )
+        })
+        .collect();
+    let tokens: serde_json::Map<String, Value> = data
+        .sessions
+        .iter()
+        .filter(|s| s.kind == SessionKind::Api && s.expires.is_none_or(|e| e > now))
+        .map(|s| {
+            (
+                s.id.clone(),
+                json!({"user": s.username, "name": s.name, "expires": s.expires.map(|e| e.to_string())}),
+            )
+        })
+        .collect();
+    json!({
+        "users": users,
+        "roles": roles,
+        "zone_access": data.zone_access,
+        "tokens": tokens,
+    })
+}
+
 fn source_name(s: UserSource) -> &'static str {
     match s {
         UserSource::Local => "local",
@@ -1865,5 +2055,42 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap_or_else(|e| panic!("{e}"));
         assert!(!server.reload_if_changed());
         assert!(server.check_password("admin", "second password!").is_ok());
+    }
+
+    #[test]
+    fn a_token_that_expired_since_the_last_look_is_not_a_change_made_outside() {
+        use netronym_server::audit::{AuditConfig, AuditLog, Query};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("auth.json");
+        let s = AuthStore::open(&path).unwrap_or_else(|e| panic!("{e}"));
+        s.create_first_admin("admin", None, "first password!")
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.create_session(
+            SessionKind::Api,
+            "admin",
+            Some("short".into()),
+            Some(Timestamp::now() + jiff::SignedDuration::from_millis(300)),
+            ip(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let log = AuditLog::open(dir.path(), &AuditConfig::default()).unwrap();
+        // The history saw the token.
+        s.set_audit(log.clone());
+        assert!(
+            log.snapshot("users").unwrap()["tokens"]
+                .as_object()
+                .is_some_and(|t| t.len() == 1)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        // Another look, as when the file is read again: the token is gone by itself.
+        s.compare_view(&view_of(&s.lock(), Timestamp::now()), false);
+        let page = log
+            .query(&Query {
+                include_sync: true,
+                ..Query::default()
+            })
+            .unwrap();
+        assert!(page.entries.is_empty(), "{:?}", page.entries);
     }
 }

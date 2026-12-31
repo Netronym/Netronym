@@ -1132,3 +1132,19 @@ fn published_zonemd_follows_every_change() {
     check(&z);
     check_history(&before, &z, from);
 }
+
+#[test]
+fn signing_records_are_not_captured_for_the_history() {
+    let mut z = signed(nsec3());
+    z.begin_capture();
+    z.add_record(
+        &zn(),
+        rr("new.example. 300 A 192.0.2.50"),
+        RecordInfo::new(),
+    )
+    .unwrap();
+    let captured = z.take_capture();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].added, ["new.example. 300 IN A 192.0.2.50"]);
+    assert!(captured[0].removed.is_empty());
+}

@@ -189,6 +189,7 @@ pub struct Pipeline {
     filters: OnceLock<Arc<crate::filterlists::FilterService>>,
     stats: OnceLock<Arc<netronym_stats::Stats>>,
     anomalies: OnceLock<Arc<crate::anomalies::AnomalyService>>,
+    audit: OnceLock<Arc<crate::audit::AuditLog>>,
     log_export: RwLock<Option<Arc<crate::logexport::LogExport>>>,
     custom_upstreams:
         std::sync::Mutex<HashMap<Vec<String>, Arc<crate::recursion::CustomUpstreams>>>,
@@ -273,6 +274,7 @@ impl Pipeline {
             filters: OnceLock::new(),
             stats: OnceLock::new(),
             anomalies: OnceLock::new(),
+            audit: OnceLock::new(),
             log_export: RwLock::new(None),
             custom_upstreams: std::sync::Mutex::new(HashMap::new()),
             feature_hooks: RwLock::new(Arc::new(recordtypes::FeatureHooks::default())),
@@ -576,6 +578,12 @@ impl Pipeline {
     /// The query log and statistics, when on.
     pub fn stats(&self) -> Option<&Arc<netronym_stats::Stats>> {
         self.stats.get()
+    }
+
+    /// Lets applied DNS UPDATE messages be recorded in the change history (when `[audit]`
+    /// asks for it).
+    pub fn set_audit(&self, audit: Arc<crate::audit::AuditLog>) {
+        let _ = self.audit.set(audit);
     }
 
     /// Turns the per-device unusual activity watch on (see `anomalies.rs`).
@@ -1276,11 +1284,15 @@ impl Pipeline {
                     tsig_key.map_or(String::new(), |k| format!(" using key '{k}'")),
                     ctx.remote
                 );
-                let result = {
+                let audit = self.audit.get().filter(|a| a.dns_updates());
+                let (result, captured) = {
                     let mut zones = self.zones.write().unwrap_or_else(|e| e.into_inner());
+                    if audit.is_some() {
+                        zones.begin_capture();
+                    }
                     // Checked again under the write lock: the update applies to the zone its
                     // prerequisites were checked against.
-                    zones
+                    let result = zones
                         .check_update_prerequisites(&zone, &request.answers)
                         .and_then(|()| zones.prescan_update(&zone, &request.authority))
                         .map(|()| {
@@ -1290,7 +1302,8 @@ impl Pipeline {
                                 &request.additional,
                                 &comment,
                             )
-                        })
+                        });
+                    (result, zones.take_capture())
                 };
                 match result {
                     Err(rcode) => reply(rcode),
@@ -1302,6 +1315,9 @@ impl Pipeline {
                         if changed {
                             self.notifier.trigger(&zone);
                             self.refresher.zone_changed(&zone);
+                            if let Some(audit) = audit {
+                                record_update(audit, ctx, tsig_key, &zone, captured);
+                            }
                         }
                         tracing::info!(%zone, remote = %ctx.remote, changed, "zone UPDATE applied");
                         reply(Rcode::NOERROR)
@@ -2139,6 +2155,42 @@ pub use recordtypes::{
     FeatureHost, PostProcessor, QueryLogEntry, QueryLogger, RequestBlockingHandler,
     RequestController,
 };
+
+/// Records an applied DNS UPDATE message in the change history.
+fn record_update(
+    audit: &crate::audit::AuditLog,
+    ctx: &RequestContext,
+    tsig_key: Option<&Name>,
+    zone: &Name,
+    captured: Vec<netronym_zone::auth::Captured>,
+) {
+    use crate::audit::{Actor, ActorKind, Change, Via, records};
+    let changes: Vec<Change> = captured
+        .into_iter()
+        .map(|c| {
+            let (added, removed, truncated) = records(&c.added, &c.removed);
+            Change::Zone {
+                zone: c.zone.to_string(),
+                added,
+                removed,
+                truncated,
+            }
+        })
+        .collect();
+    let mut actor = Actor::new(
+        ActorKind::DnsUpdate,
+        tsig_key.map_or_else(|| "unsigned".to_string(), ToString::to_string),
+        Via::Dns,
+    );
+    actor.address = Some(ctx.remote.ip());
+    audit.record(
+        actor,
+        "zones.dns_update",
+        &zone.to_string(),
+        changes,
+        serde_json::Map::new(),
+    );
+}
 
 #[cfg(test)]
 mod tests;

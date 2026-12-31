@@ -114,7 +114,7 @@ async fn local_health(s: &ApiState, days: u32) -> ApiResult<ListsHealth> {
     let store = server.filters.store();
     let stats = server.pipeline.stats().cloned();
     let now = netronym_stats::now_ms();
-    tokio::task::spawn_blocking(move || {
+    netronym_server::audit::spawn_blocking(move || {
         let (hits, statistics) = match &stats {
             Some(st) => (
                 st.list_hits(now - i64::from(days) * DAY_MS)?,
@@ -211,7 +211,7 @@ async fn local_top(s: &ApiState, id: u32, days: u32, limit: usize) -> ApiResult<
     let serving = server.filters.current();
     let stats = server.pipeline.stats().cloned();
     let since = netronym_stats::now_ms() - i64::from(days) * DAY_MS;
-    let (query_log, rules) = tokio::task::spawn_blocking(move || {
+    let (query_log, rules) = netronym_server::audit::spawn_blocking(move || {
         let Some(st) = stats else {
             return Ok((false, Vec::new()));
         };

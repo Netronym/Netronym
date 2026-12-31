@@ -55,6 +55,7 @@ Pi-hole installations.
   - DHCP with DNS registration;
   - a query log and statistics;
   - unusual activity per device: query rate spikes, heavy traffic to one domain, many new domains, regular phone-home, NXDOMAIN storms and random-looking names, learned per device, explained, with acknowledge, mute and notifications;
+  - change history: who changed what, when, with the difference, for settings, filtering, zones and users;
   - clustering (shared zones and settings over the cluster catalog);
   - users, roles, per-zone access lists, two-factor login, single sign-on (OpenID Connect),
     LDAP and API tokens;

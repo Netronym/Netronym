@@ -9,8 +9,21 @@ use netronym_cluster::{ClusterState, Node, client};
 use serde::de::DeserializeOwned;
 
 use crate::ApiState;
-use crate::cluster::{TOKEN_HEADER, USER_HEADER};
+use crate::cluster::{ORIGIN_HEADER, TOKEN_HEADER, USER_HEADER};
 use crate::error::{ApiError, ApiResult};
+
+/// The cluster token, the user and this node's name (the other node's change history says
+/// where a change came from).
+fn origin_headers(cs: &ClusterState, username: &str) -> Vec<(&'static str, String)> {
+    let mut h = vec![
+        (TOKEN_HEADER, cs.token.clone()),
+        (USER_HEADER, username.to_string()),
+    ];
+    if let Some(n) = cs.self_node() {
+        h.push((ORIGIN_HEADER, n.name.clone()));
+    }
+    h
+}
 
 /// How long a node may take to answer a dashboard request.
 const VIEW_TIMEOUT: Duration = Duration::from_secs(10);
@@ -66,10 +79,7 @@ pub async fn get<T: DeserializeOwned>(
         method: "GET",
         base: &node.url,
         path: &format!("api/v1/{}", path_and_query.trim_start_matches('/')),
-        headers: vec![
-            (TOKEN_HEADER, cs.token.clone()),
-            (USER_HEADER, username.to_string()),
-        ],
+        headers: origin_headers(cs, username),
         body: None,
         content_type: None,
         pin: node.certificate_sha256.as_deref(),
@@ -95,10 +105,7 @@ async fn post<T: DeserializeOwned>(
         method: "POST",
         base: &node.url,
         path: &format!("api/v1/{}", path.trim_start_matches('/')),
-        headers: vec![
-            (TOKEN_HEADER, cs.token.clone()),
-            (USER_HEADER, username.to_string()),
-        ],
+        headers: origin_headers(cs, username),
         body: Some(serde_json::to_vec(body).map_err(|e| e.to_string())?),
         content_type: Some("application/json"),
         pin: node.certificate_sha256.as_deref(),

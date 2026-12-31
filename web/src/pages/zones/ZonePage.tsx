@@ -1,11 +1,11 @@
 import { ActionIcon, Alert, Anchor, Autocomplete, Badge, Button, Card, Checkbox, Code, Group, Modal, NumberInput, Select, SimpleGrid, Stack, Switch, Table, Tabs, Text, Textarea, TextInput, Title, Tooltip } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useDisclosure } from "@mantine/hooks";
-import { IconArrowsExchange, IconCopy, IconDownload, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconArrowsExchange, IconCopy, IconDownload, IconHistory, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { ZoneAccessTab } from "./ZoneAccessTab";
@@ -856,6 +856,16 @@ export function ZonePage() {
             {(z.kind === "primary" || z.kind === "forwarder") && can("zones", "modify") && (
               <Button variant="default" leftSection={<IconCopy size={16} />} onClick={cloneModal.open}>
                 {t("Clone")}
+              </Button>
+            )}
+            {can("administration") && (
+              <Button
+                variant="default"
+                leftSection={<IconHistory size={16} />}
+                component={Link}
+                to={`/admin/audit?target=${encodeURIComponent(z.name.replace(/\.$/, ""))}&action=zones.`}
+              >
+                {t("History")}
               </Button>
             )}
             {!fromFile && z.my_access.includes("delete") && (

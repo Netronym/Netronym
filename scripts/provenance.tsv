@@ -1,5 +1,6 @@
 # PATH<TAB>original | derived:<adguard|technitium|telltale, "+"-joined, sorted>. See scripts/check-citations.sh.
 crates/netronym-api/build.rs	original
+crates/netronym-api/src/audit.rs	original
 crates/netronym-api/src/auth/ldap.rs	derived:technitium
 crates/netronym-api/src/auth/mod.rs	original
 crates/netronym-api/src/auth/oidc.rs	original
@@ -24,6 +25,7 @@ crates/netronym-api/src/notifywatch.rs	original
 crates/netronym-api/src/oui.rs	original
 crates/netronym-api/src/routes/admin.rs	original
 crates/netronym-api/src/routes/anomalies.rs	original
+crates/netronym-api/src/routes/audit.rs	original
 crates/netronym-api/src/routes/cache.rs	original
 crates/netronym-api/src/routes/cluster.rs	original
 crates/netronym-api/src/routes/dhcp.rs	original
@@ -43,6 +45,7 @@ crates/netronym-api/src/tools.rs	original
 crates/netronym-api/src/web.rs	original
 crates/netronym-api/tests/admin.rs	original
 crates/netronym-api/tests/anomalies.rs	original
+crates/netronym-api/tests/audit.rs	original
 crates/netronym-api/tests/blockpage.rs	original
 crates/netronym-api/tests/cache.rs	original
 crates/netronym-api/tests/cluster.rs	original
@@ -205,6 +208,10 @@ crates/netronym-server/src/anomalies.rs	derived:telltale
 crates/netronym-server/src/anomalies/dga.rs	derived:telltale
 crates/netronym-server/src/anomalies/engine.rs	derived:telltale
 crates/netronym-server/src/anomalies/tests.rs	derived:telltale
+crates/netronym-server/src/audit.rs	original
+crates/netronym-server/src/audit/diff.rs	original
+crates/netronym-server/src/audit/store.rs	original
+crates/netronym-server/src/audit/tests.rs	original
 crates/netronym-server/src/clients.rs	derived:adguard
 crates/netronym-server/src/clients/mdns.rs	derived:telltale
 crates/netronym-server/src/clients/netlink.rs	original

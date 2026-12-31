@@ -14,7 +14,7 @@ export const SECTIONS: { value: Part; label: string; description: string }[] = [
   { value: "web", label: "Web service", description: "Web UI settings, single sign-on, LDAP" },
   { value: "logging", label: "Logging", description: "Server log, query log and statistics settings, log export" },
   { value: "users", label: "Users", description: "Users, roles and API tokens" },
-  { value: "history", label: "History", description: "The query log and statistics themselves" },
+  { value: "history", label: "History", description: "The query log, the statistics and the change history themselves" },
 ];
 
 /** Checkboxes for sections; `available` limits them (the others are shown disabled). */

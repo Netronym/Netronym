@@ -378,3 +378,62 @@ async fn secondary_forwards_to_primary() {
     let r = send_signed(&secondary, &add, &key()).await;
     assert_eq!(r.rcode, Rcode::REFUSED);
 }
+
+#[tokio::test]
+async fn applied_updates_are_recorded_in_the_change_history_only_when_asked() {
+    use netronym_server::audit::{AuditConfig, AuditLog, Change, Query};
+
+    let dir = tempfile::tempdir().unwrap();
+    let wanted = AuditConfig {
+        dns_updates: true,
+        ..AuditConfig::default()
+    };
+    let log = AuditLog::open(dir.path(), &wanted).unwrap();
+    let p = Pipeline::new(primary_zones(TransferAccess::Allow), settings(53));
+    p.set_audit(log.clone());
+    let entries = |log: &AuditLog| {
+        log.query(&Query {
+            include_sync: true,
+            ..Query::default()
+        })
+        .unwrap()
+        .entries
+    };
+
+    let r = send_signed(
+        &p,
+        &update_msg(&[], &[rr("new.example. 300 A 192.0.2.5")]),
+        &key(),
+    )
+    .await;
+    assert_eq!(r.rcode, Rcode::NOERROR);
+    let e = entries(&log);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].action, "zones.dns_update");
+    assert_eq!(
+        (e[0].actor.name.as_str(), e[0].target.as_str()),
+        ("ddns.key.", "example.")
+    );
+    assert_eq!(e[0].actor.address, Some("127.0.0.9".parse().unwrap()));
+    assert!(
+        matches!(&e[0].changes[0], Change::Zone { added, .. } if added == &["new.example. 300 IN A 192.0.2.5"])
+    );
+
+    // Unsigned updates name no key; a refused one changes nothing and records nothing.
+    send(&p, &update_msg(&[], &[rr("two.example. 300 A 192.0.2.6")])).await;
+    assert_eq!(entries(&log)[0].actor.name, "unsigned");
+    send(
+        &p,
+        &update_msg(&[delete_rrset("missing.example.", Rtype::A)], &[]),
+    )
+    .await;
+    assert_eq!(entries(&log).len(), 2);
+
+    // Off by default.
+    let quiet = tempfile::tempdir().unwrap();
+    let log = AuditLog::open(quiet.path(), &AuditConfig::default()).unwrap();
+    let p = Pipeline::new(primary_zones(TransferAccess::Allow), settings(53));
+    p.set_audit(log.clone());
+    send(&p, &update_msg(&[], &[rr("new.example. 300 A 192.0.2.5")])).await;
+    assert!(entries(&log).is_empty());
+}

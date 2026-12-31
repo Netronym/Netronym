@@ -113,7 +113,7 @@ async fn create_user(
 ) -> ApiResult<(StatusCode, Json<UserInfo>)> {
     auth.require(Section::Administration, Access::Modify)?;
     let store = s.auth.clone();
-    let user = tokio::task::spawn_blocking(move || {
+    let user = netronym_server::audit::spawn_blocking(move || {
         store.create_user(NewUser {
             username: req.username,
             display_name: req.display_name,
@@ -201,7 +201,7 @@ async fn update_user(
         .username
         .clone()
         .filter(|n| !n.trim().is_empty() && n.trim() != name);
-    let updated = tokio::task::spawn_blocking(move || {
+    let updated = netronym_server::audit::spawn_blocking(move || {
         if let Some(n) = rename {
             name = store.rename_user(&name, &n)?.username;
         }

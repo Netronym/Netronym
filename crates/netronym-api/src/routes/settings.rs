@@ -60,7 +60,7 @@ async fn get_settings(
 ) -> ApiResult<Json<serde_json::Value>> {
     auth.require(Section::Settings, Access::View)?;
     let reloader = s.server()?.reloader.clone();
-    let v = tokio::task::spawn_blocking(move || reloader.settings())
+    let v = netronym_server::audit::spawn_blocking(move || reloader.settings())
         .await
         .map_err(|e| ApiError::internal(e.to_string()))??;
     Ok(Json(v))
@@ -94,9 +94,10 @@ async fn patch_settings(
     let patch: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("invalid JSON: {e}")))?;
     let reloader = s.server()?.reloader.clone();
-    let (settings, report) = tokio::task::spawn_blocking(move || reloader.edit_settings(&patch))
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))??;
+    let (settings, report) =
+        netronym_server::audit::spawn_blocking(move || reloader.edit_settings(&patch))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))??;
     s.server()?.record_types.settle().await;
     if !report.applied.is_empty() || !report.restart_needed.is_empty() {
         tracing::info!(
@@ -312,7 +313,7 @@ async fn get_backup(
         server.reloader.path().to_path_buf(),
         server.data_dir.clone(),
     );
-    let archive = tokio::task::spawn_blocking(move || {
+    let archive = netronym_server::audit::spawn_blocking(move || {
         zones.flush();
         store.flush().map_err(|e| e.to_string())?;
         backup::create(
@@ -354,10 +355,11 @@ async fn get_backup(
 async fn block_page_ca(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Response> {
     auth.require(Section::Settings, Access::View)?;
     let data = s.server()?.data_dir.clone();
-    let pem = tokio::task::spawn_blocking(move || crate::blockpage::ca_certificate(&data))
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?
-        .map_err(ApiError::internal)?;
+    let pem =
+        netronym_server::audit::spawn_blocking(move || crate::blockpage::ca_certificate(&data))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(ApiError::internal)?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-pem-file"),
@@ -427,7 +429,7 @@ async fn restore(
     );
     let parts = parse_parts(q.parts.as_deref())?;
     let keep = q.keep_listeners;
-    let staged = tokio::task::spawn_blocking(move || {
+    let staged = netronym_server::audit::spawn_blocking(move || {
         backup::stage(&body, &config, &data, parts.as_deref(), keep)
     })
     .await
@@ -515,7 +517,7 @@ async fn import(
     let requested = parse_parts(q.parts.as_deref())?;
     let keep_listeners = q.keep_listeners;
     let source = q.source.clone();
-    let (report, available, staged) = tokio::task::spawn_blocking(move || {
+    let (report, available, staged) = netronym_server::audit::spawn_blocking(move || {
         let work = data.join("import-work");
         let _ = std::fs::remove_dir_all(&work);
         let result = (|| {
@@ -579,7 +581,7 @@ pub struct BackupSections {
     security(("session" = []), ("token" = [])))]
 async fn backup_sections(auth: Auth, body: Bytes) -> ApiResult<Json<BackupSections>> {
     auth.require(Section::Settings, Access::Modify)?;
-    let available = tokio::task::spawn_blocking(move || backup::sections(&body))
+    let available = netronym_server::audit::spawn_blocking(move || backup::sections(&body))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::bad_request)?;

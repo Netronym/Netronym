@@ -556,3 +556,60 @@ fn only_primary_zones_are_editable_for_now() {
             .is_err()
     );
 }
+
+#[test]
+fn changes_are_captured_for_the_history_without_serial_bumps() {
+    let mut z = zones();
+    let zone = n("example.");
+    // Nothing is kept unless a capture was started.
+    z.add_record(&zone, rr("a.example. 300 A 192.0.2.9"), RecordInfo::new())
+        .unwrap();
+    assert!(z.take_capture().is_empty());
+
+    z.begin_capture();
+    z.add_record(&zone, rr("www.example. 300 A 192.0.2.1"), RecordInfo::new())
+        .unwrap();
+    z.update_record(
+        &zone,
+        &rr("www.example. 300 A 192.0.2.1"),
+        rr("www.example. 300 A 192.0.2.2"),
+        RecordInfo::new(),
+    )
+    .unwrap();
+    z.delete_records(&zone, &n("a.example."), Rtype::A).unwrap();
+    let mut off = RecordInfo::new();
+    off.disabled = true;
+    z.add_record(&zone, rr("off.example. 300 A 192.0.2.7"), off)
+        .unwrap();
+    // set_records replaces an RRset.
+    z.set_records(&zone, vec![with("tool.example. 300 TXT \"one\"")])
+        .unwrap();
+    let captured = z.take_capture();
+    assert_eq!(captured.len(), 1);
+    let c = &captured[0];
+    assert_eq!(c.zone, zone);
+    assert_eq!(
+        c.added,
+        [
+            "www.example. 300 IN A 192.0.2.1",
+            "www.example. 300 IN A 192.0.2.2",
+            "off.example. 300 IN A 192.0.2.7 ; disabled",
+            "tool.example. 300 IN TXT \"one\"",
+        ]
+    );
+    assert_eq!(
+        c.removed,
+        [
+            "www.example. 300 IN A 192.0.2.1",
+            "a.example. 300 IN A 192.0.2.9",
+        ]
+    );
+    assert!(
+        !c.added.iter().chain(&c.removed).any(|l| l.contains("SOA")),
+        "the serial bump is not a change"
+    );
+    // Capturing stopped.
+    z.add_record(&zone, rr("b.example. 300 A 192.0.2.8"), RecordInfo::new())
+        .unwrap();
+    assert!(z.take_capture().is_empty());
+}
