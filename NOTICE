@@ -54,7 +54,10 @@ option of its Apache-2.0 OR MIT dual license:
     the dump layout), synthetic listener probes, cache sizing advice (the sampled ghost
     list of evicted keys, the reuse-distance steps and the advice thresholds), upstream
     answer checks (the sampled second opinion, the comparison classes, and the per-upstream
-    DNSSEC verdict and Extended DNS Error counts), and the dnsmasq lease file test data.
+    DNSSEC verdict and Extended DNS Error counts), dnstap output (the Frame Streams writer,
+    its reconnect and drop policy and the message encoding), OpenTelemetry export (converting
+    the Prometheus exposition to OTLP metrics and query log rows to OTLP log records), and the
+    dnsmasq lease file test data.
 
 Bundled data (compiled into the program):
 

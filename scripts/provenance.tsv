@@ -81,6 +81,7 @@ crates/netronym-client/src/health.rs	derived:telltale
 crates/netronym-client/src/http.rs	original
 crates/netronym-client/src/lib.rs	derived:technitium
 crates/netronym-client/src/metadata.rs	derived:technitium
+crates/netronym-client/src/observe.rs	derived:telltale
 crates/netronym-client/src/ping.rs	original
 crates/netronym-client/src/proxy.rs	derived:technitium
 crates/netronym-client/src/quality.rs	derived:telltale
@@ -242,6 +243,7 @@ crates/netronym-server/src/config.rs	original
 crates/netronym-server/src/cookies.rs	original
 crates/netronym-server/src/dhcp/mod.rs	derived:technitium
 crates/netronym-server/src/dhcp/net.rs	original
+crates/netronym-server/src/dnstap.rs	derived:telltale
 crates/netronym-server/src/encrypted.rs	original
 crates/netronym-server/src/events.rs	original
 crates/netronym-server/src/features.rs	derived:adguard+technitium
@@ -266,6 +268,7 @@ crates/netronym-server/src/nameservers.rs	derived:technitium
 crates/netronym-server/src/notifications.rs	original
 crates/netronym-server/src/notifications/tests.rs	original
 crates/netronym-server/src/notify.rs	derived:technitium
+crates/netronym-server/src/otlp.rs	derived:telltale
 crates/netronym-server/src/pipeline.rs	derived:technitium
 crates/netronym-server/src/pipeline/builtin.rs	derived:technitium
 crates/netronym-server/src/pipeline/filter.rs	derived:adguard
@@ -275,6 +278,7 @@ crates/netronym-server/src/pipeline/tests.rs	original
 crates/netronym-server/src/preview.rs	derived:telltale
 crates/netronym-server/src/preview/tests.rs	derived:telltale
 crates/netronym-server/src/probes.rs	derived:telltale
+crates/netronym-server/src/protobuf.rs	derived:telltale
 crates/netronym-server/src/proxyproto.rs	derived:technitium
 crates/netronym-server/src/quic.rs	original
 crates/netronym-server/src/ratelimit.rs	derived:technitium

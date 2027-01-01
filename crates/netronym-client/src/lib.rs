@@ -12,6 +12,7 @@ pub mod error;
 pub mod health;
 pub mod http;
 pub mod metadata;
+pub mod observe;
 pub mod ping;
 pub mod proxy;
 pub mod quality;

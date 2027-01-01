@@ -191,6 +191,9 @@ pub struct Pipeline {
     anomalies: OnceLock<Arc<crate::anomalies::AnomalyService>>,
     audit: OnceLock<Arc<crate::audit::AuditLog>>,
     log_export: RwLock<Option<Arc<crate::logexport::LogExport>>>,
+    dnstap: RwLock<Option<Arc<crate::dnstap::Dnstap>>>,
+    /// Whether `dnstap` holds a tap: the query path looks here before taking the lock.
+    dnstap_on: std::sync::atomic::AtomicBool,
     custom_upstreams:
         std::sync::Mutex<HashMap<Vec<String>, Arc<crate::recursion::CustomUpstreams>>>,
     feature_hooks: RwLock<Arc<recordtypes::FeatureHooks>>,
@@ -279,6 +282,8 @@ impl Pipeline {
             anomalies: OnceLock::new(),
             audit: OnceLock::new(),
             log_export: RwLock::new(None),
+            dnstap: RwLock::new(None),
+            dnstap_on: std::sync::atomic::AtomicBool::new(false),
             custom_upstreams: std::sync::Mutex::new(HashMap::new()),
             feature_hooks: RwLock::new(Arc::new(recordtypes::FeatureHooks::default())),
             special,
@@ -559,8 +564,27 @@ impl Pipeline {
     /// for zone transfers over TCP), or `None` to drop the request (and, on TCP, close the
     /// connection).
     pub async fn handle_all(&self, ctx: &RequestContext, raw: &[u8]) -> Option<Vec<Vec<u8>>> {
+        let tap = if self.dnstap_on.load(std::sync::atomic::Ordering::Relaxed) {
+            self.dnstap
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .filter(|_| !crate::probes::is_probe_packet(raw))
+        } else {
+            None
+        };
+        let query_ns = tap.as_ref().map(|_| crate::dnstap::now_ns());
         // Boxed: the request's future is large, and the scope wraps it once more.
-        meta::scope(Box::pin(self.handle_all_inner(ctx, raw))).await
+        let out = meta::scope(Box::pin(self.handle_all_inner(ctx, raw))).await;
+        if let (Some(t), Some(at)) = (tap, query_ns) {
+            t.client(
+                ctx,
+                raw,
+                out.as_ref().and_then(|v| v.first()).map(Vec::as_slice),
+                at,
+            );
+        }
+        out
     }
 
     /// The client networks over the rate limit now, at most `max`.
@@ -634,19 +658,57 @@ impl Pipeline {
         self.filters.get()
     }
 
-    /// Starts, restarts or stops the query log export; returns whether the settings changed.
-    /// Needs a Tokio runtime.
-    pub fn set_log_export(&self, config: &crate::logexport::LogExportConfig) -> bool {
+    /// Starts, restarts or stops the query log export (including the OTLP logs, see `otlp.rs`);
+    /// returns whether the settings changed. `host` names this server in OTLP resources. Needs a
+    /// Tokio runtime.
+    pub fn set_log_export(
+        &self,
+        config: &crate::logexport::LogExportConfig,
+        otlp: &crate::otlp::OtlpConfig,
+        host: &str,
+    ) -> bool {
         let mut cur = self.log_export.write().unwrap_or_else(|e| e.into_inner());
-        let old = cur.as_ref().map(|e| e.config().clone()).unwrap_or_default();
-        if old == *config {
+        let otlp = crate::otlp::logs_target(otlp);
+        let unchanged = match cur.as_ref() {
+            Some(e) => e.matches(config, &otlp, host),
+            None => config.is_empty() && otlp.is_none(),
+        };
+        if unchanged {
             return false;
         }
-        *cur = (!config.is_empty()).then(|| {
+        *cur = (!config.is_empty() || otlp.is_some()).then(|| {
             let mut http = self.recursor.http_settings(1024 * 1024);
             http.timeout = std::time::Duration::from_secs(30);
-            Arc::new(crate::logexport::LogExport::start(config.clone(), http))
+            Arc::new(crate::logexport::LogExport::start(
+                config.clone(),
+                otlp,
+                host,
+                http,
+            ))
         });
+        true
+    }
+
+    /// Starts, restarts or stops the dnstap output; returns whether the settings changed.
+    /// `identity` is the default identity (the server's name).
+    pub fn set_dnstap(&self, config: &crate::dnstap::DnstapConfig, identity: &str) -> bool {
+        let mut cur = self.dnstap.write().unwrap_or_else(|e| e.into_inner());
+        let wanted = config.is_enabled();
+        match cur.as_ref() {
+            Some(t) if wanted && t.matches(config, identity) => return false,
+            None if !wanted => return false,
+            _ => {}
+        }
+        // The old tap first: its drop uninstalls the upstream observer and ends its writer
+        // (with a STOP), so the new one starts clean.
+        drop(cur.take());
+        if wanted {
+            *cur = crate::dnstap::Dnstap::start(config, identity);
+        } else {
+            crate::dnstap::deactivate();
+        }
+        self.dnstap_on
+            .store(cur.is_some(), std::sync::atomic::Ordering::Relaxed);
         true
     }
 

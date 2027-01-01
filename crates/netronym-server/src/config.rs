@@ -90,6 +90,8 @@
 //! [anomalies]                          # unusual activity per device; see anomalies.rs
 //! [audit]                              # the change history; see audit.rs
 //! [log_export]                         # queries to a file, HTTP or syslog; see logexport.rs
+//! [dnstap]                             # client/upstream DNS messages to a dnstap reader; see dnstap.rs
+//! [otlp]                               # OpenTelemetry metrics (and query logs) over OTLP/HTTP; see otlp.rs
 //! [dhcp]                               # enabled, [[dhcp.scope]]; see dhcp/mod.rs and netronym-dhcp
 //! [runtime_clients]                    # MAC addresses and names of clients, mdns, [[runtime_clients.source]]
 //!                                      #   (routers, DHCP servers, lease files), identify (device
@@ -601,6 +603,12 @@ pub struct Config {
     /// Query log export (see `logexport.rs`).
     #[serde(default)]
     pub log_export: crate::logexport::LogExportConfig,
+    /// dnstap output (see `dnstap.rs`).
+    #[serde(default)]
+    pub dnstap: crate::dnstap::DnstapConfig,
+    /// OpenTelemetry export (see `otlp.rs`).
+    #[serde(default)]
+    pub otlp: crate::otlp::OtlpConfig,
     /// The block page web server (see `features.rs`).
     #[serde(default)]
     pub block_page: crate::features::BlockPageConfig,
@@ -1086,6 +1094,16 @@ impl Config {
     }
 }
 
+impl Config {
+    /// The server's name without the trailing dot: dnstap's identity and the OpenTelemetry host.
+    pub fn host_label(&self) -> String {
+        self.server_domain()
+            .to_string()
+            .trim_end_matches('.')
+            .to_owned()
+    }
+}
+
 impl ZoneOptionsConfig {
     /// Applies the options that are set to `o`.
     pub fn apply(&self, o: &mut ZoneOptions) -> Result<(), String> {
@@ -1400,6 +1418,8 @@ impl Config {
             }
         }
         cfg.log_export.resolve(base).map_err(ConfigError::Invalid)?;
+        cfg.dnstap.resolve(base).map_err(ConfigError::Invalid)?;
+        cfg.otlp.resolve(base).map_err(ConfigError::Invalid)?;
         cfg.dhcp.check().map_err(ConfigError::Invalid)?;
         cfg.runtime_clients
             .resolve(base)

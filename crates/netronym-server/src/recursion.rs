@@ -837,10 +837,12 @@ impl Recursor {
             source: rs.source,
             strategy: settings.forwarder_strategy,
             health: Some(health.clone()),
+            role: Some(netronym_client::observe::Role::Forwarder),
         };
         let plain_settings = ClientSettings {
             strategy: Strategy::Legacy,
             health: None,
+            role: None,
             ..client_settings.clone()
         };
         let client = |servers: &[(NameServerAddress, UpstreamOptions)],
@@ -968,6 +970,7 @@ impl Recursor {
             strategy: Strategy::Legacy,
             health: None,
             retries: 1,
+            role: None,
             ..self.client_settings.clone()
         };
         let limit = Arc::new(Semaphore::new(MAX_PROBES));

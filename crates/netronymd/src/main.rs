@@ -450,7 +450,9 @@ fn main() -> ExitCode {
         );
         pipeline.set_anomalies(anomalies.clone());
         anomalies.set_pipeline(Arc::downgrade(&pipeline));
-        pipeline.set_log_export(&config.log_export);
+        let host = config.host_label();
+        pipeline.set_log_export(&config.log_export, &config.otlp, &host);
+        pipeline.set_dnstap(&config.dnstap, &host);
         let _runtime_clients = pipeline.clients().spawn(Arc::downgrade(&pipeline));
         let _identify = pipeline.identifier().spawn(Arc::downgrade(&pipeline));
         // Read before the folder is renamed: only to tell what has to be entered again.
@@ -619,6 +621,21 @@ fn main() -> ExitCode {
         let _message_notifications = netronym_api::notifywatch::spawn(api_server.clone());
         // ... and, while anyone listens to /events, become `message` events.
         let _message_events = netronym_api::streams::messages::spawn(api_server.clone());
+        // OpenTelemetry metrics (when [otlp] has an endpoint): the same text as /metrics.
+        let _otlp = netronym_server::otlp::spawn(
+            {
+                let reloader = reloader.clone();
+                move || {
+                    let c = reloader.config();
+                    (c.otlp.clone(), c.host_label())
+                }
+            },
+            {
+                let server = api_server.clone();
+                move || netronym_api::routes::system::metrics_text(&server)
+            },
+            pipeline.recursor().http_settings(64 * 1024),
+        );
         let running = match netronym_server::start(
             pipeline.clone(),
             &config.listen,

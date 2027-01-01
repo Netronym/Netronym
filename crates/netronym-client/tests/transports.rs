@@ -73,6 +73,45 @@ async fn udp_and_tcp() {
 }
 
 #[tokio::test]
+async fn exchanges_are_observed_by_role() {
+    use netronym_client::observe::{Role, set_exchange_observer};
+    let (addr, _, _) = udp_tcp_server(answering(), answering()).await;
+    // The observer is global: only this test's names count.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    set_exchange_observer(Some(Arc::new(move |e| {
+        let name = e.query.questions[0].name.to_string();
+        if name.starts_with("observed-") {
+            sink.lock()
+                .unwrap()
+                .push((e.role, name, e.server, e.protocol));
+        }
+    })));
+    let with_role = |role| ClientSettings {
+        role,
+        ..settings(None)
+    };
+    let c = client(
+        &[&format!("udp://{addr}")],
+        with_role(Some(Role::Forwarder)),
+    );
+    c.resolve(q("observed-a.example.")).await.unwrap();
+    let c = client(&[&format!("udp://{addr}")], with_role(None));
+    c.resolve(q("observed-b.example.")).await.unwrap();
+    set_exchange_observer(None);
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        *seen,
+        [(
+            Role::Forwarder,
+            "observed-a.example.".to_string(),
+            Some(addr),
+            Protocol::Udp
+        )]
+    );
+}
+
+#[tokio::test]
 async fn tls_https_quic() {
     let cert = cert();
     let (dot, dot_seen) = tls_server(&cert, answering()).await;

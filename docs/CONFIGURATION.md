@@ -753,6 +753,9 @@ refreshes), also shown on the dashboard and as a bell in the header.
 metrics_networks = ["10.0.0.5"]   # the Prometheus server
 ```
 
+To push the same metrics to an OpenTelemetry collector, see `[otlp]`; `[dnstap]` streams the DNS
+messages themselves to a dnstap reader.
+
 ```toml
 [http]
 listen = ["0.0.0.0:8053", "[::]:8053"]
@@ -1749,7 +1752,7 @@ The query log, stored in SQLite (`<data_dir>/querylog.db`). Reload: applies live
 | `retention_days` | integer | `30` | Days entries are kept; 0 keeps them until `max_entries`. |
 | `max_entries` | integer | none | Maximum entries kept. |
 | `ignored` | list of strings | `[]` | Names (with their subdomains) left out of the query log and the statistics. |
-| `anonymize_client_ip` | boolean | `false` | Log and count clients by network only: IPv4 addresses become /24, IPv6 addresses /48. The log export (`[log_export]`) keeps full addresses. |
+| `anonymize_client_ip` | boolean | `false` | Log and count clients by network only: IPv4 addresses become /24, IPv6 addresses /48. The log export (`[log_export]`, and OTLP logs) and dnstap keep full addresses. |
 
 Each entry records the client, the question, the outcome (with the deciding rule), the answer,
 the time taken, the server that answered a recursive query (`upstream`) and whether the answer
@@ -1956,8 +1959,8 @@ The web UI lists findings under Unusual activity (with Why?, Acknowledge, Mute a
 ## [log_export]
 
 Every logged query as one JSON object, sent to a file, an HTTP endpoint and/or syslog. Queries
-kept out of the query log are not exported. Reload:
-applies live.
+kept out of the query log are not exported. With `[otlp] logs = true` the same queries also go to
+an OpenTelemetry collector. Reload: applies live.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -1965,6 +1968,9 @@ applies live.
 | `file` | table | none | Export to a file; see `[log_export.file]`. |
 | `http` | table | none | Export over HTTP; see `[log_export.http]`. |
 | `syslog` | table | none | Export to syslog; see `[log_export.syslog]`. |
+
+Entries an HTTP or OTLP target drops because its queue is full are counted in
+`netronym_log_export_dropped_total{target="http|otlp"}` (once such a target has started).
 
 `[log_export.file]`:
 
@@ -2010,6 +2016,133 @@ address = "127.0.0.1:514"
 protocol = "udp"
 facility = "local6"
 ```
+
+## [dnstap]
+
+DNS messages streamed to a [dnstap](https://dnstap.info) reader, the wire-level log of DNS
+servers (BIND, Unbound and Knot can produce it too). Netronym connects to the reader, which
+listens on a Unix socket or a TCP address, and speaks bidirectional Frame Streams
+(`protobuf:dnstap.Dnstap`). Reload: applies live (dnstap is restarted when its settings change).
+Each cluster node's own: it is not shared between nodes.
+
+What is sent:
+
+- `client = true`: `CLIENT_QUERY` for every request a client sent, as received, and
+  `CLIENT_RESPONSE` with the response exactly as it went out (after UDP truncation). Both carry the
+  socket family and protocol (UDP, TCP, DOT, DOH, DOQ), the client's address and port, Netronym's
+  own address and port, and nanosecond timestamps; the response frame repeats the query time and
+  message, as BIND does. A dropped request is sent as a `CLIENT_QUERY` only. For a zone transfer
+  only the first message is sent. Every transport goes through the same place, so all are seen.
+- `upstream = true`: `FORWARDER_QUERY` and `FORWARDER_RESPONSE` for queries to forwarders and
+  custom upstreams, and `RESOLVER_QUERY` and `RESOLVER_RESPONSE` for the queries recursion sends
+  to authoritative servers, with the server as the responder. Only answered queries are sent,
+  not timeouts or errors. These messages are encoded again from the parsed message, so their
+  bytes can differ from what went over the wire (name compression).
+- The probes of `[probes]` are never sent.
+
+**Privacy.** dnstap is an operator's tool, like tcpdump. It ignores `query_log = false` on
+clients, `[query_log] ignored` and `anonymize_client_ip`: every client is sent, with its full
+address, and the messages hold every name asked. Only point it at a reader you trust.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `socket` | string (path) | none | The Unix socket the reader listens on (relative: to the configuration file). |
+| `address` | string | none | The reader's TCP address, `host:port`. Set `socket` or `address`, not both; with neither, dnstap is off. |
+| `identity` | string | `server_domain` | The identity field of every message. |
+| `version` | string | `"Netronym <version>"` | The version field of every message. |
+| `client` | boolean | `true` | Send `CLIENT_QUERY` and `CLIENT_RESPONSE`. |
+| `upstream` | boolean | `false` | Send `FORWARDER_*` and `RESOLVER_*`. |
+| `sample_every` | integer | `1` | Send one exchange in N (client and upstream counted separately). |
+| `queue` | integer | `10000` | Exchanges waiting for the writer (100 to 1000000). |
+
+```toml
+[dnstap]
+socket = "/run/netronym/dnstap.sock"
+upstream = true
+```
+
+```toml
+[dnstap]
+address = "127.0.0.1:6000"
+sample_every = 10
+```
+
+The reader creates the socket, so start it first (or let Netronym keep retrying). Examples:
+
+```sh
+dnstap -u /run/netronym/dnstap.sock -y                  # golang-dnstap: print as YAML
+dnstap -l 127.0.0.1:6000 -y                             # the same, for `address`
+fstrm_capture -t protobuf:dnstap.Dnstap -u /run/netronym/dnstap.sock -w x.fstrm
+dnstap-read x.fstrm                                     # read the capture (BIND's tool)
+```
+
+**Never slows queries.** A sampled exchange is copied into the queue with a non-blocking send; a
+thread named `dnstap` writes it. When the queue is full, the reader is away or a write fails, the
+copy is dropped and counted: DNS answers do not wait for the reader. Writes time out after 5
+seconds. After a failure Netronym reconnects after 1 second, doubling up to 30 seconds, and logs
+one warning per outage. On a reload or shutdown it sends STOP.
+
+Metrics (only when dnstap is on): `netronym_dnstap_messages_total` (frames written),
+`netronym_dnstap_dropped_total` (exchanges not delivered) and `netronym_dnstap_connected` (0 or
+1).
+
+This output is checked against golang-dnstap and the OpenTelemetry Collector by
+`scripts/telemetry-interop.sh`.
+
+## [otlp]
+
+[OpenTelemetry](https://opentelemetry.io) export over OTLP/HTTP with binary protobuf
+(`Content-Type: application/x-protobuf`), the format every receiver accepts (the OpenTelemetry
+Collector, Prometheus' OTLP receiver, Grafana and others). There is no JSON mode. Reload:
+applies live. Each cluster node's own: it is not shared between nodes.
+
+- **Metrics**, on by default once `endpoint` is set: every `interval_secs`, everything `GET
+  /api/v1/metrics` serves (queries, cache, upstreams, probes, watchdog, certificates, ...) is
+  posted to `<endpoint>/v1/metrics`. Counters become cumulative monotonic sums, gauges stay
+  gauges, histograms become cumulative histograms. The two exports match because the second
+  is converted from the first.
+- **Logs**, with `logs = true`: each query that `[log_export]` would export is posted to
+  `<endpoint>/v1/logs` as a log record (body `A example.com from 192.0.2.1: cached`, and the
+  attributes `dns.question.name`, `dns.question.type`, `dns.response_code`, `client.address`,
+  `network.transport`, `client.name`, `netronym.outcome`, `netronym.reason`, `netronym.rule`,
+  `netronym.list`, `netronym.service`, `netronym.group`, `netronym.upstream`,
+  `netronym.answer`, `netronym.elapsed_ms`, `netronym.dnssec`). They share the log export's
+  queue (`[log_export] queue`), so they leave out queries of clients with `query_log = false` and
+  `[query_log] ignored` names, and keep full client addresses (`anonymize_client_ip` does not
+  apply). Logs alone also start the exporter.
+- There are no traces.
+
+The resource carries `service.name` (`netronym`), `service.version`, `host.name` and
+`service.instance.id` (both `server_domain`), and `resource_attributes`, which can replace those
+defaults.
+
+`https://` endpoints are verified with the system roots and, with `ca_file`, the PEM
+certificates in that file (for a private CA); client certificates are not supported. `headers`
+are secret: shown as `********` in the API and in configuration copies, and kept when sent back
+unchanged.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `endpoint` | string | none | The collector's base URL, `http://host:4318` or `https://...`; without it, nothing is sent. |
+| `headers` | table of strings | `{}` | Extra request headers (secret), for example `Authorization`. |
+| `resource_attributes` | table of strings | `{}` | Added to the resource. |
+| `interval_secs` | integer | `60` | Seconds between metric exports (at least 5). |
+| `timeout_secs` | integer | `10` | Seconds a request may take (1 to 60). |
+| `ca_file` | string (path) | none | CA certificates (PEM) trusted besides the system's (relative: to the configuration file). |
+| `metrics` | boolean | `true` | Send the metrics. |
+| `logs` | boolean | `false` | Send query log records. |
+
+```toml
+[otlp]
+endpoint = "https://collector.example:4318"
+headers = { Authorization = "Bearer abc123" }
+resource_attributes = { "deployment.environment" = "home" }
+interval_secs = 30
+logs = true
+```
+
+A collector that is down costs only that interval's points; one warning is logged until it works
+again. `netronym_otlp_exports_total{signal,result}` counts the requests (when an endpoint is set).
 
 ## [update_check]
 

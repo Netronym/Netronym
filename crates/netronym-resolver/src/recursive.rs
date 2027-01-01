@@ -650,6 +650,7 @@ impl RecursiveResolver {
                 // Authoritative servers are ranked by measured performance, as Technitium does.
                 strategy: netronym_client::Strategy::Legacy,
                 health: None,
+                role: Some(netronym_client::observe::Role::Resolver),
             },
         )
     }

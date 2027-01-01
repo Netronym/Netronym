@@ -54,7 +54,8 @@ fn key_mask(trail: &[String], kind: Option<&str>, key: &str) -> Mask {
         return Mask::Secret;
     }
     let log_export = matches!(trail, [.., a, b] if a == "log_export" && b == "http");
-    if key == "url" && (is("webhook") || log_export) {
+    let otlp = matches!(trail, [.., a] if a == "otlp");
+    if (key == "url" && (is("webhook") || log_export)) || (key == "endpoint" && otlp) {
         return Mask::UrlPath;
     }
     Mask::Keep
@@ -700,6 +701,9 @@ secret = "c2VjcmV0"
 [log_export.http]
 url = "https://logs.example/in"
 headers = { Authorization = "Bearer xyz" }
+[otlp]
+endpoint = "https://otel.example/OTLPPATH"
+headers = { Authorization = "Bearer otlp-token" }
 [cluster]
 shared_secret = 12345
 [[runtime_clients.source]]
@@ -727,6 +731,8 @@ token = "tech-token"
             "\"p\"",
             "c2VjcmV0",
             "Bearer xyz",
+            "Bearer otlp-token",
+            "OTLPPATH",
             "12345",
             "opn-key",
             "opn-secret",
@@ -744,7 +750,8 @@ token = "tech-token"
             "{out}"
         );
         assert!(out.contains("https://logs.example/********"), "{out}");
-        assert_eq!(n, 11);
+        assert!(out.contains("https://otel.example/********"), "{out}");
+        assert_eq!(n, 13);
         assert!(config("not = [valid").0.contains("cannot parse"));
     }
 

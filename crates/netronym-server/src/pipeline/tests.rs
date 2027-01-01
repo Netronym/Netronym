@@ -443,3 +443,65 @@ fn the_probe_name_is_answered_and_leaves_no_trace() {
             .starts_with("x.probe.netronym.invalid")
     );
 }
+
+#[test]
+fn dnstap_sees_the_wire_messages() {
+    use crate::dnstap::DnstapConfig;
+    use crate::dnstap::testing::{Frame, accept_handshake, message, read_frame};
+    use crate::protobuf::first;
+    let _turn = crate::dnstap::TEST_TURN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dnstap.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let reader = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        accept_handshake(&mut s);
+        // CLIENT_QUERY and CLIENT_RESPONSE of the one real query; a later frame would be the
+        // probe's, which must not come.
+        let mut frames = Vec::new();
+        for _ in 0..2 {
+            let Frame::Data(f) = read_frame(&mut s) else {
+                panic!("expected a data frame")
+            };
+            frames.push(f);
+        }
+        s.set_read_timeout(Some(std::time::Duration::from_millis(700)))
+            .unwrap();
+        let extra = std::io::Read::read(&mut s, &mut [0u8; 16]);
+        (frames, extra.is_err())
+    });
+    let p = pipeline();
+    let config = DnstapConfig {
+        socket: Some(path),
+        ..DnstapConfig::default()
+    };
+    assert!(p.set_dnstap(&config, "node.test"));
+    assert!(!p.set_dnstap(&config, "node.test"), "the same settings");
+
+    let probe = format!("{}.probe.netronym.invalid.", crate::probes::token());
+    let probe_raw = query(&probe, Rtype::A).to_wire().unwrap();
+    assert!(block(p.handle(&ctx(Protocol::Udp), &probe_raw)).is_some());
+
+    let raw = query("host.a.test.", Rtype::A).to_wire().unwrap();
+    let sent = block(p.handle(&ctx(Protocol::Tcp), &raw)).unwrap();
+    let (frames, quiet) = reader.join().unwrap();
+    assert!(quiet, "no frame for the probe");
+    let (_, q) = message(&frames[0]);
+    assert_eq!(first(&q, 1).unwrap().varint(), 5, "CLIENT_QUERY");
+    assert_eq!(first(&q, 10).unwrap().bytes(), raw);
+    assert_eq!(first(&q, 3).unwrap().varint(), 2, "TCP");
+    assert_eq!(first(&q, 4).unwrap().bytes(), [192, 0, 2, 100]);
+    let (_, r) = message(&frames[1]);
+    assert_eq!(first(&r, 1).unwrap().varint(), 6, "CLIENT_RESPONSE");
+    assert_eq!(first(&r, 14).unwrap().bytes(), sent);
+
+    let other = DnstapConfig {
+        sample_every: 2,
+        ..config.clone()
+    };
+    assert!(p.set_dnstap(&other, "node.test"), "new settings");
+    assert!(p.set_dnstap(&DnstapConfig::default(), "node.test"), "off");
+    assert!(!p.set_dnstap(&DnstapConfig::default(), "node.test"));
+}

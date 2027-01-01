@@ -1102,6 +1102,9 @@ pub fn metrics_text(server: &Server) -> String {
     let mut out = server.pipeline.metrics().render(&gauges);
     server.probes.render_metrics(&mut out);
     netronym_server::watchdog::render_metrics(&mut out);
+    netronym_server::dnstap::render_metrics(&mut out);
+    netronym_server::otlp::render_metrics(&mut out);
+    netronym_server::logexport::render_metrics(&mut out);
     render_certificate_expiry(&mut out, &certificates(server));
     out
 }

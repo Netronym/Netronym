@@ -84,7 +84,8 @@ pub enum Part {
     Dhcp,
     /// `[http]`: the web service, single sign-on and LDAP.
     Web,
-    /// `[log]`, `[log_export]`, `[query_log]`, `[statistics]` and `[anomalies]`.
+    /// `[log]`, `[log_export]`, `[dnstap]`, `[otlp]`, `[query_log]`, `[statistics]` and
+    /// `[anomalies]`.
     Logging,
     /// Users, roles, sessions and API tokens.
     Users,
@@ -163,9 +164,8 @@ impl Part {
             | "geoip" | "dnsbl" | "zone_aliases" => Part::Zones,
             "dhcp" => Part::Dhcp,
             "http" => Part::Web,
-            "log" | "log_export" | "query_log" | "statistics" | "anomalies" | "audit" => {
-                Part::Logging
-            }
+            "log" | "log_export" | "dnstap" | "otlp" | "query_log" | "statistics" | "anomalies"
+            | "audit" => Part::Logging,
             _ => Part::Server,
         })
     }

@@ -85,6 +85,8 @@ pub struct ClientSettings {
     pub strategy: Strategy,
     /// Where upstream outcomes are recorded and breakers kept; `None`: neither.
     pub health: Option<Arc<HealthRegistry>>,
+    /// Whose queries these are, for dnstap; `None`: not observed.
+    pub role: Option<crate::observe::Role>,
 }
 
 impl Default for ClientSettings {
@@ -105,6 +107,7 @@ impl Default for ClientSettings {
             source: crate::connection::SourceAddresses::default(),
             strategy: Strategy::default(),
             health: None,
+            role: None,
         }
     }
 }
@@ -756,6 +759,7 @@ async fn query_server(
             }
         }
         let conn = s.pool.get(server, proxy, &shared.ctx);
+        let sent = (crate::observe::enabled() && s.role.is_some()).then(std::time::SystemTime::now);
         let result = conn.query(request, budget.timeout, budget.retries).await;
         let to_tcp =
             |server: &mut NameServerAddress, request: &mut Message| -> Result<(), ClientError> {
@@ -800,6 +804,16 @@ async fn query_server(
             }
             Err(e) => return Err(e),
         };
+        if let (Some(role), Some(sent)) = (s.role, sent) {
+            crate::observe::observe(&crate::observe::Exchange {
+                role,
+                server: server.ip_endpoint(),
+                protocol: server.protocol(),
+                query: request,
+                response: &qr.message,
+                sent,
+            });
+        }
         let rtt_ms = qr.rtt.as_secs_f64() * 1000.0;
         if qr.message.header.tc && server.protocol() == Protocol::Udp {
             server.metadata().update_success(rtt_ms);

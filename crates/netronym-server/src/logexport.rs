@@ -1,5 +1,6 @@
 //! Query log export: every logged query as one JSON
-//! object, to a file, an HTTP endpoint and/or syslog.
+//! object, to a file, an HTTP endpoint and/or syslog; with `[otlp] logs = true` the same queries
+//! also go to an OpenTelemetry collector as OTLP log records (see `otlp.rs`).
 //!
 //! Derived from Technitium DNS Server `Apps/LogExporterApp/*` (GPL-3.0), translated to Rust and
 //! modified. Its files also carry the copyright of Zafer Balkan (see NOTICE).
@@ -29,8 +30,10 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::otlp::OtlpConfig;
 use netronym_stats::Entry;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -237,43 +240,269 @@ fn to_json(e: &Entry) -> String {
     serde_json::to_string(&r).unwrap_or_default()
 }
 
+/// The remote targets, in the order of the process-wide counters below.
+const TARGETS: [&str; 2] = ["http", "otlp"];
+/// Whether a target has been started in this process.
+static STARTED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+/// Entries each target lost because its queue was full.
+static QUEUE_FULL: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Appends `netronym_log_export_dropped_total{target}` in the Prometheus text format: entries
+/// an HTTP or OTLP target lost because its queue was full. Nothing until a target has started.
+pub fn render_metrics(out: &mut String) {
+    use std::fmt::Write as _;
+    if !STARTED.iter().any(|s| s.load(Ordering::Relaxed)) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "# HELP netronym_log_export_dropped_total Log entries an HTTP or OTLP export target dropped because its queue was full.\n\
+         # TYPE netronym_log_export_dropped_total counter"
+    );
+    for (i, target) in TARGETS.into_iter().enumerate() {
+        if STARTED[i].load(Ordering::Relaxed) {
+            let _ = writeln!(
+                out,
+                "netronym_log_export_dropped_total{{target=\"{target}\"}} {}",
+                QUEUE_FULL[i].load(Ordering::Relaxed)
+            );
+        }
+    }
+}
+
 /// The running exporter.
 #[derive(Debug)]
 pub struct LogExport {
     tx: mpsc::Sender<Arc<Entry>>,
     config: LogExportConfig,
+    otlp: Option<OtlpConfig>,
+    host: String,
     dropped: std::sync::atomic::AtomicU64,
+    /// Entries the HTTP and OTLP targets did not take: their queue was full, the post failed,
+    /// or it was skipped during a backoff.
+    lost: Arc<AtomicU64>,
     /// Ends once the queue is closed (the exporter dropped) and drained.
     _task: tokio::task::JoinHandle<()>,
 }
 
-const BATCH_WAIT: Duration = Duration::from_secs(1);
+/// The exporter's timings.
+#[derive(Debug, Clone, Copy)]
+struct Tuning {
+    /// How long a batch waits to fill.
+    batch_wait: Duration,
+    /// The first pause after a failed post; doubled by each further failure up to `backoff_max`.
+    backoff_base: Duration,
+    backoff_max: Duration,
+    /// Batches waiting for each remote target (HTTP, OTLP); when full, new ones are dropped.
+    remote_queue: usize,
+}
+
+impl Default for Tuning {
+    fn default() -> Tuning {
+        Tuning {
+            batch_wait: Duration::from_secs(1),
+            backoff_base: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(60),
+            remote_queue: 16,
+        }
+    }
+}
 
 impl LogExport {
-    /// Starts exporting with `config` (already resolved); `http` is used for the HTTP target.
-    pub fn start(config: LogExportConfig, http: netronym_client::http::HttpSettings) -> LogExport {
+    /// Starts exporting with `config` (already resolved); `http` is used for the HTTP and OTLP
+    /// targets. `otlp` is set (see `otlp::logs_target`) to send OTLP log records, with `host`
+    /// as the resource's host.
+    pub fn start(
+        config: LogExportConfig,
+        otlp: Option<OtlpConfig>,
+        host: &str,
+        http: netronym_client::http::HttpSettings,
+    ) -> LogExport {
+        LogExport::start_tuned(config, otlp, host, http, Tuning::default())
+    }
+
+    fn start_tuned(
+        config: LogExportConfig,
+        otlp: Option<OtlpConfig>,
+        host: &str,
+        http: netronym_client::http::HttpSettings,
+        tuning: Tuning,
+    ) -> LogExport {
         let (tx, rx) = mpsc::channel(config.queue.max(1));
-        let task = tokio::spawn(run(config.clone(), http, rx));
+        let lost = Arc::new(AtomicU64::new(0));
+        let task = tokio::spawn(run(
+            config.clone(),
+            otlp.clone(),
+            host.to_owned(),
+            http,
+            rx,
+            tuning,
+            lost.clone(),
+        ));
         LogExport {
             tx,
             config,
+            otlp,
+            host: host.to_owned(),
             dropped: Default::default(),
+            lost,
             _task: task,
         }
     }
 
-    pub fn config(&self) -> &LogExportConfig {
-        &self.config
+    /// Whether this exporter was started with these settings.
+    pub fn matches(&self, config: &LogExportConfig, otlp: &Option<OtlpConfig>, host: &str) -> bool {
+        self.config == *config && self.otlp == *otlp && (otlp.is_none() || self.host == host)
     }
 
     /// Queues an entry; never waits.
     pub fn send(&self, e: Arc<Entry>) {
         if self.tx.try_send(e).is_err() {
-            let n = self
-                .dropped
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let n = self.dropped.fetch_add(1, Ordering::Relaxed);
             if n.is_power_of_two() {
                 tracing::warn!(lost = n + 1, "log export queue full; entries not exported");
+            }
+        }
+    }
+
+    /// Entries the HTTP and OTLP targets have not taken so far.
+    pub fn lost(&self) -> u64 {
+        self.lost.load(Ordering::Relaxed)
+    }
+}
+
+/// The OTLP logs target: where, with what, and who sends.
+struct OtlpSink {
+    url: String,
+    config: OtlpConfig,
+    settings: netronym_client::http::HttpSettings,
+    resource: crate::otlp::Resource,
+}
+
+/// Pauses a remote target after failed posts: the pause doubles with each failure in a row and
+/// ends with the first success.
+struct Backoff {
+    base: Duration,
+    max: Duration,
+    delay: Duration,
+    until: Option<tokio::time::Instant>,
+    failing: bool,
+}
+
+impl Backoff {
+    fn new(base: Duration, max: Duration) -> Backoff {
+        Backoff {
+            base,
+            max,
+            delay: base,
+            until: None,
+            failing: false,
+        }
+    }
+
+    /// Whether a post may be tried at `now`.
+    fn ready(&self, now: tokio::time::Instant) -> bool {
+        self.until.is_none_or(|u| now >= u)
+    }
+
+    /// Notes a failed post; true for the first one of an episode (the one to warn about).
+    fn failed(&mut self, now: tokio::time::Instant) -> bool {
+        let first = !self.failing;
+        self.delay = if first {
+            self.base
+        } else {
+            (self.delay * 2).min(self.max)
+        };
+        self.failing = true;
+        self.until = Some(now + self.delay);
+        first
+    }
+
+    /// Notes a successful post; true when it ended a failure episode.
+    fn succeeded(&mut self) -> bool {
+        let was = self.failing;
+        self.failing = false;
+        self.until = None;
+        self.delay = self.base;
+        was
+    }
+}
+
+/// Starts the task of one remote target (`target`: 0 HTTP, 1 OTLP; at `url`): it takes batches from its own
+/// bounded queue and posts them one at a time, so a slow or dead target delays neither the
+/// other targets nor the exporter's intake. The returned sender never waits: a batch that
+/// finds the queue full is dropped and counted in `lost`, as are batches that fail or arrive
+/// during a backoff (`skipped` is called for those).
+fn spawn_remote<T, F, Fut>(
+    target: usize,
+    url: String,
+    tuning: Tuning,
+    lost: Arc<AtomicU64>,
+    weight: fn(&T) -> usize,
+    skipped: fn(),
+    post: F,
+) -> RemoteSender<T>
+where
+    T: Send + 'static,
+    F: Fn(T) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
+    let what = ["HTTP", "OTLP"][target];
+    let (tx, mut rx) = mpsc::channel::<T>(tuning.remote_queue.max(1));
+    STARTED[target].store(true, Ordering::Relaxed);
+    tokio::spawn({
+        let lost = lost.clone();
+        async move {
+            let mut backoff = Backoff::new(tuning.backoff_base, tuning.backoff_max);
+            while let Some(batch) = rx.recv().await {
+                let n = weight(&batch) as u64;
+                if !backoff.ready(tokio::time::Instant::now()) {
+                    lost.fetch_add(n, Ordering::Relaxed);
+                    skipped();
+                    continue;
+                }
+                match post(batch).await {
+                    Ok(()) => {
+                        if backoff.succeeded() {
+                            tracing::info!(%url, "log export to {what} recovered");
+                        }
+                    }
+                    Err(e) => {
+                        lost.fetch_add(n, Ordering::Relaxed);
+                        if backoff.failed(tokio::time::Instant::now()) {
+                            tracing::warn!(%url, error = %e, lost = n, "log export to {what} failed; pausing it with a growing backoff (entries are dropped meanwhile)");
+                        }
+                    }
+                }
+            }
+        }
+    });
+    RemoteSender {
+        tx,
+        weight,
+        lost,
+        target,
+    }
+}
+
+struct RemoteSender<T> {
+    tx: mpsc::Sender<T>,
+    weight: fn(&T) -> usize,
+    lost: Arc<AtomicU64>,
+    /// Index into `TARGETS`.
+    target: usize,
+}
+
+impl<T> RemoteSender<T> {
+    /// Queues a batch; never waits.
+    fn offer(&self, batch: T) {
+        if let Err(e) = self.tx.try_send(batch) {
+            let full = matches!(e, mpsc::error::TrySendError::Full(_));
+            let (mpsc::error::TrySendError::Full(b) | mpsc::error::TrySendError::Closed(b)) = e;
+            let n = (self.weight)(&b) as u64;
+            self.lost.fetch_add(n, Ordering::Relaxed);
+            if full {
+                QUEUE_FULL[self.target].fetch_add(n, Ordering::Relaxed);
             }
         }
     }
@@ -281,9 +510,76 @@ impl LogExport {
 
 async fn run(
     config: LogExportConfig,
+    otlp: Option<OtlpConfig>,
+    host: String,
     http: netronym_client::http::HttpSettings,
     mut rx: mpsc::Receiver<Arc<Entry>>,
+    tuning: Tuning,
+    lost: Arc<AtomicU64>,
 ) {
+    let otlp = otlp.and_then(|cfg| {
+        let url = cfg
+            .endpoint
+            .as_deref()
+            .map(|e| format!("{}/v1/logs", e.trim_end_matches('/')))?;
+        match crate::otlp::http_settings(http.clone(), &cfg) {
+            Ok(settings) => Some(OtlpSink {
+                url,
+                resource: crate::otlp::resource(&cfg, &host),
+                config: cfg,
+                settings,
+            }),
+            Err(e) => {
+                tracing::warn!(error = %e, "OTLP log export unavailable");
+                None
+            }
+        }
+    });
+    let otlp = otlp.map(|o| {
+        let url = o.url.clone();
+        spawn_remote(
+            1,
+            url,
+            tuning,
+            lost.clone(),
+            |b: &Vec<Arc<Entry>>| b.len(),
+            || crate::otlp::count(crate::otlp::Signal::Logs, false),
+            move |batch: Vec<Arc<Entry>>| {
+                let body = crate::otlp::logs_request(&batch, &o.resource);
+                let (url, config, settings) = (o.url.clone(), o.config.clone(), o.settings.clone());
+                async move {
+                    let result = crate::otlp::post(&url, body, &config, &settings).await;
+                    crate::otlp::count(crate::otlp::Signal::Logs, result.is_ok());
+                    result
+                }
+            },
+        )
+    });
+    let http_target = config.http.as_ref().map(|h| {
+        let headers: Vec<(String, String)> = h
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let (url, settings) = (h.url.clone(), http.clone());
+        spawn_remote(
+            0,
+            h.url.clone(),
+            tuning,
+            lost.clone(),
+            |b: &Arc<Vec<String>>| b.len(),
+            || {},
+            move |lines: Arc<Vec<String>>| {
+                let body = format!("[{}]", lines.join(",")).into_bytes();
+                let (url, headers, settings) = (url.clone(), headers.clone(), settings.clone());
+                async move {
+                    netronym_client::http::post(&url, "application/json", body, &headers, &settings)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            },
+        )
+    });
     let mut file = config.file.clone().map(FileSink::new);
     let mut syslog = match &config.syslog {
         Some(s) => match SyslogSink::new(s).await {
@@ -295,7 +591,12 @@ async fn run(
         },
         None => None,
     };
-    let batch_max = config.http.as_ref().map_or(500, |h| h.batch.max(1));
+    // The JSON lines are only built when a target takes them.
+    let wants_lines = file.is_some() || syslog.is_some() || http_target.is_some();
+    let mut batch_max = config.http.as_ref().map_or(500, |h| h.batch.max(1));
+    if otlp.is_some() {
+        batch_max = batch_max.min(500);
+    }
     let mut batch: Vec<Arc<Entry>> = Vec::new();
     loop {
         let first = match rx.recv().await {
@@ -303,14 +604,18 @@ async fn run(
             None => break,
         };
         batch.push(first);
-        let deadline = tokio::time::Instant::now() + BATCH_WAIT;
+        let deadline = tokio::time::Instant::now() + tuning.batch_wait;
         while batch.len() < batch_max {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
                 Ok(Some(e)) => batch.push(e),
                 Ok(None) | Err(_) => break,
             }
         }
-        let lines: Vec<String> = batch.iter().map(|e| to_json(e)).collect();
+        let lines: Arc<Vec<String>> = Arc::new(if wants_lines {
+            batch.iter().map(|e| to_json(e)).collect()
+        } else {
+            Vec::new()
+        });
         if let Some(f) = &mut file {
             let lines = lines.clone();
             let mut sink = std::mem::replace(f, FileSink::placeholder());
@@ -326,24 +631,11 @@ async fn run(
         if let Some(s) = &mut syslog {
             s.send(&lines).await;
         }
-        if let Some(h) = &config.http {
-            let body = format!("[{}]", lines.join(","));
-            let headers: Vec<(String, String)> = h
-                .headers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            if let Err(e) = netronym_client::http::post(
-                &h.url,
-                "application/json",
-                body.into_bytes(),
-                &headers,
-                &http,
-            )
-            .await
-            {
-                tracing::warn!(url = %h.url, error = %e, lost = batch.len(), "log export to HTTP failed");
-            }
+        if let Some(h) = &http_target {
+            h.offer(lines);
+        }
+        if let Some(o) = &otlp {
+            o.offer(std::mem::take(&mut batch));
         }
         batch.clear();
     }
@@ -698,7 +990,7 @@ mod tests {
             max_size: 1024,
             user_agent: "netronym-test".into(),
         };
-        let export = LogExport::start(config, settings);
+        let export = LogExport::start(config, None, "node", settings);
         export.send(Arc::new(entry(1)));
         export.send(Arc::new(entry(2)));
         let mut buf = [0u8; 2048];
@@ -737,6 +1029,218 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exports_otlp_logs() {
+        use crate::protobuf::{all, fields, first};
+        let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let otlp = OtlpConfig {
+            endpoint: Some(format!("http://{}", receiver.local_addr().unwrap())),
+            logs: true,
+            ..OtlpConfig::default()
+        };
+        let settings = netronym_client::http::HttpSettings {
+            tls: netronym_client::TlsSettings::system(),
+            resolver: Arc::new(netronym_client::SystemResolver),
+            ipv6_mode: netronym_client::Ipv6Mode::Disabled,
+            proxy: None,
+            timeout: Duration::from_secs(5),
+            max_size: 1024,
+            user_agent: "netronym-test".into(),
+        };
+        // OTLP alone starts the exporter: the log export's own targets are all empty.
+        let export = LogExport::start(
+            LogExportConfig::default(),
+            crate::otlp::logs_target(&otlp),
+            "node",
+            settings,
+        );
+        export.send(Arc::new(entry(1)));
+        export.send(Arc::new(entry(2)));
+        let req = crate::otlp::testing::receive(&receiver, "200 OK").await;
+        assert!(req.head.starts_with("post /v1/logs "), "{}", req.head);
+        let top = fields(&req.body);
+        let rl = fields(first(&top, 1).unwrap().bytes());
+        let sl = fields(first(&rl, 2).unwrap().bytes());
+        assert_eq!(all(&sl, 2).len(), 2);
+    }
+
+    fn test_settings(timeout: Duration) -> netronym_client::http::HttpSettings {
+        netronym_client::http::HttpSettings {
+            tls: netronym_client::TlsSettings::system(),
+            resolver: Arc::new(netronym_client::SystemResolver),
+            ipv6_mode: netronym_client::Ipv6Mode::Disabled,
+            proxy: None,
+            timeout,
+            max_size: 1024,
+            user_agent: "netronym-test".into(),
+        }
+    }
+
+    fn otlp_to(l: &tokio::net::TcpListener) -> OtlpConfig {
+        OtlpConfig {
+            endpoint: Some(format!("http://{}", l.local_addr().unwrap())),
+            logs: true,
+            ..OtlpConfig::default()
+        }
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A collector that takes connections and never answers.
+    async fn black_hole() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((c, _)) = l.accept().await {
+                held.push(c);
+            }
+        });
+        (addr, task)
+    }
+
+    #[test]
+    fn backoff_doubles_and_recovers() {
+        use tokio::time::Instant;
+        let now = Instant::now();
+        let mut b = Backoff::new(Duration::from_secs(1), Duration::from_secs(4));
+        assert!(b.ready(now));
+        assert!(b.failed(now), "the first failure of an episode");
+        assert!(!b.ready(now + Duration::from_millis(999)));
+        assert!(b.ready(now + Duration::from_secs(1)));
+        assert!(!b.failed(now), "later failures of the episode are not new");
+        assert!(!b.ready(now + Duration::from_millis(1999)));
+        assert!(b.ready(now + Duration::from_secs(2)));
+        b.failed(now);
+        b.failed(now);
+        assert!(!b.ready(now + Duration::from_millis(3999)), "capped at 4 s");
+        assert!(b.ready(now + Duration::from_secs(4)));
+        assert!(b.succeeded(), "recovered");
+        assert!(b.ready(now));
+        assert!(!b.succeeded());
+        assert!(b.failed(now), "a new episode");
+        assert!(b.ready(now + Duration::from_secs(1)));
+    }
+
+    /// A collector that accepts connections and never answers must not hold up the file.
+    #[tokio::test]
+    async fn stalled_collector_does_not_slow_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("q.jsonl");
+        let (otlp_addr, otlp_hole) = black_hole().await;
+        let otlp = OtlpConfig {
+            endpoint: Some(format!("http://{otlp_addr}")),
+            logs: true,
+            ..OtlpConfig::default()
+        };
+        let (http_addr, http_hole) = black_hole().await;
+        let http_url = format!("http://{http_addr}/logs");
+        let config = LogExportConfig {
+            file: Some(FileExport {
+                path: path.clone(),
+                max_size_mb: 10,
+                keep: 1,
+            }),
+            http: Some(HttpExport {
+                url: http_url,
+                headers: Default::default(),
+                batch: 500,
+            }),
+            ..LogExportConfig::default()
+        };
+        let tuning = Tuning {
+            batch_wait: Duration::from_millis(20),
+            remote_queue: 1,
+            ..Tuning::default()
+        };
+        let export = LogExport::start_tuned(
+            config,
+            crate::otlp::logs_target(&otlp),
+            "node",
+            test_settings(Duration::from_secs(30)),
+            tuning,
+        );
+        let began = std::time::Instant::now();
+        // Each entry is its own batch: the next is sent once the file has the previous one.
+        for n in 0..8 {
+            export.send(Arc::new(entry(n)));
+            until("the entry in the file", || {
+                std::fs::read_to_string(&path).is_ok_and(|t| t.lines().count() == n as usize + 1)
+            })
+            .await;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
+        // At most one batch is stuck in each target's post and one waits behind it: the rest is
+        // lost (the last batch is offered just after it is written).
+        until("the rest lost", || export.lost() >= 2 * (8 - 2)).await;
+        otlp_hole.abort();
+        http_hole.abort();
+    }
+
+    /// After a failed post the target is paused (skipped batches are counted as lost), and it
+    /// resumes once the pause is over and the collector answers again.
+    #[tokio::test]
+    async fn otlp_logs_back_off_and_recover() {
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicUsize;
+        let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let otlp = otlp_to(&receiver);
+        let status = Arc::new(Mutex::new("500 Internal Server Error"));
+        let posts = Arc::new(AtomicUsize::new(0));
+        let server = tokio::spawn({
+            let (status, posts) = (status.clone(), posts.clone());
+            async move {
+                loop {
+                    crate::otlp::testing::receive_as(&receiver, || {
+                        (*status.lock().unwrap()).to_owned()
+                    })
+                    .await;
+                    posts.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        let tuning = Tuning {
+            batch_wait: Duration::from_millis(30),
+            backoff_base: Duration::from_secs(3),
+            backoff_max: Duration::from_secs(3),
+            ..Tuning::default()
+        };
+        let export = LogExport::start_tuned(
+            LogExportConfig::default(),
+            crate::otlp::logs_target(&otlp),
+            "node",
+            test_settings(Duration::from_secs(5)),
+            tuning,
+        );
+        export.send(Arc::new(entry(1)));
+        until("the first post", || posts.load(Ordering::Relaxed) == 1).await;
+        until("it counted as lost", || export.lost() == 1).await;
+        let failed_at = std::time::Instant::now();
+        // Inside the pause: not posted.
+        export.send(Arc::new(entry(2)));
+        until("the skipped batch counted", || export.lost() == 2).await;
+        assert_eq!(posts.load(Ordering::Relaxed), 1, "skipped during the pause");
+        // Past the pause, with the collector healthy again: posted, and so is the next.
+        tokio::time::sleep(Duration::from_millis(3100).saturating_sub(failed_at.elapsed())).await;
+        *status.lock().unwrap() = "200 OK";
+        export.send(Arc::new(entry(3)));
+        until("posting resumes", || posts.load(Ordering::Relaxed) == 2).await;
+        export.send(Arc::new(entry(4)));
+        until("and goes on", || posts.load(Ordering::Relaxed) == 3).await;
+        assert_eq!(export.lost(), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn exports_to_syslog_over_tls() {
         use tokio::io::AsyncReadExt;
         let dir = tempfile::tempdir().unwrap();
@@ -770,7 +1274,7 @@ mod tests {
             max_size: 1024,
             user_agent: "netronym-test".into(),
         };
-        let export = LogExport::start(config, settings);
+        let export = LogExport::start(config, None, "node", settings);
         export.send(Arc::new(entry(7)));
         let (tcp, _) = listener.accept().await.unwrap();
         let mut conn = acceptor.accept(tcp).await.unwrap();

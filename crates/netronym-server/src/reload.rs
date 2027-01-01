@@ -9,7 +9,8 @@
 //! - `[catalog]`: the update task picks up the new URLs at once;
 //! - `rate_limit`, `trusted_proxies`, `locally_served_zones`, `access`, `default_records`,
 //!   `[[tsig_key]]`, `runtime_clients`;
-//! - `query_log`, `statistics`, `anomalies`, `log_export`, `[dhcp]` scopes (turning DHCP on or
+//! - `query_log`, `statistics`, `anomalies`, `log_export`, `[dnstap]` (restarted when it
+//!   changes), `[otlp]` (read at each export), `[dhcp]` scopes (turning DHCP on or
 //!   off needs a restart), `[notifications]`, `[probes]` (read at each round);
 //! - `[health_checks]`, `[geoip]`, `[dnsbl]`, `[zone_aliases]`: the record types reading them
 //!   restart (see `recordtypes.rs`).
@@ -351,8 +352,19 @@ impl Reloader {
         {
             report.applied.push("dhcp");
         }
-        if self.pipeline.set_log_export(&new.log_export) {
+        let host = new.host_label();
+        if self
+            .pipeline
+            .set_log_export(&new.log_export, &new.otlp, &host)
+        {
             report.applied.push("log_export");
+        }
+        if self.pipeline.set_dnstap(&new.dnstap, &host) {
+            report.applied.push("dnstap");
+        }
+        if current.otlp != new.otlp {
+            // The export task reads the configuration at each step.
+            report.applied.push("otlp");
         }
         if self.notifier.reconfigure(&new.notifications) {
             report.applied.push("notifications");
@@ -873,16 +885,18 @@ pub(crate) fn for_each_secret(
             }
         }
     }
-    // Log export headers usually carry credentials.
-    if let Some(h) = v
-        .pointer_mut("/log_export/http/headers")
-        .and_then(|h| h.as_object_mut())
-    {
-        for value in h.values_mut() {
-            f(value, None);
+    // Export headers usually carry credentials.
+    for path in HEADER_PATHS {
+        if let Some(h) = v.pointer_mut(path).and_then(|h| h.as_object_mut()) {
+            for value in h.values_mut() {
+                f(value, None);
+            }
         }
     }
 }
+
+/// Objects of request headers (JSON pointers): their values are secret.
+const HEADER_PATHS: &[&str] = &["/log_export/http/headers", "/otlp/headers"];
 
 /// Secrets shown as `********` (JSON pointers).
 const SECRET_PATHS: &[&str] = &[
@@ -892,7 +906,7 @@ const SECRET_PATHS: &[&str] = &[
 ];
 
 /// Puts the current secrets back where the patched settings still say [`REDACTED`]: cookie
-/// secrets and log export headers by key, TSIG secrets by key name, notification channel
+/// secrets and export headers by key, TSIG secrets by key name, notification channel
 /// secrets by channel name, device name source secrets by source name.
 fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
     for path in SECRET_PATHS {
@@ -913,23 +927,22 @@ fn restore_secrets(new: &mut serde_json::Value, old: &serde_json::Value) {
             }
         }
     }
-    let old_headers = old.pointer("/log_export/http/headers").cloned();
-    if let Some(h) = new
-        .pointer_mut("/log_export/http/headers")
-        .and_then(|h| h.as_object_mut())
-    {
-        h.retain(|k, value| {
-            if value.as_str() != Some(REDACTED) {
-                return true;
-            }
-            match old_headers.as_ref().and_then(|o| o.get(k)) {
-                Some(o) => {
-                    *value = o.clone();
-                    true
+    for path in HEADER_PATHS {
+        let old_headers = old.pointer(path).cloned();
+        if let Some(h) = new.pointer_mut(path).and_then(|h| h.as_object_mut()) {
+            h.retain(|k, value| {
+                if value.as_str() != Some(REDACTED) {
+                    return true;
                 }
-                None => false,
-            }
-        });
+                match old_headers.as_ref().and_then(|o| o.get(k)) {
+                    Some(o) => {
+                        *value = o.clone();
+                        true
+                    }
+                    None => false,
+                }
+            });
+        }
     }
     for key in ["cookie_secret", "cookie_previous_secret"] {
         if new.get(key).and_then(|s| s.as_str()) == Some(REDACTED) {
@@ -1521,6 +1534,47 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
             );
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn otlp_and_dnstap_apply_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let (reloader, _pipeline) = setup(dir.path());
+        reloader.reload().unwrap();
+
+        // OTLP headers are hidden and kept when sent back hidden.
+        let (after, report) = reloader
+            .edit_settings(&serde_json::json!({"otlp": {
+                "endpoint": "http://127.0.0.1:1", "headers": {"Authorization": "Bearer x"}}}))
+            .unwrap();
+        assert_eq!(report.applied, ["otlp"]);
+        assert_eq!(after["otlp"]["headers"]["Authorization"], REDACTED);
+        let (_, report) = reloader
+            .edit_settings(&serde_json::json!({"otlp": after["otlp"].clone()}))
+            .unwrap();
+        assert!(report.applied.is_empty(), "{:?}", report.applied);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Bearer x"));
+
+        // The OTLP logs go through the log export.
+        let (_, report) = reloader
+            .edit_settings(&serde_json::json!({"otlp": {"logs": true}}))
+            .unwrap();
+        assert_eq!(report.applied, ["log_export", "otlp"]);
+
+        // The dnstap connection gauge is process-wide.
+        let _turn = crate::dnstap::TEST_TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_, report) = reloader
+            .edit_settings(&serde_json::json!({"dnstap": {"socket": "t.sock"}}))
+            .unwrap();
+        assert_eq!(report.applied, ["dnstap"]);
+        assert!(report.restart_needed.is_empty());
+        let (_, report) = reloader
+            .edit_settings(&serde_json::json!({"dnstap": {"socket": null}}))
+            .unwrap();
+        assert_eq!(report.applied, ["dnstap"]);
     }
 
     #[tokio::test]
