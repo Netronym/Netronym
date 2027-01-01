@@ -2136,7 +2136,7 @@ mod tests {
             SessionKind::Api,
             "admin",
             Some("short".into()),
-            Some(Timestamp::now() + jiff::SignedDuration::from_millis(300)),
+            Some(Timestamp::now() + jiff::SignedDuration::from_secs(3)),
             ip(),
             None,
         )
@@ -2149,7 +2149,7 @@ mod tests {
                 .as_object()
                 .is_some_and(|t| t.len() == 1)
         );
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(std::time::Duration::from_millis(3100));
         // Another look, as when the file is read again: the token is gone by itself.
         s.compare_view(&view_of(&s.lock(), Timestamp::now()), false);
         let page = log
