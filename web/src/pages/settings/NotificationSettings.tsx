@@ -55,6 +55,7 @@ export const EVENTS: [string, string][] = [
   ["listener_probe_failed", "A listener does not answer its own probe"],
   ["watchdog_restarted", "The watchdog restarted the server"],
   ["watchdog_stalled", "The server is stuck and was not restarted"],
+  ["upstream_disagrees", "An upstream's answers often differ from another upstream's"],
 ];
 
 const DEFAULT_TITLE = "{KIND} in DHCP scope {SCOPE_NAME}";

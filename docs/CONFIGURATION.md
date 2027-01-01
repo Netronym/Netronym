@@ -185,6 +185,20 @@ Statistics are kept in memory and start again at every start. `/metrics` has
 `netronym_upstream_breaker_state` (0 closed, 1 half-open, 2 open), each labelled with the
 `upstream`.
 
+The same card and route also show, for every upstream (forwarders, backups, fallback, private
+reverse servers and group or conditional upstreams), what its answers looked like since start:
+
+- **DNSSEC verdicts**: with `dnssec_validation` on, each validated answer counts as secure,
+  insecure, bogus or indeterminate (an answer that failed validation counts as bogus). Counted
+  only when validation is on.
+- **Extended DNS Errors**: each distinct RFC 8914 code in an upstream's raw answer is counted
+  once per answer, with the registry's name (at most 32 codes per upstream). Codes Netronym adds
+  itself are not counted.
+- **Answer checks**: the results of `[upstream_check]` (see below).
+
+`/metrics` has `netronym_upstream_dnssec_total{upstream,verdict}` (all four verdicts for every
+upstream) and `netronym_upstream_ede_total{upstream,code}` (codes seen only).
+
 **`concurrent` was replaced by `strategy`.** A configuration with `[forwarding] concurrent`
 fails to load, with a message saying what to write. Replace `concurrent = true` with
 `strategy = "parallel"`, and `concurrent = false` with `strategy = "sequential"`. There is no
@@ -196,6 +210,71 @@ forwarders = ["1.1.1.1", "tls://dns.quad9.net", "https://cloudflare-dns.com/dns-
 strategy = "parallel"
 fallback = ["9.9.9.9"]
 private_ptr_upstreams = ["192.168.1.1"]
+```
+
+## [upstream_check]
+
+Second opinions on forwarded answers: is an upstream filtering, or telling you something the
+others do not? A sample of the questions the global forwarders answered is asked again of
+another upstream, in the background, and the two answers are compared. Off by default. Reload:
+needs a restart. In a cluster the section is shared.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Check forwarded answers. |
+| `sample_every` | integer | `100` | Check one question in this many, 1 to 1 000 000. |
+| `reference` | name server address | `""` | The upstream to compare against, in any form a forwarder takes (without `;backup`). Empty: another member of `[forwarding] forwarders` (not a backup), rotating, skipping those whose breaker is not closed. |
+
+**What is checked.** Only answers the global forwarders (`[forwarding] forwarders`) got from an
+upstream: not cache hits, not group or conditional upstreams. Only A and AAAA questions, only
+answers with response code NOERROR or NXDOMAIN, and only without EDNS Client Subnet. Names on
+`[query_log] ignored` are never sampled. Prefetches through the forwarders are eligible like
+any other.
+
+**How answers are compared.** The second query runs in its own task after the client has its
+answer, with its own settings (no DNSSEC validation, no ECS, one try of at most 2 seconds, no
+health entry), so it never touches the query path, the breakers, the latencies or the share. At
+most 8 checks run at once; when none is free, or there is no other upstream to ask, the check is
+skipped and counted. The result is counted on the upstream whose answer was checked:
+
+| Result | Meaning |
+| --- | --- |
+| `same` | The answers agree. Two answers that resolve are the same when their addresses share a network (IPv4 /24, IPv6 /48) or their CNAME targets intersect; order and TTLs are ignored. |
+| `different_addresses` | Both resolve, with no network or CNAME target in common. CDNs and geo-DNS do this, so it is informational only. |
+| `different_rcode` | Different response codes that are not one side filtering (NXDOMAIN against NODATA, for example). |
+| `filtered` | The checked upstream gave no real address while the other did. |
+| `reference_filtered` | The other upstream gave no real address while the checked one did. |
+| `unanswered` | The other side timed out, failed, or answered with a code other than NOERROR or NXDOMAIN. A flaky reference never blames the checked upstream. |
+
+An answer *resolves* when it has at least one A or AAAA record in the answer section that is
+not unspecified (`0.0.0.0`, `::`) or loopback, and the upstream did not block it (Extended DNS
+Error 15 to 18 in the answer, or Netronym's own "blocked by the upstream" marker). NXDOMAIN
+and NODATA do not resolve. A result is *significant* when it is `filtered` or
+`different_rcode`; `different_addresses` never counts against an upstream.
+
+**Where it shows.** The dashboard's "Upstream health" card has a "Checks" column (the share
+of answered checks that were `same`, with all six counts in a tooltip) and a "Recent
+disagreements" list, and `GET /api/v1/stats/upstreams` has the counts per upstream and a
+`checks` object (settings, `skipped`, and the latest 50 disagreements; in a cluster view each
+names its node). `/metrics` has `netronym_upstream_checks_total{upstream,result}` (all six
+results) and `netronym_upstream_checks_skipped_total` while checks are on. Counts start again at
+every start.
+
+The server message `upstream_disagrees` (Warning) appears when an upstream has at least 20
+answered checks among its last 64 and a quarter or more of them are significant, and stays until
+fewer than a fifth are. One message names every such upstream (sorted by name, with its share of
+significant checks). It can send notifications like the other messages.
+
+**Privacy.** The examples name the questions. They are kept in memory only, only while
+`[query_log] enabled = true` (turning the query log off clears them; the counts go on), and no
+client address is stored with them, so `anonymize_client_ip` has nothing to act on. Nothing is
+written to disk. Names are stored in lower case without the final dot.
+
+```toml
+[upstream_check]
+enabled = true
+sample_every = 100
+reference = "tls://dns.quad9.net"
 ```
 
 ## [proxy]
@@ -240,11 +319,41 @@ it by name; a name and everything below it can be removed, or the whole cache fl
 | `prefetch_eligibility` | integer | `2` | Minimum original TTL, seconds, for an answer to be prefetched. |
 | `prefetch_trigger` | integer | `9` | Prefetch when the remaining TTL drops to this many seconds. |
 | `aggressive_nsec` | boolean | `true` | With DNSSEC validation on, answer NXDOMAIN/NODATA from validated NSEC/NSEC3 records already cached (RFC 8198). |
+| `sizing_advice` | boolean | `true` | Estimate whether a larger or smaller cache would help (below). |
 | `save` | boolean | `true` | Save the cache to `<data_dir>/cache.bin` on shutdown and load it at start. |
+
+**Cache size advice.** With `sizing_advice` on, the Cache page shows a "Cache size" card and
+`GET /api/v1/cache` (and the MCP tool `get_cache`) has a `sizing` object: whether
+`maximum_entries` fits, and what a cache 25, 50 and 100 percent larger would have gained. One
+cache key in 16 is followed after eviction: when such a key is looked up again and missed while
+its answer would still have been servable, the number of entries evicted since says how much
+larger the cache had to be to keep it. Those counts are scaled back up by 16 and are
+cumulative over the sizes. The verdict is:
+
+- `learning`: fewer than 10 000 lookups counted so far.
+- `grow`: a larger size would have answered at least one percentage point more lookups from
+  memory; the advice names the smallest size that does, and the doubling figure.
+- `shrink`: nothing was ever evicted, at least 100 000 lookups were counted and the cache never
+  held more than half of `maximum_entries`. The suggestion is 1.5 times the peak, at least
+  1 000, rounded up to a multiple of 1 000.
+- `ok`: the size fits.
+- `unlimited`: `maximum_entries = 0`; the text quotes the peak.
+
+These are estimates. The unit is entries, not bytes. Only lookups from clients count (not
+prefetches or the resolver's own lookups), and only the main cache is tracked, not the caches of
+groups' or clients' own upstreams. Entries cached per client network (ECS) are not sampled, a
+cached CNAME is treated as answering any type, and eviction is only approximately
+least-recently-used, so the figures are approximate. The counters start again at each restart;
+flushing the cache forgets the evicted keys but keeps the counters. Tracking costs one flag
+check and one atomic increment per lookup that hits, and a little work for sampled keys on
+misses and during the periodic maintenance. `/metrics` has `netronym_cache_lookups_total{result}`,
+`netronym_cache_evictions_total`, `netronym_cache_peak_entries`, `netronym_cache_maximum_entries`
+and `netronym_cache_sizing_extra_hits_total{size}` (125, 150, 200) while it is on.
 
 ```toml
 [cache]
 maximum_entries = 10000
+sizing_advice = true
 serve_stale = true
 prefetch = true
 aggressive_nsec = true
@@ -2070,7 +2179,7 @@ What each sends (title, message and fields such as scope, host name, IP and MAC 
 `blocked_service_missing`, `catalog_failed`, `low_disk`, `low_memory`,
 `rate_limited`, `queries_not_logged`, `certificate_expired`, `certificate_expiring`,
 `certificate_unreadable`, `update_available`, `client_source_failed`, `trust_anchor_refresh_failed`,
-`listener_probe_failed`, `watchdog_restarted`, `watchdog_stalled`. The messages are
+`listener_probe_failed`, `watchdog_restarted`, `watchdog_stalled`, `upstream_disagrees`. The messages are
 checked every minute and a notification goes out when one appears (numbers in its text, such as
 free space, aside; a newer release is news). The messages present are remembered in
 `<data_dir>/notified-messages.json`, so a restart does not announce them again.

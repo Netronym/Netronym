@@ -366,6 +366,7 @@ impl DnsCache {
             }
             let added = existing.total() - before;
             g.total += added as i64;
+            g.peak = g.peak.max(g.total);
             loaded += added;
         }
         drop(g);

@@ -46,6 +46,7 @@ pub mod trial;
 pub mod trustanchors;
 pub mod tsigcmd;
 pub mod updatecheck;
+pub mod upstreamcheck;
 pub mod watchdog;
 pub mod zonecmd;
 pub mod zoneops;

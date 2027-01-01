@@ -888,3 +888,181 @@ fn browsing_children() {
     assert_eq!(names(".", 10).0, ["other."]);
     assert!(!c.delete_zone(&n("example.")));
 }
+
+// ---- cache size advice ----
+
+/// Looks up `n{i}.example.` the way the client path does, caching an answer on a miss, and
+/// runs maintenance after every 50 inserts.
+fn workload(c: &DnsCache, names: usize, rounds: usize) {
+    let mut inserts = 0;
+    for _ in 0..rounds {
+        for i in 0..names {
+            let name = format!("n{i}.example.");
+            let hit = ask(c, &name, Rtype::A).is_some();
+            c.note_lookup(&Question::new(n(&name), Rtype::A), false, hit);
+            if !hit {
+                c.cache_response(
+                    &response(
+                        &name,
+                        Rtype::A,
+                        Rcode::NOERROR,
+                        &[&format!("{name} 3600 IN A 192.0.2.1")],
+                        &[],
+                        &[],
+                    ),
+                    Some(&n("example.")),
+                    None,
+                    &[],
+                );
+                inserts += 1;
+                if inserts % 50 == 0 {
+                    c.remove_expired();
+                }
+            }
+        }
+    }
+}
+
+fn sized(max: u64, advice: bool) -> DnsCache {
+    DnsCache::new(
+        CacheSettings {
+            maximum_entries: max,
+            sizing_advice: advice,
+            ..CacheSettings::default()
+        },
+        1232,
+    )
+}
+
+#[test]
+fn sizing_sees_what_a_bigger_cache_would_have_hit() {
+    let c = sized(700, true);
+    workload(&c, 1000, 20);
+    let s = c.sizing().unwrap();
+    assert!(s.extra_hits[2] > 0, "{s:?}");
+    assert!(s.evictions > 0 && s.peak_entries >= 700, "{s:?}");
+    assert!(s.extra_hits[0] <= s.extra_hits[1] && s.extra_hits[1] <= s.extra_hits[2]);
+    assert_eq!(s.hits + s.misses, 20_000);
+}
+
+#[test]
+fn sizing_sees_nothing_when_everything_fits() {
+    let c = sized(700, true);
+    workload(&c, 500, 5);
+    let s = c.sizing().unwrap();
+    assert_eq!((s.evictions, s.extra_hits), (0, [0; 3]), "{s:?}");
+    assert_eq!((s.hits, s.misses), (2000, 500));
+    assert_eq!(s.peak_entries, 500);
+}
+
+#[test]
+fn sizing_off_keeps_nothing() {
+    let c = sized(700, false);
+    workload(&c, 1000, 3);
+    assert!(c.sizing().is_none());
+}
+
+#[test]
+fn flush_keeps_the_counters_but_forgets_the_ghosts() {
+    let c = sized(700, true);
+    workload(&c, 1000, 10);
+    let before = c.sizing().unwrap();
+    assert!(before.extra_hits[2] > 0 && before.evictions > 0);
+    c.flush();
+    for i in 0..1000 {
+        c.note_lookup(
+            &Question::new(n(&format!("n{i}.example.")), Rtype::A),
+            false,
+            false,
+        );
+    }
+    let after = c.sizing().unwrap();
+    assert_eq!(after.extra_hits, before.extra_hits);
+    assert_eq!(after.evictions, before.evictions);
+    assert_eq!(after.peak_entries, before.peak_entries);
+    assert_eq!(after.misses, before.misses + 1000);
+}
+
+#[test]
+fn ecs_lookups_do_not_consult_the_ghosts() {
+    let c = sized(700, true);
+    workload(&c, 1000, 10);
+    let before = c.sizing().unwrap();
+    for i in 0..1000 {
+        c.note_lookup(
+            &Question::new(n(&format!("n{i}.example.")), Rtype::A),
+            true,
+            false,
+        );
+    }
+    assert_eq!(c.sizing().unwrap().extra_hits, before.extra_hits);
+}
+
+#[test]
+fn sizing_counts_an_evicted_entry_only_while_it_is_fresh() {
+    let c = DnsCache::new(
+        CacheSettings {
+            maximum_entries: 100,
+            sizing_advice: true,
+            minimum_ttl: 0,
+            serve_stale: true,
+            ..CacheSettings::default()
+        },
+        1232,
+    );
+    let sz = c.sizing.as_ref().unwrap();
+    let sampled_names: Vec<String> = (0..)
+        .map(|i| format!("s{i}.example."))
+        .filter(|name| sizing::sampled(sz.fp(&n(name), Rtype::A)))
+        .take(120)
+        .collect();
+    let (short, long): (Vec<_>, Vec<_>) = sampled_names
+        .iter()
+        .enumerate()
+        .partition(|(i, _)| i % 2 == 0);
+    let short: Vec<String> = short.into_iter().map(|(_, n)| n.clone()).collect();
+    let long: Vec<String> = long.into_iter().map(|(_, n)| n.clone()).collect();
+    let put = |name: &str, ttl: u32| {
+        c.cache_response(
+            &response(
+                name,
+                Rtype::A,
+                Rcode::NOERROR,
+                &[&format!("{name} {ttl} IN A 192.0.2.1")],
+                &[],
+                &[],
+            ),
+            Some(&n("example.")),
+            None,
+            &[],
+        );
+    };
+    // Alternating, so the oldest used, which go first, are some of each.
+    for (i, name) in sampled_names.iter().enumerate() {
+        put(name, if i % 2 == 0 { 1 } else { 3600 });
+    }
+    c.remove_expired();
+    let evicted = |names: &[String]| -> Vec<String> {
+        names
+            .iter()
+            .filter(|name| ask(&c, name, Rtype::A).is_none())
+            .cloned()
+            .collect()
+    };
+    let (short, long) = (evicted(&short), evicted(&long));
+    assert!(!short.is_empty() && !long.is_empty());
+    std::thread::sleep(Duration::from_millis(2200));
+    let miss = |name: &str| c.note_lookup(&Question::new(n(name), Rtype::A), false, false);
+    for name in &short {
+        miss(name);
+    }
+    assert_eq!(
+        c.sizing().unwrap().extra_hits,
+        [0; 3],
+        "a client could not have been answered from an expired entry, stale or not"
+    );
+    for name in &long {
+        miss(name);
+    }
+    assert!(c.sizing().unwrap().extra_hits[0] > 0);
+}

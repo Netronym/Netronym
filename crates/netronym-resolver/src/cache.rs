@@ -17,7 +17,9 @@
 //!   for in-bailiwick NS records with their glue, and glue and answers never loop back to
 //!   loopback addresses.
 //! - Responses carrying ECS are cached per client network (RFC 7871 section 7.3).
-//! - Over `maximum_entries`, stale entries go first, then least recently used ones.
+//! - Over `maximum_entries`, stale entries go first, then least recently used ones. A sampled
+//!   ghost list of the entries evicted that way estimates what a bigger cache would have hit (see
+//!   `cache/sizing.rs`).
 //!
 //! - Records keep the DNSSEC status the resolver gave them. RRSIGs are kept with the records they
 //!   cover, wildcard answers keep the NSEC/NSEC3 proving the expansion, and referrals keep the
@@ -28,7 +30,9 @@
 //!   off are not used.
 
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use netronym_proto::edns::{ClientSubnet, Edns, EdnsOption};
@@ -75,6 +79,9 @@ pub struct CacheSettings {
     pub dnssec_validation: bool,
     /// Answer NXDOMAIN/NODATA from validated NSEC/NSEC3 records already cached (RFC 8198).
     pub aggressive_nsec: bool,
+    /// Estimate whether a larger or smaller cache would help ([`DnsCache::sizing`]). Fixed when
+    /// the cache is built.
+    pub sizing_advice: bool,
 }
 
 impl Default for CacheSettings {
@@ -92,6 +99,7 @@ impl Default for CacheSettings {
             allow_loopback_glue: false,
             dnssec_validation: false,
             aggressive_nsec: true,
+            sizing_advice: true,
         }
     }
 }
@@ -293,6 +301,15 @@ impl RRset {
         }
     }
 
+    /// Until when the entry is fresh: the earliest record's expiry. Serve-stale is left out
+    /// because only an unexpired record counts as a hit for a client.
+    fn servable_until(&self) -> Instant {
+        match &self.data {
+            Data::Records(r) => r.iter().map(|c| c.exp.expires).min().unwrap_or_else(epoch),
+            Data::Special(_, e) => e.expires,
+        }
+    }
+
     fn records(&self) -> Option<&[CachedRecord]> {
         match &self.data {
             Data::Records(r) => Some(r),
@@ -308,6 +325,9 @@ impl RRset {
 }
 
 type Entries = HashMap<Rtype, RRset>;
+
+/// Told about each entry `remove_where` drops: its zone, ECS network, type and data.
+type OnRemoved<'a> = dyn FnMut(&Name, Option<Subnet>, Rtype, &RRset) + 'a;
 
 #[derive(Debug, Default, Clone)]
 struct CacheZone {
@@ -361,6 +381,8 @@ enum Found {
 struct Inner {
     zones: HashMap<Name, CacheZone>,
     total: i64,
+    /// The highest `total` since start.
+    peak: i64,
     denial: aggressive::DenialIndex,
 }
 
@@ -392,6 +414,31 @@ pub struct DnsCache {
     inner: RwLock<Inner>,
     settings: RwLock<CacheSettings>,
     udp_payload_size: u16,
+    sizing: Option<Box<Sizing>>,
+}
+
+/// What the size estimate keeps ([`DnsCache::note_lookup`], [`DnsCache::sizing`]).
+struct Sizing {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    ghosts: Mutex<sizing::Ghosts>,
+    hasher: std::hash::RandomState,
+}
+
+impl Sizing {
+    /// Fingerprint of an entry's key. `Name` hashes case-insensitively.
+    fn fp(&self, name: &Name, rtype: Rtype) -> u64 {
+        self.hasher.hash_one((name, rtype))
+    }
+
+    fn ghosts(&self) -> std::sync::MutexGuard<'_, sizing::Ghosts> {
+        self.ghosts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Seconds since the cache epoch, saturating.
+fn secs_since_epoch(t: Instant) -> u32 {
+    u32::try_from(t.saturating_duration_since(epoch()).as_secs()).unwrap_or(u32::MAX)
 }
 
 impl std::fmt::Debug for DnsCache {
@@ -492,11 +539,79 @@ impl DnsCache {
             inner: RwLock::new(Inner {
                 zones: HashMap::new(),
                 total: 0,
+                peak: 0,
                 denial: aggressive::DenialIndex::default(),
+            }),
+            sizing: settings.sizing_advice.then(|| {
+                Box::new(Sizing {
+                    hits: AtomicU64::new(0),
+                    misses: AtomicU64::new(0),
+                    ghosts: Mutex::new(sizing::Ghosts::default()),
+                    hasher: std::hash::RandomState::new(),
+                })
             }),
             settings: RwLock::new(settings),
             udp_payload_size,
         }
+    }
+
+    /// The outcome of a client-path lookup, for the size estimate: a miss for a key that was
+    /// evicted for capacity and would still have been servable counts as a hit a larger cache
+    /// would have had. One relaxed increment on a hit; nothing when sizing is off.
+    pub fn note_lookup(&self, q: &Question, ecs: bool, hit: bool) {
+        let Some(sz) = &self.sizing else {
+            return;
+        };
+        if hit {
+            sz.hits.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        sz.misses.fetch_add(1, Ordering::Relaxed);
+        // ECS entries are keyed by the response scope, never by the client's subnet.
+        if ecs {
+            return;
+        }
+        let max = self.settings().maximum_entries;
+        if max == 0 {
+            return;
+        }
+        let now_s = secs_since_epoch(Instant::now());
+        // A cached CNAME answers any type.
+        let cname = (q.qtype != Rtype::CNAME).then_some(Rtype::CNAME);
+        for t in std::iter::once(q.qtype).chain(cname) {
+            let fp = sz.fp(&q.name, t);
+            if sizing::sampled(fp) {
+                sz.ghosts().missed(fp, now_s, max);
+            }
+        }
+    }
+
+    /// The counters behind the size advice; `None` when sizing is off.
+    pub fn sizing(&self) -> Option<SizingStats> {
+        let sz = self.sizing.as_ref()?;
+        let (entries, peak) = {
+            let g = self.read();
+            (g.total.max(0) as u64, g.peak.max(0) as u64)
+        };
+        let (evictions, sampled_hits) = {
+            let g = sz.ghosts();
+            (g.evictions(), g.hits())
+        };
+        let mut extra_hits = [0; 3];
+        let mut sum = 0;
+        for (out, h) in extra_hits.iter_mut().zip(sampled_hits) {
+            sum += h << sizing::SAMPLE_SHIFT;
+            *out = sum;
+        }
+        Some(SizingStats {
+            hits: sz.hits.load(Ordering::Relaxed),
+            misses: sz.misses.load(Ordering::Relaxed),
+            evictions,
+            extra_hits,
+            entries,
+            peak_entries: peak,
+            maximum_entries: self.settings().maximum_entries,
+        })
     }
 
     pub fn settings(&self) -> CacheSettings {
@@ -533,6 +648,9 @@ impl DnsCache {
         g.zones.clear();
         g.total = 0;
         g.denial.clear();
+        if let Some(sz) = &self.sizing {
+            sz.ghosts().clear();
+        }
     }
 
     /// Removes the entries for one name and type (all client networks).
@@ -619,6 +737,7 @@ impl DnsCache {
         }
         if entries.insert(rtype, rrset).is_none() {
             g.total += 1;
+            g.peak = g.peak.max(g.total);
         }
     }
 
@@ -1128,8 +1247,12 @@ impl DnsCache {
         let now = Instant::now();
         let mut g = self.lock();
         g.denial.remove_stale(now);
-        let mut removed =
-            Self::remove_where(&mut g, usize::MAX, |r| r.is_expired(s.serve_stale, now));
+        let mut removed = Self::remove_where(
+            &mut g,
+            usize::MAX,
+            |r| r.is_expired(s.serve_stale, now),
+            &mut |_, _, _, _| {},
+        );
         if s.maximum_entries == 0 {
             return removed;
         }
@@ -1138,14 +1261,39 @@ impl DnsCache {
             return removed;
         }
         if s.serve_stale {
-            let n = Self::remove_where(&mut g, excess as usize, |r| r.is_expired(false, now));
+            let n = Self::remove_where(
+                &mut g,
+                excess as usize,
+                |r| r.is_expired(false, now),
+                &mut |_, _, _, _| {},
+            );
             removed += n;
             excess -= n as i64;
         }
+        // Capacity evictions feed the size estimate. ECS entries count as evictions but are
+        // never sampled.
+        let sz = self.sizing.as_deref();
+        let mut ghosts = sz.map(Sizing::ghosts);
+        let mut evicted = |name: &Name, ecs: Option<Subnet>, t: Rtype, r: &RRset| {
+            if let (Some(sz), Some(gh)) = (sz, ghosts.as_mut()) {
+                let fp = if ecs.is_none() {
+                    sz.fp(name, t)
+                } else {
+                    sizing::UNSAMPLED
+                };
+                let until = secs_since_epoch(r.servable_until());
+                gh.evicted(fp, until, s.maximum_entries);
+            }
+        };
         let mut secs = 86_400u64;
         while excess > 0 && secs > 0 {
             let cutoff = now.checked_sub(Duration::from_secs(secs)).unwrap_or(now);
-            let n = Self::remove_where(&mut g, excess as usize, |r| r.last_used.get() < cutoff);
+            let n = Self::remove_where(
+                &mut g,
+                excess as usize,
+                |r| r.last_used.get() < cutoff,
+                &mut evicted,
+            );
             removed += n;
             excess -= n as i64;
             secs /= 2;
@@ -1165,20 +1313,17 @@ impl DnsCache {
             }
             all.sort_by_key(|x| x.0);
             for (_, name, net, t) in all.into_iter().take(excess as usize) {
-                let mut gone = false;
+                let mut gone = None;
                 let mut empty = false;
                 if let Some(z) = g.zones.get_mut(&name) {
                     gone = match net {
-                        None => z.entries.remove(&t).is_some(),
-                        Some(n) => z
-                            .ecs_entries
-                            .get_mut(&n)
-                            .and_then(|e| e.remove(&t))
-                            .is_some(),
+                        None => z.entries.remove(&t),
+                        Some(n) => z.ecs_entries.get_mut(&n).and_then(|e| e.remove(&t)),
                     };
                     empty = z.is_empty();
                 }
-                if gone {
+                if let Some(r) = gone {
+                    evicted(&name, net, t, &r);
                     removed += 1;
                     g.total -= 1;
                 }
@@ -1190,16 +1335,35 @@ impl DnsCache {
         removed
     }
 
-    fn remove_where(g: &mut Inner, limit: usize, pred: impl Fn(&RRset) -> bool) -> usize {
+    /// Removes the entries `pred` picks, from zones until `limit` are gone, telling `on_removed`
+    /// about each.
+    fn remove_where(
+        g: &mut Inner,
+        limit: usize,
+        pred: impl Fn(&RRset) -> bool,
+        on_removed: &mut OnRemoved,
+    ) -> usize {
         let mut removed = 0;
-        g.zones.retain(|_, z| {
+        g.zones.retain(|name, z| {
             if removed >= limit {
                 return true;
             }
             let before = z.total();
-            z.entries.retain(|_, r| !pred(r));
-            z.ecs_entries.retain(|_, e| {
-                e.retain(|_, r| !pred(r));
+            z.entries.retain(|t, r| {
+                let gone = pred(r);
+                if gone {
+                    on_removed(name, None, *t, r);
+                }
+                !gone
+            });
+            z.ecs_entries.retain(|net, e| {
+                e.retain(|t, r| {
+                    let gone = pred(r);
+                    if gone {
+                        on_removed(name, Some(*net), *t, r);
+                    }
+                    !gone
+                });
                 !e.is_empty()
             });
             removed += before - z.total();
@@ -2126,6 +2290,8 @@ impl DnsCache {
 
 mod aggressive;
 mod persist;
+mod sizing;
+pub use sizing::{SizingAdvice, SizingStats, SizingStep, advise};
 
 #[cfg(test)]
 mod tests;

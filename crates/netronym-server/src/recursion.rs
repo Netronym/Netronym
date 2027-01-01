@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
+use crate::upstreamcheck::Checker;
 use netronym_client::{
     ClientError, ClientSettings, DnsClient, HealthRegistry, HealthSnapshot, NameServerAddress,
     Protocol, Strategy, UpstreamOptions, parse_entry,
@@ -115,6 +116,8 @@ pub struct RecursionSettings {
     /// Domains that are never forwarded or resolved (Pi-hole `dns.domain.local`): what zones,
     /// rewrites and hosts files here do not answer gets NXDOMAIN.
     pub local_domains: Vec<Name>,
+    /// Second opinions on global forwarders' answers; `None`: off.
+    pub upstream_check: Option<crate::upstreamcheck::UpstreamCheckSettings>,
     pub resolver: RecursiveSettings,
     pub cache: CacheSettings,
     /// How long the server waits for a resolution before answering SERVFAIL.
@@ -149,6 +152,7 @@ impl Default for RecursionSettings {
             forward_single_label: true,
             bogus_nxdomain: Vec::new(),
             local_domains: Vec::new(),
+            upstream_check: None,
             resolver: RecursiveSettings::default(),
             cache: CacheSettings::default(),
             client_timeout: Duration::from_millis(2000),
@@ -612,6 +616,8 @@ pub struct Recursor {
     fallback: Option<DnsClient>,
     /// The private reverse lookup servers, when set.
     private_ptr: Option<DnsClient>,
+    /// Second opinions on the global forwarders' answers, when on.
+    upstream_checks: Option<Arc<Checker>>,
 }
 
 impl std::fmt::Debug for Recursor {
@@ -654,6 +660,11 @@ impl Recursor {
     /// upstream health tracking: for tools that ask arbitrary servers.
     pub fn tool_client_settings(&self) -> &ClientSettings {
         &self.plain_settings
+    }
+
+    /// The second-opinion checker, when `[upstream_check]` is on.
+    pub fn upstream_checks(&self) -> Option<&Arc<Checker>> {
+        self.upstream_checks.as_ref()
     }
 
     /// Breakers and statistics of every upstream.
@@ -708,6 +719,7 @@ impl Recursor {
         };
         let mut cache_settings = self.cache.settings();
         cache_settings.maximum_entries = (cache_settings.maximum_entries / 10).max(1000);
+        cache_settings.sizing_advice = false;
         Ok(CustomUpstreams {
             client: client(defaults),
             domains: domains.into_iter().map(|(n, s)| (n, client(s))).collect(),
@@ -849,7 +861,12 @@ impl Recursor {
         let forwarders = client(&settings.forwarders, "forwarder");
         let fallback = client(&settings.fallback, "fallback");
         let private_ptr = client(&settings.private_ptr_upstreams, "private_ptr");
+        let upstream_checks = settings
+            .upstream_check
+            .as_ref()
+            .map(|c| Arc::new(Checker::new(c, &plain_settings)));
         Recursor {
+            upstream_checks,
             fallback,
             private_ptr,
             running: Arc::new(Semaphore::new(settings.max_concurrent_resolutions.max(1))),
@@ -1170,7 +1187,10 @@ impl Recursor {
                 self.settings.prefetch_trigger,
             )),
         );
-        if let Some(cached) = usable_cache_response(cached) {
+        let usable = usable_cache_response(cached);
+        self.cache
+            .note_lookup(&question, ecs.is_some(), usable.is_some());
+        if let Some(cached) = usable {
             crate::pipeline::meta::note(|m| m.cached = true);
             if let Some(name) = candidate
                 // A conditional forwarder only refreshes names inside its zone cut.
@@ -1725,9 +1745,13 @@ impl Recursor {
                 ..client.settings().clone()
             }))
         };
-        forward_resolve(&client, question, cache, ecs)
+        let r = forward_resolve(&client, question, cache, ecs.clone())
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if let Some(c) = &self.upstream_checks {
+            c.maybe_check(&client, question, ecs.is_some(), &r);
+        }
+        Ok(r)
     }
 
     fn prepare(&self, request: &Message, r: &Resolved) -> Message {

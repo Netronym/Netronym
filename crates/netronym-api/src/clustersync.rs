@@ -34,6 +34,7 @@ pub const SHARED_KEYS: &[&str] = &[
     "root_trust_anchor_updates",
     "recursion",
     "forwarding",
+    "upstream_check",
     "cache",
     "ecs",
     "locally_served_zones",

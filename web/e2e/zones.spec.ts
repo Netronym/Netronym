@@ -69,6 +69,7 @@ test("zones: create, records, DNS client, DNSSEC, import, delete", async ({ page
   await expect(main.getByRole("heading", { name: "Upstream servers" })).toBeVisible();
   // The e2e server has a forwarder (nothing listens there), so its health is listed.
   await expect(main.getByRole("heading", { name: "Upstream health" })).toBeVisible();
+  await expect(main.getByRole("columnheader", { name: "DNSSEC" })).toBeVisible();
   await expect(main.getByRole("heading", { name: "System" })).toBeVisible();
   await expect(main.getByTestId("version-line")).toContainText("Netronym ");
   await expect(main.getByRole("button", { name: "Check for updates" })).toBeVisible();
@@ -262,7 +263,9 @@ test("import from AdGuard Home: preview, then only some sections", async ({ page
 test("cache: browse and flush", async ({ page }) => {
   await login(page);
   await page.getByRole("link", { name: "Cache" }).click();
-  await expect(page.getByRole("heading", { name: "Cache" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Cache", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Cache size" })).toBeVisible();
+  await expect(page.getByText("Not enough lookups yet")).toBeVisible();
   await page.getByRole("textbox", { name: "Go to a name" }).fill("example.com");
   await page.getByRole("button", { name: "Show" }).click();
   await expect(page).toHaveURL(/name=example\.com\./);

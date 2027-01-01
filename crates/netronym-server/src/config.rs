@@ -27,8 +27,14 @@
 //! forwarders = ["1.1.1.1", "tls://dns.quad9.net", "https://cloudflare-dns.com/dns-query"]
 //! strategy = "parallel"                     # sequential | parallel | fastest | weighted | round_robin
 //!
+//! [upstream_check]                          # off by default: re-ask sampled forwarded answers
+//! enabled = false
+//! sample_every = 100                        # check one question in N
+//! reference = ""                            # empty: another forwarder
+//!
 //! [cache]
 //! maximum_entries = 10000
+//! sizing_advice = true                      # estimate whether a larger or smaller cache would help
 //! serve_stale = true
 //! prefetch = true
 //! aggressive_nsec = true                    # answer NXDOMAIN/NODATA from validated NSEC/NSEC3 (RFC 8198)
@@ -543,6 +549,8 @@ pub struct Config {
     pub recursion: RecursionConfig,
     #[serde(default)]
     pub forwarding: ForwardingConfig,
+    #[serde(default)]
+    pub upstream_check: UpstreamCheckConfig,
     /// The outgoing proxy (none by default).
     #[serde(default)]
     pub proxy: Option<ProxyConfig>,
@@ -874,11 +882,37 @@ impl ProxyConfig {
     }
 }
 
+/// Second opinions on forwarded answers: a sample of the questions the global forwarders
+/// answered is asked again of another upstream and the answers are compared.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpstreamCheckConfig {
+    pub enabled: bool,
+    /// Check one forwarded question in this many (1 to 1 000 000).
+    pub sample_every: u32,
+    /// The upstream to compare against, in any form a forwarder takes. Empty: another member of
+    /// `[forwarding] forwarders`.
+    pub reference: String,
+}
+
+impl Default for UpstreamCheckConfig {
+    fn default() -> Self {
+        UpstreamCheckConfig {
+            enabled: false,
+            sample_every: 100,
+            reference: String::new(),
+        }
+    }
+}
+
 /// Resolver cache.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct CacheConfig {
     pub maximum_entries: u64,
+    /// Estimate whether a larger or smaller cache would help (the Cache page and
+    /// `GET /api/v1/cache`).
+    pub sizing_advice: bool,
     pub minimum_ttl: u32,
     pub maximum_ttl: u32,
     pub negative_ttl: u32,
@@ -904,6 +938,7 @@ impl Default for CacheConfig {
         let c = CacheSettings::default();
         CacheConfig {
             maximum_entries: c.maximum_entries,
+            sizing_advice: c.sizing_advice,
             minimum_ttl: c.minimum_ttl,
             maximum_ttl: c.maximum_ttl,
             negative_ttl: c.negative_ttl,
@@ -1788,6 +1823,35 @@ impl Config {
                 "resolver concurrency and stack count must be at least 1".into(),
             ));
         }
+        let uc = &self.upstream_check;
+        if !(1..=1_000_000).contains(&uc.sample_every) {
+            return Err(ConfigError::Invalid(format!(
+                "upstream_check.sample_every {} is out of range (1 to 1000000)",
+                uc.sample_every
+            )));
+        }
+        let reference = match uc.reference.trim() {
+            "" => None,
+            text => {
+                let (address, options) =
+                    parse_entry(text).map_err(|e| invalid("upstream_check.reference", text, &e))?;
+                if options.backup {
+                    return Err(invalid(
+                        "upstream_check.reference",
+                        text,
+                        &"backup is only for forwarders and group upstreams",
+                    ));
+                }
+                Some(address)
+            }
+        };
+        let upstream_check = uc
+            .enabled
+            .then(|| crate::upstreamcheck::UpstreamCheckSettings {
+                sample_every: uc.sample_every,
+                reference,
+                query_log: self.query_log.clone(),
+            });
         let c = &self.cache;
         Ok(RecursionSettings {
             mode: r.mode,
@@ -1802,6 +1866,7 @@ impl Config {
             forward_single_label: self.forwarding.forward_single_label,
             bogus_nxdomain,
             local_domains,
+            upstream_check,
             resolver: RecursiveSettings {
                 ipv6_mode: match r.ipv6 {
                     Ipv6Choice::Disabled => Ipv6Mode::Disabled,
@@ -1838,6 +1903,7 @@ impl Config {
                 serve_stale_reset_ttl: c.serve_stale_reset_ttl,
                 maximum_entries: c.maximum_entries,
                 aggressive_nsec: c.aggressive_nsec,
+                sizing_advice: c.sizing_advice,
                 ..CacheSettings::default()
             },
             client_timeout: Duration::from_millis(r.client_timeout_ms),
@@ -2170,6 +2236,41 @@ mod tests {
         Config::from_toml(text, Path::new("x.toml"))
             .and_then(|c| c.recursion_settings())
             .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn upstream_check_section() {
+        let d = Config::from_toml("", Path::new("x.toml")).unwrap();
+        let u = &d.upstream_check;
+        assert!(!u.enabled && u.sample_every == 100 && u.reference.is_empty());
+        assert!(d.recursion_settings().unwrap().upstream_check.is_none());
+
+        let on = forwarding(
+            "[upstream_check]\nenabled = true\nsample_every = 7\nreference = \"tls://dns.quad9.net\"\n",
+        )
+        .unwrap()
+        .upstream_check
+        .unwrap();
+        assert_eq!(on.sample_every, 7);
+        assert_eq!(on.reference.unwrap().original(), "tls://dns.quad9.net");
+
+        for bad in [
+            "[upstream_check]\nsample_every = 0\n",
+            "[upstream_check]\nsample_every = 1000001\n",
+            "[upstream_check]\nreference = \"bogus://x\"\n",
+            "[upstream_check]\nreference = \"9.9.9.9;backup\"\n",
+            "[upstream_check]\nbogus = 1\n",
+        ] {
+            assert!(forwarding(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cache_sizing_advice_setting() {
+        let on = forwarding("").unwrap();
+        assert!(on.cache.sizing_advice);
+        let off = forwarding("[cache]\nsizing_advice = false\n").unwrap();
+        assert!(!off.cache.sizing_advice);
     }
 
     #[test]

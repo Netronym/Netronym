@@ -273,6 +273,13 @@ pub struct Resolution {
     pub message: Message,
     pub extended_errors: Vec<ExtendedError>,
     pub server: Option<NameServerAddress>,
+    /// The upstream that gave the answer, as registered with the client (`server` may have been
+    /// rewritten, for example by a fallback to TCP); `None` from the cache, or without a health
+    /// registry.
+    pub upstream: Option<std::sync::Arc<netronym_client::health::UpstreamEntry>>,
+    /// The whole answer, every CNAME hop included, came from `server` over the network: none of
+    /// it from the cache or another server, and no hop left unresolved.
+    pub one_server: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1043,6 +1050,8 @@ impl RecursiveResolver {
                         message: m,
                         extended_errors: Vec::new(),
                         server: None,
+                        upstream: None,
+                        one_server: false,
                     };
                     let skip_ns =
                         |cur: &mut Frame, errors: &mut Vec<ExtendedError>, last_q: &Question| {
@@ -1472,6 +1481,8 @@ impl RecursiveResolver {
                         message: message.clone(),
                         extended_errors: response_errors,
                         server: response.server.clone(),
+                        upstream: response.upstream.clone(),
+                        one_server: false,
                     };
                     cur.last_response = Some(result.clone());
 
@@ -2044,6 +2055,7 @@ where
     let mut last_response = response.clone();
     let mut new_response: Option<Resolution> = None;
     let mut loop_detected = false;
+    let mut chain_complete = true;
     let mut count = 0;
     while let Rdata::Cname(target) = &last.rdata {
         if last.name == *target {
@@ -2060,6 +2072,14 @@ where
             new_response = None;
             break;
         };
+        // A fallback to TCP changes the address but not the upstream.
+        let same_server = match (&next.upstream, &response.upstream) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => next.server == response.server,
+        };
+        if !next.one_server || !same_server {
+            chain_complete = false;
+        }
         new_response = Some(next.clone());
         let Some(next_last) = next.message.last_answer().cloned() else {
             break;
@@ -2083,6 +2103,7 @@ where
             break;
         }
     }
+    chain_complete &= new_response.is_some() && !loop_detected && count < MAX_CNAME_HOPS;
     let (rcode, src) = match &new_response {
         None => (Rcode::NOERROR, &last_response),
         Some(n) => (
@@ -2110,6 +2131,7 @@ where
         edns: None,
     };
     response.extended_errors = src.extended_errors.clone();
+    response.one_server = response.one_server && chain_complete;
     Ok(response)
 }
 

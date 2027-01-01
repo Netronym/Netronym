@@ -100,6 +100,7 @@ fn failure(reason: String, response: &Message, errors: &[ExtendedError]) -> Vali
         reason,
         response: response.clone(),
         extended_errors: errors.to_vec(),
+        upstream: None,
     }))
 }
 

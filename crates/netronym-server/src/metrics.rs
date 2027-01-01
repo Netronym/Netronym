@@ -80,6 +80,10 @@ pub struct Gauges {
     pub protection_active: bool,
     /// Health of every upstream.
     pub upstreams: Vec<netronym_client::HealthSnapshot>,
+    /// The main cache's size counters, when it keeps them.
+    pub cache_sizing: Option<netronym_resolver::cache::SizingStats>,
+    /// Second-opinion checks skipped so far; `Some` when `[upstream_check]` is on.
+    pub upstream_checks_skipped: Option<u64>,
 }
 
 /// A label value in the text format: `\`, `"` and newlines escaped.
@@ -89,8 +93,67 @@ pub fn escape_label(v: &str) -> String {
         .replace('\n', "\\n")
 }
 
-fn render_upstreams(out: &mut String, upstreams: &[netronym_client::HealthSnapshot]) {
-    use netronym_client::Breaker;
+fn render_cache_sizing(out: &mut String, s: &netronym_resolver::cache::SizingStats) {
+    let header = |out: &mut String, name: &str, kind: &str, help: &str| {
+        let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
+    };
+    header(
+        out,
+        "netronym_cache_lookups_total",
+        "counter",
+        "Client lookups in the main cache by result.",
+    );
+    let _ = writeln!(
+        out,
+        "netronym_cache_lookups_total{{result=\"hit\"}} {}",
+        s.hits
+    );
+    let _ = writeln!(
+        out,
+        "netronym_cache_lookups_total{{result=\"miss\"}} {}",
+        s.misses
+    );
+    header(
+        out,
+        "netronym_cache_evictions_total",
+        "counter",
+        "Entries evicted to stay under maximum_entries.",
+    );
+    let _ = writeln!(out, "netronym_cache_evictions_total {}", s.evictions);
+    header(
+        out,
+        "netronym_cache_peak_entries",
+        "gauge",
+        "The most entries the cache held at once since start.",
+    );
+    let _ = writeln!(out, "netronym_cache_peak_entries {}", s.peak_entries);
+    header(
+        out,
+        "netronym_cache_maximum_entries",
+        "gauge",
+        "The cache's entry limit (0: none).",
+    );
+    let _ = writeln!(out, "netronym_cache_maximum_entries {}", s.maximum_entries);
+    header(
+        out,
+        "netronym_cache_sizing_extra_hits_total",
+        "counter",
+        "Estimated lookups a cache this much percent larger would have answered from memory in addition (cumulative over sizes).",
+    );
+    for (size, n) in ["125", "150", "200"].iter().zip(s.extra_hits) {
+        let _ = writeln!(
+            out,
+            "netronym_cache_sizing_extra_hits_total{{size=\"{size}\"}} {n}"
+        );
+    }
+}
+
+fn render_upstreams(
+    out: &mut String,
+    upstreams: &[netronym_client::HealthSnapshot],
+    checks_skipped: Option<u64>,
+) {
+    use netronym_client::{Breaker, CheckResult};
     if upstreams.is_empty() {
         return;
     }
@@ -181,6 +244,66 @@ fn render_upstreams(out: &mut String, upstreams: &[netronym_client::HealthSnapsh
             escape_label(&u.key)
         );
     }
+    header(
+        out,
+        "netronym_upstream_dnssec_total",
+        "counter",
+        "DNSSEC verdicts of an upstream's validated answers.",
+    );
+    for u in upstreams {
+        let key = escape_label(&u.key);
+        for (verdict, n) in ["secure", "insecure", "bogus", "indeterminate"]
+            .iter()
+            .zip(u.quality.dnssec)
+        {
+            let _ = writeln!(
+                out,
+                "netronym_upstream_dnssec_total{{upstream=\"{key}\",verdict=\"{verdict}\"}} {n}"
+            );
+        }
+    }
+    header(
+        out,
+        "netronym_upstream_ede_total",
+        "counter",
+        "Answers carrying an Extended DNS Error code (RFC 8914), by upstream.",
+    );
+    for u in upstreams {
+        let key = escape_label(&u.key);
+        for (code, n) in &u.quality.ede {
+            let _ = writeln!(
+                out,
+                "netronym_upstream_ede_total{{upstream=\"{key}\",code=\"{code}\"}} {n}"
+            );
+        }
+    }
+    let Some(skipped) = checks_skipped else {
+        return;
+    };
+    header(
+        out,
+        "netronym_upstream_checks_total",
+        "counter",
+        "Second opinions on an upstream's answers by result.",
+    );
+    for u in upstreams {
+        let key = escape_label(&u.key);
+        for r in CheckResult::ALL {
+            let _ = writeln!(
+                out,
+                "netronym_upstream_checks_total{{upstream=\"{key}\",result=\"{}\"}} {}",
+                r.label(),
+                u.quality.checks[r as usize]
+            );
+        }
+    }
+    header(
+        out,
+        "netronym_upstream_checks_skipped_total",
+        "counter",
+        "Second opinions skipped for lack of another upstream or of a free slot.",
+    );
+    let _ = writeln!(out, "netronym_upstream_checks_skipped_total {skipped}");
 }
 
 fn add(a: &AtomicU64) {
@@ -348,7 +471,10 @@ impl Metrics {
                 l as f64,
             );
         }
-        render_upstreams(&mut out, &g.upstreams);
+        if let Some(s) = &g.cache_sizing {
+            render_cache_sizing(&mut out, s);
+        }
+        render_upstreams(&mut out, &g.upstreams, g.upstream_checks_skipped);
         gauge(
             &mut out,
             "netronym_uptime_seconds",
@@ -384,6 +510,16 @@ mod tests {
             cache_entries: 12,
             dhcp_leases: Some(3),
             protection_active: true,
+            cache_sizing: Some(netronym_resolver::cache::SizingStats {
+                hits: 90,
+                misses: 10,
+                evictions: 7,
+                extra_hits: [16, 32, 48],
+                entries: 50,
+                peak_entries: 60,
+                maximum_entries: 100,
+            }),
+            upstream_checks_skipped: Some(4),
             upstreams: {
                 let registry = netronym_client::HealthRegistry::new();
                 let e = registry.entry("tls://dns\"x\\y\n (1.2.3.4)");
@@ -399,6 +535,18 @@ mod tests {
                     t,
                 );
                 registry.record_win(&e, t);
+                e.quality.note_dnssec(netronym_client::DnssecVerdict::Bogus);
+                e.quality.note_ede(&netronym_proto::Message {
+                    edns: Some(netronym_proto::edns::Edns {
+                        options: vec![netronym_proto::edns::EdnsOption::ExtendedError {
+                            info_code: 15,
+                            extra_text: String::new(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..netronym_proto::Message::default()
+                });
+                e.quality.note_check(netronym_client::CheckResult::Filtered);
                 registry.snapshot(t)
             },
             ..Gauges::default()
@@ -424,6 +572,18 @@ mod tests {
             "netronym_upstream_wins_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\"} 1",
             "netronym_upstream_breaker_state{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\"} 0",
             "# TYPE netronym_upstream_latency_seconds gauge",
+            "netronym_cache_lookups_total{result=\"hit\"} 90",
+            "netronym_cache_lookups_total{result=\"miss\"} 10",
+            "netronym_cache_evictions_total 7",
+            "netronym_cache_peak_entries 60",
+            "netronym_cache_maximum_entries 100",
+            "netronym_cache_sizing_extra_hits_total{size=\"150\"} 32",
+            "netronym_upstream_dnssec_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\",verdict=\"bogus\"} 1",
+            "netronym_upstream_dnssec_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\",verdict=\"secure\"} 0",
+            "netronym_upstream_checks_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\",result=\"filtered\"} 1",
+            "netronym_upstream_checks_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\",result=\"same\"} 0",
+            "netronym_upstream_ede_total{upstream=\"tls://dns\\\"x\\\\y\\n (1.2.3.4)\",code=\"15\"} 1",
+            "netronym_upstream_checks_skipped_total 4",
         ] {
             assert!(text.lines().any(|l| l == line), "{line} missing in\n{text}");
         }

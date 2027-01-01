@@ -716,6 +716,12 @@ async fn upstream_health_reports_a_forwarder_after_a_query() {
     assert_eq!(u["share"], 1.0);
     assert_eq!(u["error_rate"], 0.0);
     assert!(u["p50_ms"].is_number(), "{v}");
+    assert_eq!(v["checks"]["enabled"], false, "{v}");
+    assert_eq!(v["checks"]["recent"], serde_json::json!([]));
+    assert_eq!(u["dnssec"]["secure"], 0, "{v}");
+    assert_eq!(u["ede"], serde_json::json!([]));
+    assert_eq!(u["checks"]["same"], 0);
+    assert_eq!(u["checks"]["recent"], 0);
     let (_, v) = e.call("GET", "/stats", None).await;
     assert!(v.is_object());
 }

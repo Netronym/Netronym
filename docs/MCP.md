@@ -25,7 +25,7 @@ token*. To let it change filtering too, give the role Modify on Filtering.
 | --- | --- | --- |
 | `server_status` | Dashboard View | Version, uptime, listeners, protection state, alerts. |
 | `get_statistics` | Dashboard View | Counters, series and top lists (`span`, `limit`, `node`). |
-| `get_upstream_health` | Dashboard View | Per-upstream latency percentiles, error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes (`node`). |
+| `get_upstream_health` | Dashboard View | Per-upstream latency percentiles, error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes, with DNSSEC verdicts, EDE codes and answer checks (`node`). |
 | `get_operations_status` | Settings View | This node's probes of its own listeners, its certificates with expiry and the watchdog (checks, restarts, newest dump). |
 | `search_query_log` | Logs View | Recent queries (`name`, `client`, `group`, `kind`, `qtype`, `rcode`, `minutes`, `limit`, `node`). |
 | `list_anomalies` | Logs View | Unusual activity per device with its evidence (`state`, `kind`, `node`); never changes anything. |
@@ -34,7 +34,7 @@ token*. To let it change filtering too, give the role Modify on Filtering.
 | `resolve` | DNS client View | Asks this server, or another name server, and shows the answer. |
 | `list_zones`, `get_records` | Zones View | Hosted zones and their records. |
 | `list_clients`, `list_groups`, `get_filtering` | Filtering View | Clients and devices seen, groups, rules, lists, rewrites. |
-| `get_cache` | Cache View | Cache entries for a name. |
+| `get_cache` | Cache View | Cache entries for a name, and cache size advice. |
 | `block_domain`, `unblock_domain` | Filtering Modify | Everywhere, for a `group`, or for a `client`. |
 | `pause_protection`, `set_protection` | Filtering Modify | Pause blocking for some minutes, for everyone or one group or client (`client`/`group`), or switch it off and on. |
 | `add_rewrite`, `delete_rewrite` | Filtering Modify | DNS rewrites. |

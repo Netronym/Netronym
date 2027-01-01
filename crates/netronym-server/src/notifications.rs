@@ -89,6 +89,10 @@ pub const EVENTS: &[(&str, &str)] = &[
         "watchdog_stalled",
         "The server is stuck and was not restarted",
     ),
+    (
+        "upstream_disagrees",
+        "An upstream's answers often differ from another upstream's",
+    ),
 ];
 
 pub const DEFAULT_DHCP_TITLE: &str = "{KIND} in DHCP scope {SCOPE_NAME}";

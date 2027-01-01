@@ -1,5 +1,24 @@
 # Performance
 
+## Cache size advice and upstream answer checks (2026-12-31)
+
+**Cache size advice** (`[cache] sizing_advice`, on by default) adds little to a client
+lookup: a lookup that hits does one flag check and one relaxed `fetch_add`. A miss for a key in
+the 1-in-16 sample also hashes the key and takes a mutex for the ghost list; that happens only
+where the query goes upstream anyway. Evicted entries are noted inside `remove_expired`, under
+the write lock it already holds. Measured in-process with a throwaway release build (5,000
+cached names, `query_with_prefetch` plus `note_lookup` per hit, best of 7 rounds, three runs
+each way interleaved): 317–324 ns per hit with sizing off and 320–324 ns with it on, within the
+noise of the machine (one run in each setting came out 400 ns slower). The ghost list holds at
+most `(maximum_entries / 16) * 2 + 16` keys.
+
+**Upstream answer checks** (`[upstream_check]`, off by default) cost nothing while off: the
+forward path tests one `Option`. While on, a sampled question costs one counter increment for
+every eligible forwarded answer, and one spawned task (a second upstream query) for one in
+`sample_every`, at most 8 at a time. The per-upstream Extended DNS Error scan of each answer's
+OPT record and the DNSSEC verdict count (one atomic add per validated answer) run on every
+upstream answer; they are small next to the network round trip and are not measured.
+
 ## Forwarder health tracking (2026-12-30)
 
 Forwarding gains one read-locked map lookup per client construction (health entries are

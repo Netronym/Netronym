@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { api, unwrap } from "../api/client";
 import { useAuth } from "../auth";
+import { CacheSizingCard } from "../components/CacheSizingCard";
 import { PageHeader } from "../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../components/util";
 
@@ -67,6 +68,7 @@ export function CachePage() {
           )
         }
       />
+      {data?.sizing && <CacheSizingCard sizing={data.sizing} />}
       <Card withBorder mb="md">
         <Group justify="space-between" align="flex-end">
           <form

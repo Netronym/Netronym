@@ -7,11 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use netronym_client::{NameServerAddress, Protocol as NsProtocol, Strategy, UpstreamOptions};
+use netronym_client::{
+    CheckResult, NameServerAddress, Protocol as NsProtocol, Strategy, UpstreamOptions,
+};
 use netronym_proto::edns::{Edns, EdnsOption};
 use netronym_proto::{Message, Name, Question, Rcode, Rdata, Rtype};
 use netronym_resolver::{CacheSettings, RecursiveSettings};
 use netronym_server::recursion::{RecursionMode, RecursionSettings};
+use netronym_server::upstreamcheck::UpstreamCheckSettings;
 use netronym_server::{Pipeline, PipelineSettings, Protocol, RequestContext};
 use netronym_zone::auth::AuthZones;
 use netronym_zone::zone_file::{ParseOptions, parse_str};
@@ -50,6 +53,7 @@ other. 3600 IN SOA ns.other. h.other. 1 3600 600 86400 60
 other. 3600 IN NS ns.other.
 ns.other. 3600 IN A 127.0.0.5
 www.other. 3600 IN A 192.0.2.2
+cname.other. 3600 IN CNAME www.other.
 short.other. 1 IN A 192.0.2.11
 ";
 
@@ -126,7 +130,7 @@ impl Net {
     async fn start() -> Net {
         let log: Log = Arc::default();
         let down = Arc::new(AtomicBool::new(false));
-        let ips = ["127.0.0.2", "127.0.0.3", "127.0.0.5"];
+        let ips = ["127.0.0.2", "127.0.0.3", "127.0.0.5", "127.0.0.6"];
         'retry: loop {
             let first = UdpSocket::bind("127.0.0.2:0").await.unwrap();
             let port = first.local_addr().unwrap().port();
@@ -2085,4 +2089,128 @@ async fn group_upstreams_for_some_domains() {
     assert_eq!(domains[1].1.len(), 2);
     assert!(parse_upstreams(&["[/a.example/9.9.9.9".into()]).is_err());
     assert!(parse_upstreams(&["[/a b/]9.9.9.9".into()]).is_err());
+}
+
+/// Two forwarders that serve the same data (127.0.0.5 and 127.0.0.6), the first always asked
+/// first.
+fn twin_settings(net: &Net, check: Option<UpstreamCheckSettings>) -> RecursionSettings {
+    RecursionSettings {
+        forwarders: vec![net.up("127.0.0.5"), net.up("127.0.0.6")],
+        forwarder_strategy: Strategy::Sequential,
+        upstream_check: check,
+        ..net.settings()
+    }
+}
+
+fn check_settings(reference: Option<NameServerAddress>) -> UpstreamCheckSettings {
+    UpstreamCheckSettings {
+        sample_every: 1,
+        reference,
+        query_log: netronym_stats::QueryLogConfig::default(),
+    }
+}
+
+/// The counts of `result` on the upstream that has any, once they show (the check runs in a
+/// task after the answer).
+async fn checked(p: &Pipeline, result: CheckResult) -> Option<u64> {
+    for _ in 0..60 {
+        let found = p
+            .upstream_health()
+            .into_iter()
+            .map(|h| h.quality.checks[result as usize])
+            .find(|n| *n > 0);
+        if found.is_some() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_checks_are_off_by_default() {
+    let net = Net::start().await;
+    let p = net.pipeline(twin_settings(&net, None), &[]);
+    let r = ask(&p, &query("www.other.", Rtype::A), Protocol::Udp).await;
+    assert_eq!(a_records(&r), ["192.0.2.2"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(net.seen_by("127.0.0.6").is_empty(), "no second opinion");
+    assert!(p.upstream_checks().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forwarded_answer_is_asked_again_of_another_forwarder() {
+    let net = Net::start().await;
+    let p = net.pipeline(twin_settings(&net, Some(check_settings(None))), &[]);
+    let r = ask(&p, &query("www.other.", Rtype::A), Protocol::Udp).await;
+    assert_eq!(a_records(&r), ["192.0.2.2"]);
+    assert_eq!(checked(&p, CheckResult::Same).await, Some(1));
+    assert_eq!(net.seen_by("127.0.0.6"), [("www.other.".to_string(), true)]);
+    let view = p.upstream_checks().unwrap();
+    assert!(
+        view.recent.is_empty(),
+        "agreement is not kept as an example"
+    );
+    // The check did not touch the forwarders' health: one request, on the one that answered.
+    let requests: Vec<u64> = p
+        .upstream_health()
+        .iter()
+        .map(|h| h.total_requests)
+        .collect();
+    assert_eq!(requests.iter().sum::<u64>(), 1, "{requests:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reference_that_resolves_less_is_recorded_as_a_disagreement() {
+    let net = Net::start().await;
+    // The root server only refers: no address where the forwarder gave one.
+    let p = net.pipeline(
+        RecursionSettings {
+            forwarders: vec![net.up("127.0.0.5")],
+            upstream_check: Some(check_settings(Some(net.ns("127.0.0.2")))),
+            ..net.settings()
+        },
+        &[],
+    );
+    ask(&p, &query("www.other.", Rtype::A), Protocol::Udp).await;
+    assert_eq!(checked(&p, CheckResult::ReferenceFiltered).await, Some(1));
+    let view = p.upstream_checks().unwrap();
+    assert_eq!(view.recent.len(), 1);
+    let d = &view.recent[0];
+    assert_eq!((d.name.as_str(), d.qtype.as_str()), ("www.other", "A"));
+    assert_eq!(d.answer, "NOERROR 192.0.2.2");
+    assert_eq!(d.reference_answer, "NOERROR (no data)");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_on_the_ignored_list_are_not_checked() {
+    let net = Net::start().await;
+    let mut check = check_settings(None);
+    check.query_log.ignored = vec!["other".into()];
+    let p = net.pipeline(twin_settings(&net, Some(check)), &[]);
+    ask(&p, &query("www.other.", Rtype::A), Protocol::Udp).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(net.seen_by("127.0.0.6").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_cut_short_at_a_cname_is_not_checked() {
+    let net = Net::start().await;
+    let p = net.pipeline(twin_settings(&net, Some(check_settings(None))), &[]);
+    // The forwarder gave the CNAME and its target is resolved apart from it, so that answer is
+    // not the whole one and a second opinion on it would blame the forwarder wrongly. The target
+    // itself is a whole answer and is checked.
+    let r = ask(&p, &query("cname.other.", Rtype::A), Protocol::Udp).await;
+    assert_eq!(a_records(&r), ["192.0.2.2"]);
+    assert_eq!(checked(&p, CheckResult::Same).await, Some(1));
+    assert_eq!(net.seen_by("127.0.0.6"), [("www.other.".to_string(), true)]);
+    let view = p.upstream_checks().unwrap();
+    assert_eq!(view.skipped, 1);
+    assert!(view.recent.is_empty());
+    let counts: Vec<u64> = p
+        .upstream_health()
+        .iter()
+        .flat_map(|h| h.quality.checks)
+        .collect();
+    assert_eq!(counts.iter().sum::<u64>(), 1, "{counts:?}");
 }

@@ -526,6 +526,11 @@ pub fn build_live(
             serde_json::to_value(crate::routes::stats::health_report(
                 pipeline.upstream_health(),
                 pipeline.recursor().settings().forwarder_strategy.as_str(),
+                // Without the names of the questions.
+                pipeline.upstream_checks().map(|mut c| {
+                    c.recent.clear();
+                    c
+                }),
             ))
             .unwrap_or_default(),
         );

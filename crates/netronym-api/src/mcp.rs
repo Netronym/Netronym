@@ -185,7 +185,7 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "get_upstream_health",
         title: "Upstream health",
-        description: "Per-upstream latency percentiles (p50/p95/p99), error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes.",
+        description: "Per-upstream latency percentiles (p50/p95/p99), error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes, with DNSSEC verdicts, EDE codes and answer checks.",
         section: Section::Dashboard,
         access: Access::View,
         read_only: true,
@@ -502,7 +502,7 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "get_cache",
         title: "Cache entries",
-        description: "What the cache holds for a name and below it.",
+        description: "What the cache holds for a name and below it, and cache size advice.",
         section: Section::Cache,
         access: Access::View,
         read_only: true,

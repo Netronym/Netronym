@@ -83,12 +83,14 @@ crates/netronym-client/src/lib.rs	derived:technitium
 crates/netronym-client/src/metadata.rs	derived:technitium
 crates/netronym-client/src/ping.rs	original
 crates/netronym-client/src/proxy.rs	derived:technitium
+crates/netronym-client/src/quality.rs	derived:telltale
 crates/netronym-client/src/random.rs	original
 crates/netronym-client/src/resolve.rs	original
 crates/netronym-client/src/strategy.rs	derived:technitium+telltale
 crates/netronym-client/src/tls.rs	original
 crates/netronym-client/src/xfr.rs	original
 crates/netronym-client/tests/http.rs	original
+crates/netronym-client/tests/quality.rs	original
 crates/netronym-client/tests/strategy.rs	derived:telltale
 crates/netronym-client/tests/support/mod.rs	original
 crates/netronym-client/tests/transports.rs	original
@@ -201,6 +203,7 @@ crates/netronym-resolver/src/anchors.rs	derived:technitium
 crates/netronym-resolver/src/cache.rs	derived:technitium
 crates/netronym-resolver/src/cache/aggressive.rs	original
 crates/netronym-resolver/src/cache/persist.rs	original
+crates/netronym-resolver/src/cache/sizing.rs	derived:telltale
 crates/netronym-resolver/src/cache/tests.rs	original
 crates/netronym-resolver/src/forward.rs	derived:technitium
 crates/netronym-resolver/src/lib.rs	derived:technitium
@@ -294,6 +297,7 @@ crates/netronym-server/src/trustanchors.rs	original
 crates/netronym-server/src/trustanchors/tests.rs	original
 crates/netronym-server/src/tsigcmd.rs	original
 crates/netronym-server/src/updatecheck.rs	original
+crates/netronym-server/src/upstreamcheck.rs	derived:telltale
 crates/netronym-server/src/watchdog.rs	derived:telltale
 crates/netronym-server/src/zonecmd.rs	original
 crates/netronym-server/src/zoneops.rs	original

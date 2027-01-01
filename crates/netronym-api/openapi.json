@@ -14912,6 +14912,17 @@
             },
             "description": "The resolver cache's records at the name."
           },
+          "sizing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CacheSizing",
+                "description": "Whether the main cache is the right size, from its own counters since start (this node\nonly). Absent when `[cache] sizing_advice` is off."
+              }
+            ]
+          },
           "total_entries": {
             "type": "integer",
             "format": "int64",
@@ -14921,6 +14932,120 @@
           "truncated": {
             "type": "boolean",
             "description": "Whether there were more than 1000 children."
+          }
+        }
+      },
+      "CacheSizing": {
+        "type": "object",
+        "description": "An estimate of whether the main cache is the right size.",
+        "required": [
+          "verdict",
+          "advice",
+          "lookups",
+          "hits",
+          "hit_percent",
+          "entries",
+          "peak_entries",
+          "maximum_entries",
+          "evictions",
+          "steps"
+        ],
+        "properties": {
+          "advice": {
+            "type": "string",
+            "description": "The advice, one or two sentences."
+          },
+          "entries": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "evictions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries evicted to stay under `maximum_entries` since start.",
+            "minimum": 0
+          },
+          "hit_percent": {
+            "type": "number",
+            "format": "double",
+            "description": "`hits` as a share of `lookups`."
+          },
+          "hits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lookups answered from the cache.",
+            "minimum": 0
+          },
+          "lookups": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Client lookups counted since start.",
+            "minimum": 0
+          },
+          "maximum_entries": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "peak_entries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most entries held at once since start.",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CacheSizingStep"
+            }
+          },
+          "suggested_maximum_entries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "verdict": {
+            "type": "string",
+            "description": "`learning`, `grow`, `ok`, `shrink` or `unlimited`."
+          }
+        }
+      },
+      "CacheSizingStep": {
+        "type": "object",
+        "description": "What a larger cache would have gained.",
+        "required": [
+          "size_percent",
+          "entries",
+          "extra_hits",
+          "extra_hit_percent"
+        ],
+        "properties": {
+          "entries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`maximum_entries` at that size.",
+            "minimum": 0
+          },
+          "extra_hit_percent": {
+            "type": "number",
+            "format": "double",
+            "description": "The same as a share of lookups, in percentage points."
+          },
+          "extra_hits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Estimated extra lookups answered from memory since start.",
+            "minimum": 0
+          },
+          "size_percent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "125, 150 or 200.",
+            "minimum": 0
           }
         }
       },
@@ -23597,6 +23722,226 @@
           }
         }
       },
+      "UpstreamCheckCounts": {
+        "type": "object",
+        "description": "What asking another upstream the same question found, for answers this upstream gave.",
+        "required": [
+          "same",
+          "different_addresses",
+          "different_rcode",
+          "filtered",
+          "reference_filtered",
+          "unanswered",
+          "recent",
+          "recent_significant"
+        ],
+        "properties": {
+          "different_addresses": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Both had addresses and none in common (CDNs answer per resolver): informational.",
+            "minimum": 0
+          },
+          "different_rcode": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Different response codes, neither side filtering.",
+            "minimum": 0
+          },
+          "filtered": {
+            "type": "integer",
+            "format": "int64",
+            "description": "This upstream gave no real address where the other did.",
+            "minimum": 0
+          },
+          "recent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Answered checks among the last 64.",
+            "minimum": 0
+          },
+          "recent_significant": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Of those, `filtered` or `different_rcode`.",
+            "minimum": 0
+          },
+          "reference_filtered": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The other upstream gave no real address where this one did.",
+            "minimum": 0
+          },
+          "same": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Both answers agree (an address or CNAME target in common, or the same response code).",
+            "minimum": 0
+          },
+          "unanswered": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The other side timed out, failed or gave an unusable response code.",
+            "minimum": 0
+          }
+        }
+      },
+      "UpstreamCheckReport": {
+        "type": "object",
+        "description": "The second-opinion checks (`[upstream_check]`).",
+        "required": [
+          "enabled",
+          "sample_every",
+          "examples",
+          "skipped",
+          "recent"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "examples": {
+            "type": "boolean",
+            "description": "Whether names are kept in `recent` (they are while `[query_log] enabled` is on)."
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpstreamDisagreement"
+            },
+            "description": "The latest disagreements, newest first (at most 50)."
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The upstream checked against; absent: another forwarder."
+          },
+          "sample_every": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One forwarded question in this many is checked.",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Checks skipped for lack of another upstream or of a free slot (8 run at once), or because\nthe answer was not one upstream's alone (a CNAME chain across servers or the cache).",
+            "minimum": 0
+          }
+        }
+      },
+      "UpstreamDisagreement": {
+        "type": "object",
+        "description": "One answer that differed from another upstream's.",
+        "required": [
+          "at",
+          "name",
+          "type",
+          "result",
+          "upstream",
+          "answer",
+          "reference",
+          "reference_answer"
+        ],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "Its answer, for example `NOERROR 192.0.2.1`."
+          },
+          "at": {
+            "type": "string",
+            "description": "When, as RFC 3339."
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node, in a cluster view."
+          },
+          "reference": {
+            "type": "string",
+            "description": "The upstream asked again."
+          },
+          "reference_answer": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string",
+            "description": "`different_addresses`, `different_rcode`, `filtered` or `reference_filtered`."
+          },
+          "type": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string",
+            "description": "The upstream whose answer was checked."
+          }
+        }
+      },
+      "UpstreamDnssec": {
+        "type": "object",
+        "description": "DNSSEC verdicts, counted per validated answer.",
+        "required": [
+          "secure",
+          "insecure",
+          "bogus",
+          "indeterminate"
+        ],
+        "properties": {
+          "bogus": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "indeterminate": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "insecure": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "secure": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UpstreamEde": {
+        "type": "object",
+        "description": "One Extended DNS Error code (RFC 8914) an upstream has put in its answers.",
+        "required": [
+          "code",
+          "name",
+          "count"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Answers carrying it.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "The registry's name for the code."
+          }
+        }
+      },
       "UpstreamHealth": {
         "type": "object",
         "description": "One upstream's health over the last five to ten minutes (the breaker and the average\nlatency excepted).",
@@ -23610,7 +23955,10 @@
           "requests",
           "error_rate",
           "timeout_rate",
-          "share"
+          "share",
+          "dnssec",
+          "ede",
+          "checks"
         ],
         "properties": {
           "address": {
@@ -23624,10 +23972,25 @@
             "type": "string",
             "description": "`closed` (in use), `open` (skipped until a probe answers) or `half_open` (being probed)."
           },
+          "checks": {
+            "$ref": "#/components/schemas/UpstreamCheckCounts",
+            "description": "Second-opinion results for answers this upstream gave, since start."
+          },
           "consecutive_failures": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "dnssec": {
+            "$ref": "#/components/schemas/UpstreamDnssec",
+            "description": "DNSSEC verdicts of this upstream's validated answers since start (with validation on)."
+          },
+          "ede": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpstreamEde"
+            },
+            "description": "Extended DNS Error codes in this upstream's answers since start, most first."
           },
           "error_rate": {
             "type": "number",
@@ -23725,9 +24088,13 @@
         "required": [
           "window_seconds",
           "strategy",
-          "upstreams"
+          "upstreams",
+          "checks"
         ],
         "properties": {
+          "checks": {
+            "$ref": "#/components/schemas/UpstreamCheckReport"
+          },
           "strategy": {
             "type": "string",
             "description": "The forwarding strategy."

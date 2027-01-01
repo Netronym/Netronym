@@ -79,3 +79,25 @@ async fn browse_delete_and_flush() {
         (json!(0), json!([]))
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listing_carries_the_size_advice() {
+    let e = Env::new(CONFIG).await;
+    let (status, v) = e.call("GET", "/cache", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let s = &v["sizing"];
+    assert_eq!(s["verdict"], "learning", "{v}");
+    let sizes: Vec<_> = s["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["size_percent"].as_u64().unwrap())
+        .collect();
+    assert_eq!(sizes, [125, 150, 200]);
+    assert_eq!(s["maximum_entries"], 10_000);
+    assert_eq!(s["steps"][0]["entries"], 12_500);
+
+    let off = Env::new(&format!("{CONFIG}[cache]\nsizing_advice = false\n")).await;
+    let (_, v) = off.call("GET", "/cache", None).await;
+    assert!(v.get("sizing").is_none(), "{v}");
+}

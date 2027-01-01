@@ -57,6 +57,47 @@ pub struct CacheListing {
     truncated: bool,
     /// The resolver cache's records at the name.
     records: Vec<CachedRecord>,
+    /// Whether the main cache is the right size, from its own counters since start (this node
+    /// only). Absent when `[cache] sizing_advice` is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sizing: Option<CacheSizing>,
+}
+
+/// An estimate of whether the main cache is the right size.
+#[derive(Serialize, ToSchema)]
+pub struct CacheSizing {
+    /// `learning`, `grow`, `ok`, `shrink` or `unlimited`.
+    verdict: String,
+    /// The advice, one or two sentences.
+    advice: String,
+    /// Client lookups counted since start.
+    lookups: u64,
+    /// Lookups answered from the cache.
+    hits: u64,
+    /// `hits` as a share of `lookups`.
+    hit_percent: f64,
+    entries: u64,
+    /// The most entries held at once since start.
+    peak_entries: u64,
+    maximum_entries: u64,
+    /// Entries evicted to stay under `maximum_entries` since start.
+    evictions: u64,
+    steps: Vec<CacheSizingStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggested_maximum_entries: Option<u64>,
+}
+
+/// What a larger cache would have gained.
+#[derive(Serialize, ToSchema)]
+pub struct CacheSizingStep {
+    /// 125, 150 or 200.
+    size_percent: u32,
+    /// `maximum_entries` at that size.
+    entries: u64,
+    /// Estimated extra lookups answered from memory since start.
+    extra_hits: u64,
+    /// The same as a share of lookups, in percentage points.
+    extra_hit_percent: f64,
 }
 
 fn parse_name(s: &str) -> ApiResult<Name> {
@@ -105,12 +146,38 @@ async fn list(
         })
         .collect();
     records.sort_by(|a, b| (&a.rtype, &a.rdata).cmp(&(&b.rtype, &b.rdata)));
+    let sizing = server
+        .pipeline
+        .cache_sizing_report()
+        .map(|(s, a)| CacheSizing {
+            verdict: a.verdict.to_string(),
+            advice: a.advice,
+            lookups: a.lookups,
+            hits: s.hits,
+            hit_percent: a.hit_percent,
+            entries: s.entries,
+            peak_entries: s.peak_entries,
+            maximum_entries: s.maximum_entries,
+            evictions: s.evictions,
+            steps: a
+                .steps
+                .into_iter()
+                .map(|x| CacheSizingStep {
+                    size_percent: x.size_percent,
+                    entries: x.entries,
+                    extra_hits: x.extra_hits,
+                    extra_hit_percent: x.extra_hit_percent,
+                })
+                .collect(),
+            suggested_maximum_entries: a.suggested_maximum_entries,
+        });
     Ok(Json(CacheListing {
         name: name.to_string(),
         total_entries: server.pipeline.cache_entries(),
         children: children.iter().map(Name::to_string).collect(),
         truncated,
         records,
+        sizing,
     }))
 }
 

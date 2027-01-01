@@ -109,3 +109,63 @@ fn ipv6_preference_keeps_some_ipv4() {
         "second half of the first 8 is IPv4"
     );
 }
+
+fn hop(records: &[&str], server: Option<&str>, one_server: bool) -> Resolution {
+    let answers: Vec<ResourceRecord> = records
+        .iter()
+        .map(|r| ResourceRecord::parse(r, &Name::root(), 60).unwrap())
+        .collect();
+    Resolution {
+        message: Message {
+            questions: vec![Question::new(answers[0].name.clone(), Rtype::A)],
+            answers,
+            ..Message::default()
+        },
+        extended_errors: Vec::new(),
+        server: server.map(|s| NameServerAddress::parse(s).unwrap()),
+        upstream: None,
+        one_server,
+    }
+}
+
+/// Follows `a.example.` A through `targets` (a hop that is `None` did not resolve) and reports
+/// whether the whole answer is still one server's.
+async fn one_server_after(targets: Vec<Option<Resolution>>) -> bool {
+    let first = hop(
+        &["a.example. 60 IN CNAME b.a.example."],
+        Some("192.0.2.1"),
+        true,
+    );
+    let mut targets = targets.into_iter();
+    let done = follow_cnames(&Question::new(n("a.example."), Rtype::A), first, |_| {
+        std::future::ready(targets.next().flatten())
+    })
+    .await
+    .unwrap();
+    done.one_server
+}
+
+#[tokio::test]
+async fn a_cname_chain_is_one_servers_only_when_every_hop_is() {
+    let last = |server, one_server| hop(&["b.a.example. 60 IN A 192.0.2.9"], server, one_server);
+    assert!(one_server_after(vec![Some(last(Some("192.0.2.1"), true))]).await);
+    assert!(
+        !one_server_after(vec![Some(last(Some("192.0.2.2"), true))]).await,
+        "another forwarder answered the target"
+    );
+    assert!(
+        !one_server_after(vec![Some(last(None, false))]).await,
+        "the target came from the cache"
+    );
+    assert!(
+        !one_server_after(vec![None]).await,
+        "the target did not resolve (timeout, or outside the zone cut)"
+    );
+    let middle = hop(
+        &["b.a.example. 60 IN CNAME c.a.example."],
+        Some("192.0.2.1"),
+        true,
+    );
+    let end = hop(&["c.a.example. 60 IN A 192.0.2.9"], Some("192.0.2.3"), true);
+    assert!(!one_server_after(vec![Some(middle), Some(end)]).await);
+}

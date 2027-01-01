@@ -135,6 +135,10 @@ impl Upstream {
     }
 
     /// Whether the breaker lets queries through (no health entry: always).
+    pub fn available(&self, now: Instant) -> bool {
+        self.closed(now)
+    }
+
     pub(crate) fn closed(&self, now: Instant) -> bool {
         self.entry
             .as_ref()

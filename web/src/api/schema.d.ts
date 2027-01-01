@@ -2897,6 +2897,7 @@ export interface components {
             name: string;
             /** @description The resolver cache's records at the name. */
             records: components["schemas"]["CachedRecord"][];
+            sizing?: null | components["schemas"]["CacheSizing"];
             /**
              * Format: int64
              * @description Entries in every cache.
@@ -2904,6 +2905,68 @@ export interface components {
             total_entries: number;
             /** @description Whether there were more than 1000 children. */
             truncated: boolean;
+        };
+        /** @description An estimate of whether the main cache is the right size. */
+        CacheSizing: {
+            /** @description The advice, one or two sentences. */
+            advice: string;
+            /** Format: int64 */
+            entries: number;
+            /**
+             * Format: int64
+             * @description Entries evicted to stay under `maximum_entries` since start.
+             */
+            evictions: number;
+            /**
+             * Format: double
+             * @description `hits` as a share of `lookups`.
+             */
+            hit_percent: number;
+            /**
+             * Format: int64
+             * @description Lookups answered from the cache.
+             */
+            hits: number;
+            /**
+             * Format: int64
+             * @description Client lookups counted since start.
+             */
+            lookups: number;
+            /** Format: int64 */
+            maximum_entries: number;
+            /**
+             * Format: int64
+             * @description The most entries held at once since start.
+             */
+            peak_entries: number;
+            steps: components["schemas"]["CacheSizingStep"][];
+            /** Format: int64 */
+            suggested_maximum_entries?: number | null;
+            /** @description `learning`, `grow`, `ok`, `shrink` or `unlimited`. */
+            verdict: string;
+        };
+        /** @description What a larger cache would have gained. */
+        CacheSizingStep: {
+            /**
+             * Format: int64
+             * @description `maximum_entries` at that size.
+             */
+            entries: number;
+            /**
+             * Format: double
+             * @description The same as a share of lookups, in percentage points.
+             */
+            extra_hit_percent: number;
+            /**
+             * Format: int64
+             * @description Estimated extra lookups answered from memory since start.
+             */
+            extra_hits: number;
+            /**
+             * Format: int32
+             * @description 125, 150 or 200.
+             */
+            size_percent: number;
         };
         CachedRecord: {
             name: string;
@@ -5896,6 +5959,111 @@ export interface components {
             /** @description Its release page. */
             url?: string | null;
         };
+        /** @description What asking another upstream the same question found, for answers this upstream gave. */
+        UpstreamCheckCounts: {
+            /**
+             * Format: int64
+             * @description Both had addresses and none in common (CDNs answer per resolver): informational.
+             */
+            different_addresses: number;
+            /**
+             * Format: int64
+             * @description Different response codes, neither side filtering.
+             */
+            different_rcode: number;
+            /**
+             * Format: int64
+             * @description This upstream gave no real address where the other did.
+             */
+            filtered: number;
+            /**
+             * Format: int32
+             * @description Answered checks among the last 64.
+             */
+            recent: number;
+            /**
+             * Format: int32
+             * @description Of those, `filtered` or `different_rcode`.
+             */
+            recent_significant: number;
+            /**
+             * Format: int64
+             * @description The other upstream gave no real address where this one did.
+             */
+            reference_filtered: number;
+            /**
+             * Format: int64
+             * @description Both answers agree (an address or CNAME target in common, or the same response code).
+             */
+            same: number;
+            /**
+             * Format: int64
+             * @description The other side timed out, failed or gave an unusable response code.
+             */
+            unanswered: number;
+        };
+        /** @description The second-opinion checks (`[upstream_check]`). */
+        UpstreamCheckReport: {
+            enabled: boolean;
+            /** @description Whether names are kept in `recent` (they are while `[query_log] enabled` is on). */
+            examples: boolean;
+            /** @description The latest disagreements, newest first (at most 50). */
+            recent: components["schemas"]["UpstreamDisagreement"][];
+            /** @description The upstream checked against; absent: another forwarder. */
+            reference?: string | null;
+            /**
+             * Format: int32
+             * @description One forwarded question in this many is checked.
+             */
+            sample_every: number;
+            /**
+             * Format: int64
+             * @description Checks skipped for lack of another upstream or of a free slot (8 run at once), or because
+             *     the answer was not one upstream's alone (a CNAME chain across servers or the cache).
+             */
+            skipped: number;
+        };
+        /** @description One answer that differed from another upstream's. */
+        UpstreamDisagreement: {
+            /** @description Its answer, for example `NOERROR 192.0.2.1`. */
+            answer: string;
+            /** @description When, as RFC 3339. */
+            at: string;
+            name: string;
+            /** @description The node, in a cluster view. */
+            node?: string | null;
+            /** @description The upstream asked again. */
+            reference: string;
+            reference_answer: string;
+            /** @description `different_addresses`, `different_rcode`, `filtered` or `reference_filtered`. */
+            result: string;
+            type: string;
+            /** @description The upstream whose answer was checked. */
+            upstream: string;
+        };
+        /** @description DNSSEC verdicts, counted per validated answer. */
+        UpstreamDnssec: {
+            /** Format: int64 */
+            bogus: number;
+            /** Format: int64 */
+            indeterminate: number;
+            /** Format: int64 */
+            insecure: number;
+            /** Format: int64 */
+            secure: number;
+        };
+        /** @description One Extended DNS Error code (RFC 8914) an upstream has put in its answers. */
+        UpstreamEde: {
+            /** Format: int32 */
+            code: number;
+            /**
+             * Format: int64
+             * @description Answers carrying it.
+             */
+            count: number;
+            /** @description The registry's name for the code. */
+            name: string;
+        };
         /**
          * @description One upstream's health over the last five to ten minutes (the breaker and the average
          *     latency excepted).
@@ -5906,8 +6074,14 @@ export interface components {
             backup: boolean;
             /** @description `closed` (in use), `open` (skipped until a probe answers) or `half_open` (being probed). */
             breaker: string;
+            /** @description Second-opinion results for answers this upstream gave, since start. */
+            checks: components["schemas"]["UpstreamCheckCounts"];
             /** Format: int32 */
             consecutive_failures: number;
+            /** @description DNSSEC verdicts of this upstream's validated answers since start (with validation on). */
+            dnssec: components["schemas"]["UpstreamDnssec"];
+            /** @description Extended DNS Error codes in this upstream's answers since start, most first. */
+            ede: components["schemas"]["UpstreamEde"][];
             /**
              * Format: double
              * @description Failures and error RCODEs over requests, 0 to 1.
@@ -5950,6 +6124,7 @@ export interface components {
             weight: number;
         };
         UpstreamHealthReport: {
+            checks: components["schemas"]["UpstreamCheckReport"];
             /** @description The forwarding strategy. */
             strategy: string;
             upstreams: components["schemas"]["UpstreamHealth"][];

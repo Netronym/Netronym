@@ -154,15 +154,18 @@ pub(crate) async fn dnssec_resolve(
             .internal_resolve_validated(&request, false, Some(validator_for(client.clone())))
             .await
         {
-            Err(ClientError::Dnssec(f))
-                if !retried
-                    && f.extended_errors
-                        .iter()
-                        .any(|e| e.info_code == netronym_dnssec::ede::RRSIGS_MISSING) =>
-            {
+            Err(ClientError::Dnssec(f)) if !retried && f.missing_rrsigs() => {
                 retried = true;
             }
-            other => return other,
+            other => {
+                // The client left the Bogus count of a missing-RRSIGs failure to the last try.
+                if let Err(ClientError::Dnssec(f)) = &other
+                    && f.missing_rrsigs()
+                {
+                    f.note_bogus();
+                }
+                return other;
+            }
         }
     }
 }
@@ -210,6 +213,8 @@ async fn forward_once(
             message: m,
             extended_errors: Vec::new(),
             server: None,
+            upstream: None,
+            one_server: false,
         }));
     }
     let ecs_subnet = ecs.map(|c| Subnet::new(c.address, c.source_prefix));
@@ -238,7 +243,9 @@ async fn forward_once(
             Ok(Some(Resolution {
                 message: m,
                 extended_errors: resp.extended_errors,
+                one_server: resp.server.is_some(),
                 server: resp.server,
+                upstream: resp.upstream,
             }))
         }
         Err(ClientError::Dnssec(f)) => {

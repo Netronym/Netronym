@@ -321,6 +321,7 @@ async fn operations_and_the_new_settings() {
         "listener_probe_failed",
         "watchdog_restarted",
         "watchdog_stalled",
+        "upstream_disagrees",
     ] {
         let (status, r) = e
             .call(

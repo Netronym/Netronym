@@ -41,6 +41,7 @@ use crate::connection::{ConnectionPool, TransportContext};
 use crate::error::ClientError;
 use crate::health::{HealthRegistry, Outcome, UpstreamEntry};
 use crate::proxy::Proxy;
+use crate::quality::{DnssecVerdict, verdict_of};
 use crate::random::{fill, random_below, random_u16};
 use crate::resolve::{HostResolver, SystemResolver, ensure_address};
 use crate::strategy::{
@@ -115,9 +116,32 @@ pub struct DnssecFailure {
     pub reason: String,
     pub response: Message,
     pub extended_errors: Vec<ExtendedError>,
+    /// The upstream that sent the response; set by the client (`None` without a health
+    /// registry).
+    pub upstream: Option<Arc<UpstreamEntry>>,
 }
 
+/// Extended DNS Error 10, RRSIGs Missing.
+const EDE_RRSIGS_MISSING: u16 = 10;
+
 impl DnssecFailure {
+    /// Whether the response failed for lack of RRSIGs, which a resolver may ask again about once.
+    /// The client does not count such a failure as the upstream's Bogus verdict when it hands
+    /// the failure to the caller, who calls [`DnssecFailure::note_bogus`] for the one it gives up
+    /// on; the client itself counts one it does not return.
+    pub fn missing_rrsigs(&self) -> bool {
+        self.extended_errors
+            .iter()
+            .any(|e| e.info_code == EDE_RRSIGS_MISSING)
+    }
+
+    /// Counts a Bogus verdict on the upstream that sent the response.
+    pub fn note_bogus(&self) {
+        if let Some(e) = &self.upstream {
+            e.quality.note_dnssec(DnssecVerdict::Bogus);
+        }
+    }
+
     /// Adds an extended error unless it is already noted.
     pub fn add_error(&mut self, e: ExtendedError) {
         if !self.extended_errors.contains(&e) {
@@ -179,8 +203,10 @@ impl ExtendedError {
 #[derive(Debug, Clone)]
 pub struct ClientResponse {
     pub message: Message,
-    /// The server that answered.
+    /// The server that answered, as last addressed (a TCP fallback changes its protocol).
     pub server: Option<NameServerAddress>,
+    /// The upstream that answered, as registered; `None` without a health registry.
+    pub upstream: Option<Arc<UpstreamEntry>>,
     pub rtt: Duration,
     pub extended_errors: Vec<ExtendedError>,
 }
@@ -359,6 +385,21 @@ struct Budget {
     retries: u32,
 }
 
+/// Gives up on `e`: a failure with missing RRSIGs that is not the one returned to the caller
+/// (who counts that one after its retry decision) is counted as Bogus now.
+fn settle(e: Option<ClientError>) {
+    if let Some(ClientError::Dnssec(f)) = e
+        && f.missing_rrsigs()
+    {
+        f.note_bogus();
+    }
+}
+
+/// Keeps `e` as the error to return, settling the one it replaces.
+fn replace_error(slot: &mut Option<ClientError>, e: ClientError) {
+    settle(slot.replace(e));
+}
+
 enum WorkerResult {
     /// The response, and the upstream that gave it.
     Response(Box<ClientResponse>, Option<Arc<UpstreamEntry>>),
@@ -466,7 +507,7 @@ async fn worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -> Worke
             Ok(p) => p,
             Err(e) => {
                 record(entry, Outcome::Network, Duration::ZERO);
-                last_error = Some(e);
+                replace_error(&mut last_error, e);
                 continue;
             }
         };
@@ -479,6 +520,7 @@ async fn worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -> Worke
             &mut request,
             &mut last_response,
             budget,
+            entry,
         );
         let outcome = tokio::select! {
             r = attempt => r,
@@ -495,17 +537,23 @@ async fn worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -> Worke
             record(entry, o, started.elapsed());
         }
         match outcome {
-            Ok(Some(resp)) => return WorkerResult::Response(Box::new(resp), entry.cloned()),
+            Ok(Some(resp)) => {
+                settle(last_error);
+                return WorkerResult::Response(Box::new(resp), entry.cloned());
+            }
             Ok(None) => last_entry = entry.cloned(),
-            Err(e @ ClientError::NotPreferred(_)) => last_error = Some(e),
+            Err(e @ ClientError::NotPreferred(_)) => replace_error(&mut last_error, e),
             Err(e) => {
                 server.metadata().update_failure(full_penalty);
-                last_error = Some(e);
+                replace_error(&mut last_error, e);
             }
         }
     }
     match (last_response, last_error) {
-        (Some(r), _) => WorkerResult::Response(Box::new(r), last_entry),
+        (Some(r), e) => {
+            settle(e);
+            WorkerResult::Response(Box::new(r), last_entry)
+        }
         (None, Some(e)) => WorkerResult::Error(e),
         (None, None) => WorkerResult::Error(ClientError::NoResponse(shared.server_list())),
     }
@@ -547,6 +595,7 @@ async fn hedged_attempt(shared: Arc<Shared>, index: usize, budget: Budget) -> At
         &mut request,
         &mut fallback,
         budget,
+        entry,
     )
     .await;
     if let Some(o) = outcome_of(&result) {
@@ -582,6 +631,7 @@ async fn hedged_worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -
     let mut last_response: Option<ClientResponse> = None;
     let mut last_entry: Option<Arc<UpstreamEntry>> = None;
     let mut last_error: Option<ClientError> = None;
+    let mut answered: Option<WorkerResult> = None;
     let mut running = 0usize;
     let mut more = true;
     // The running attempt has used up its adaptive timeout, or failed: start the next.
@@ -611,7 +661,10 @@ async fn hedged_worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -
                     running += 1;
                     let (shared, tx) = (shared.clone(), tx.clone());
                     tokio::spawn(async move {
-                        let _ = tx.send(hedged_attempt(shared, index, budget).await);
+                        // Finished after the worker is done: nobody is left to return its error.
+                        if let Err(e) = tx.send(hedged_attempt(shared, index, budget).await) {
+                            settle(e.0.result.err());
+                        }
                     });
                 }
             }
@@ -625,9 +678,12 @@ async fn hedged_worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -
                 running -= 1;
                 let entry = shared.servers[attempt.index].entry.clone();
                 match attempt.result {
-                    Ok(Some(resp)) => return WorkerResult::Response(Box::new(resp), entry),
+                    Ok(Some(resp)) => {
+                        answered = Some(WorkerResult::Response(Box::new(resp), entry));
+                        break;
+                    }
                     Ok(None) => last_entry = entry,
-                    Err(e) => last_error = Some(e),
+                    Err(e) => replace_error(&mut last_error, e),
                 }
                 if let Some(mut response) = attempt.fallback {
                     if let Some(prev) = &last_response {
@@ -641,8 +697,20 @@ async fn hedged_worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -
             _ = cancel.changed() => break,
         }
     }
+    // Attempts that finished but were not read are not returned either.
+    rx.close();
+    while let Ok(attempt) = rx.try_recv() {
+        settle(attempt.result.err());
+    }
+    if let Some(result) = answered {
+        settle(last_error);
+        return result;
+    }
     match (last_response, last_error) {
-        (Some(r), _) => WorkerResult::Response(Box::new(r), last_entry),
+        (Some(r), e) => {
+            settle(e);
+            WorkerResult::Response(Box::new(r), last_entry)
+        }
         (None, Some(e)) => WorkerResult::Error(e),
         (None, None) => WorkerResult::Error(ClientError::NoResponse(shared.server_list())),
     }
@@ -665,6 +733,7 @@ async fn query_server(
     request: &mut Message,
     last_response: &mut Option<ClientResponse>,
     budget: Budget,
+    entry: Option<&Arc<UpstreamEntry>>,
 ) -> Result<Option<ClientResponse>, ClientError> {
     let s = &shared.settings;
     let timeout_ms = budget.timeout.as_secs_f64() * 1000.0;
@@ -740,13 +809,22 @@ async fn query_server(
         let mut resp = ClientResponse {
             message: qr.message,
             server: Some(server.clone()),
+            upstream: entry.cloned(),
             rtt: qr.rtt,
             extended_errors: Vec::new(),
         };
+        if let Some(e) = entry {
+            e.quality.note_ede(&resp.message);
+        }
         if let Some(validate) = &shared.validator {
             let message = std::mem::take(&mut resp.message);
             match validate(message, server.clone()).await {
                 Ok((m, errors)) => {
+                    if let Some(e) = entry
+                        && let Some(v) = verdict_of(&m)
+                    {
+                        e.quality.note_dnssec(v);
+                    }
                     resp.message = m;
                     for e in errors {
                         resp.add_error(e.info_code, e.extra_text);
@@ -757,7 +835,13 @@ async fn query_server(
                     resp.message = *m;
                     return Err(ClientError::NotPreferred(Box::new(resp)));
                 }
-                Err(Rejection::Dnssec(f)) => return Err(ClientError::Dnssec(f)),
+                Err(Rejection::Dnssec(mut f)) => {
+                    f.upstream = entry.cloned();
+                    if !f.missing_rrsigs() {
+                        f.note_bogus();
+                    }
+                    return Err(ClientError::Dnssec(f));
+                }
                 Err(Rejection::Error(e)) => return Err(*e),
             }
         }
@@ -1024,7 +1108,14 @@ impl DnsClient {
                     ) {
                         let _ = cancel_tx.send(true);
                         // Let the other workers record their cancellation penalty, then stop.
-                        tokio::spawn(async move { while set.join_next().await.is_some() {} });
+                        settle(last_error);
+                        tokio::spawn(async move {
+                            while let Some(joined) = set.join_next().await {
+                                if let Ok(WorkerResult::Error(e)) = joined {
+                                    settle(Some(e));
+                                }
+                            }
+                        });
                         self.record_win(entry);
                         return Ok(resp);
                     }
@@ -1033,13 +1124,15 @@ impl DnsClient {
                     }
                     last_response = Some((resp, entry));
                 }
-                Ok(WorkerResult::Error(e)) => last_error = Some(e),
-                Err(join) => {
-                    last_error = Some(ClientError::Io(std::io::Error::other(join.to_string())))
-                }
+                Ok(WorkerResult::Error(e)) => replace_error(&mut last_error, e),
+                Err(join) => replace_error(
+                    &mut last_error,
+                    ClientError::Io(std::io::Error::other(join.to_string())),
+                ),
             }
         }
         if let Some((r, entry)) = last_response {
+            settle(last_error);
             self.record_win(entry);
             return Ok(r);
         }

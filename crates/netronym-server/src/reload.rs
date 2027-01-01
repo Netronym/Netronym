@@ -135,6 +135,7 @@ fn restart_fields(old: &Config, new: &Config, out: &mut Vec<&'static str>) {
             data_dir,
             recursion,
             forwarding,
+            upstream_check,
             proxy,
             cache,
             ecs,
@@ -382,9 +383,11 @@ impl Reloader {
                 }
             }
         }
+        let mut query_log = new.query_log.clone();
         if let Some(stats) = self.pipeline.stats() {
             let old = stats.settings();
             let wanted = new.stats_settings();
+            query_log = wanted.query_log.clone();
             if stats.reconfigure(wanted.clone()) {
                 if old.query_log != wanted.query_log {
                     report.applied.push("query_log");
@@ -393,6 +396,9 @@ impl Reloader {
                     report.applied.push("statistics");
                 }
             }
+        }
+        if let Some(c) = self.pipeline.recursor().upstream_checks() {
+            c.set_query_log(query_log);
         }
         if let Some(a) = self.audit.get()
             && a.reconfigure(&new.audit)
@@ -1816,6 +1822,19 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
         assert!(written.contains("password = \"hunter2\""), "{written}");
         assert!(written.contains("127.0.0.1:9051"), "{written}");
         assert_eq!(reloader.restart_pending(), ["proxy"]);
+    }
+
+    #[tokio::test]
+    async fn upstream_check_changes_need_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reloader, _pipeline) = setup(dir.path());
+        let (_, report) = reloader
+            .edit_settings(
+                &serde_json::json!({"upstream_check": {"enabled": true, "sample_every": 5}}),
+            )
+            .unwrap();
+        assert_eq!(report.restart_needed, ["upstream_check"]);
+        assert_eq!(reloader.restart_pending(), ["upstream_check"]);
     }
 
     const CHECK_URL: &str = "https://user:pw@probe.example/health?token=abc";

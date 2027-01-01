@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::{Query, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use netronym_client::CheckResult;
 use netronym_stats::{ClientActivity, LogRow, Page, Search, Span, Stats, Summary};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -447,6 +448,92 @@ pub struct UpstreamHealth {
     last_used_seconds_ago: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_failure_seconds_ago: Option<f64>,
+    /// DNSSEC verdicts of this upstream's validated answers since start (with validation on).
+    dnssec: UpstreamDnssec,
+    /// Extended DNS Error codes in this upstream's answers since start, most first.
+    ede: Vec<UpstreamEde>,
+    /// Second-opinion results for answers this upstream gave, since start.
+    checks: UpstreamCheckCounts,
+}
+
+/// DNSSEC verdicts, counted per validated answer.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UpstreamDnssec {
+    secure: u64,
+    insecure: u64,
+    bogus: u64,
+    indeterminate: u64,
+}
+
+/// One Extended DNS Error code (RFC 8914) an upstream has put in its answers.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UpstreamEde {
+    code: u16,
+    /// The registry's name for the code.
+    name: String,
+    /// Answers carrying it.
+    count: u64,
+}
+
+/// What asking another upstream the same question found, for answers this upstream gave.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UpstreamCheckCounts {
+    /// Both answers agree (an address or CNAME target in common, or the same response code).
+    same: u64,
+    /// Both had addresses and none in common (CDNs answer per resolver): informational.
+    different_addresses: u64,
+    /// Different response codes, neither side filtering.
+    different_rcode: u64,
+    /// This upstream gave no real address where the other did.
+    filtered: u64,
+    /// The other upstream gave no real address where this one did.
+    reference_filtered: u64,
+    /// The other side timed out, failed or gave an unusable response code.
+    unanswered: u64,
+    /// Answered checks among the last 64.
+    recent: u32,
+    /// Of those, `filtered` or `different_rcode`.
+    recent_significant: u32,
+}
+
+/// The second-opinion checks (`[upstream_check]`).
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UpstreamCheckReport {
+    enabled: bool,
+    /// One forwarded question in this many is checked.
+    sample_every: u32,
+    /// The upstream checked against; absent: another forwarder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference: Option<String>,
+    /// Whether names are kept in `recent` (they are while `[query_log] enabled` is on).
+    examples: bool,
+    /// Checks skipped for lack of another upstream or of a free slot (8 run at once), or because
+    /// the answer was not one upstream's alone (a CNAME chain across servers or the cache).
+    skipped: u64,
+    /// The latest disagreements, newest first (at most 50).
+    recent: Vec<UpstreamDisagreement>,
+}
+
+/// One answer that differed from another upstream's.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UpstreamDisagreement {
+    /// When, as RFC 3339.
+    at: String,
+    /// The node, in a cluster view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node: Option<String>,
+    name: String,
+    #[serde(rename = "type")]
+    qtype: String,
+    /// `different_addresses`, `different_rcode`, `filtered` or `reference_filtered`.
+    result: String,
+    /// The upstream whose answer was checked.
+    upstream: String,
+    /// Its answer, for example `NOERROR 192.0.2.1`.
+    answer: String,
+    /// The upstream asked again.
+    reference: String,
+    reference_answer: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -456,6 +543,7 @@ pub struct UpstreamHealthReport {
     /// The forwarding strategy.
     strategy: String,
     upstreams: Vec<UpstreamHealth>,
+    checks: UpstreamCheckReport,
 }
 
 fn ms(d: std::time::Duration) -> f64 {
@@ -465,6 +553,7 @@ fn ms(d: std::time::Duration) -> f64 {
 pub(crate) fn health_report(
     snapshots: Vec<netronym_client::HealthSnapshot>,
     strategy: &str,
+    checks: Option<netronym_server::upstreamcheck::CheckView>,
 ) -> UpstreamHealthReport {
     let wins: u64 = snapshots.iter().map(|u| u.window_wins).sum();
     let rate = |n: u64, of: u64| {
@@ -478,6 +567,7 @@ pub(crate) fn health_report(
         .into_iter()
         .map(|u| {
             let failures = u.window_timeouts + u.window_network + u.window_bad;
+            let q = &u.quality;
             UpstreamHealth {
                 address: u.key,
                 node: None,
@@ -497,13 +587,71 @@ pub(crate) fn health_report(
                 share: rate(u.window_wins, wins),
                 last_used_seconds_ago: u.last_used.map(|d| d.as_secs_f64()),
                 last_failure_seconds_ago: u.last_failure.map(|d| d.as_secs_f64()),
+                dnssec: UpstreamDnssec {
+                    secure: q.dnssec[0],
+                    insecure: q.dnssec[1],
+                    bogus: q.dnssec[2],
+                    indeterminate: q.dnssec[3],
+                },
+                ede: q
+                    .ede
+                    .iter()
+                    .map(|(code, count)| UpstreamEde {
+                        code: *code,
+                        name: netronym_client::quality::ede_name(*code).to_string(),
+                        count: *count,
+                    })
+                    .collect(),
+                checks: UpstreamCheckCounts {
+                    same: q.checks[CheckResult::Same as usize],
+                    different_addresses: q.checks[CheckResult::DifferentAddresses as usize],
+                    different_rcode: q.checks[CheckResult::DifferentRcode as usize],
+                    filtered: q.checks[CheckResult::Filtered as usize],
+                    reference_filtered: q.checks[CheckResult::ReferenceFiltered as usize],
+                    unanswered: q.checks[CheckResult::Unanswered as usize],
+                    recent: q.recent_checks,
+                    recent_significant: q.recent_significant,
+                },
             }
         })
         .collect();
+    let checks = match checks {
+        Some(c) => UpstreamCheckReport {
+            enabled: true,
+            sample_every: c.sample_every,
+            reference: c.reference,
+            examples: c.examples,
+            skipped: c.skipped,
+            recent: c
+                .recent
+                .into_iter()
+                .map(|d| UpstreamDisagreement {
+                    at: d.at.to_string(),
+                    node: None,
+                    name: d.name,
+                    qtype: d.qtype,
+                    result: d.result.label().to_string(),
+                    upstream: d.upstream,
+                    answer: d.answer,
+                    reference: d.reference,
+                    reference_answer: d.reference_answer,
+                })
+                .collect(),
+        },
+        None => UpstreamCheckReport {
+            enabled: false,
+            sample_every: 0,
+            reference: None,
+            examples: false,
+            skipped: 0,
+            recent: Vec::new(),
+        },
+    };
     UpstreamHealthReport {
         window_seconds: netronym_client::health::STATS_WINDOW_SECONDS,
         strategy: strategy.to_string(),
         upstreams,
+        checks,
     }
 }
 
@@ -526,6 +674,7 @@ async fn upstream_health(
         Ok(health_report(
             pipeline.upstream_health(),
             pipeline.recursor().settings().forwarder_strategy.as_str(),
+            pipeline.upstream_checks(),
         ))
     };
     match clusterview::target(&s, q.node.as_deref())? {
@@ -536,6 +685,9 @@ async fn upstream_health(
             for u in &mut r.upstreams {
                 u.node = Some(node.name.clone());
             }
+            for d in &mut r.checks.recent {
+                d.node = Some(node.name.clone());
+            }
             Ok(Json(r))
         }
         Target::Cluster(cs) => {
@@ -543,6 +695,9 @@ async fn upstream_health(
             if let Some(me) = cs.nodes.iter().find(|n| n.id == cs.self_id) {
                 for u in &mut report.upstreams {
                     u.node = Some(me.name.clone());
+                }
+                for d in &mut report.checks.recent {
+                    d.node = Some(me.name.clone());
                 }
             }
             let asks = cs
@@ -552,17 +707,37 @@ async fn upstream_health(
                 .map(|n| (n.clone(), "stats/upstreams".to_string()));
             for (n, a) in clusterview::get_all::<UpstreamHealthReport>(&cs, asks, user).await {
                 match a {
-                    Ok(r) => report
-                        .upstreams
-                        .extend(r.upstreams.into_iter().map(|mut u| {
-                            u.node = Some(n.name.clone());
-                            u
-                        })),
+                    Ok(r) => {
+                        report
+                            .upstreams
+                            .extend(r.upstreams.into_iter().map(|mut u| {
+                                u.node = Some(n.name.clone());
+                                u
+                            }));
+                        let c = &mut report.checks;
+                        if !c.enabled && r.checks.enabled {
+                            c.sample_every = r.checks.sample_every;
+                            c.reference = r.checks.reference;
+                        }
+                        c.enabled |= r.checks.enabled;
+                        c.examples |= r.checks.examples;
+                        c.skipped += r.checks.skipped;
+                        c.recent.extend(r.checks.recent.into_iter().map(|mut d| {
+                            d.node = Some(n.name.clone());
+                            d
+                        }));
+                    }
                     Err(e) => {
                         tracing::debug!(node = %n.name, error = %e, "cluster upstream health");
                     }
                 }
             }
+            let when = |d: &UpstreamDisagreement| d.at.parse::<jiff::Timestamp>().ok();
+            report
+                .checks
+                .recent
+                .sort_by_key(|d| std::cmp::Reverse(when(d)));
+            report.checks.recent.truncate(50);
             Ok(Json(report))
         }
     }

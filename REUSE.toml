@@ -257,7 +257,9 @@ SPDX-License-Identifier = "GPL-3.0-only AND MIT"
 [[annotations]]
 path = [
     "crates/netronym-client/src/health.rs",
+    "crates/netronym-client/src/quality.rs",
     "crates/netronym-client/tests/strategy.rs",
+    "crates/netronym-resolver/src/cache/sizing.rs",
     "crates/netronym-server/src/anomalies.rs",
     "crates/netronym-server/src/anomalies/dga.rs",
     "crates/netronym-server/src/anomalies/engine.rs",
@@ -279,9 +281,11 @@ path = [
     "crates/netronym-server/src/preview/tests.rs",
     "crates/netronym-server/src/probes.rs",
     "crates/netronym-server/src/trial.rs",
+    "crates/netronym-server/src/upstreamcheck.rs",
     "crates/netronym-server/src/watchdog.rs",
 ]
 precedence = "override"
 SPDX-FileComment = "provenance:telltale"
 SPDX-FileCopyrightText = ["Netronym contributors", "2026 The TelltaleDNS Authors"]
 SPDX-License-Identifier = "GPL-3.0-only AND MIT"
+

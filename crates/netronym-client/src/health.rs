@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::quality::{Quality, QualitySnapshot};
 use crate::strategy::UpstreamOptions;
 
 /// Outcomes remembered for the failure rate.
@@ -457,6 +458,7 @@ impl Health {
             total_wins: i.total_wins,
             last_used: i.last_used.map(|t| now.saturating_duration_since(t)),
             last_failure: i.last_failure.map(|t| now.saturating_duration_since(t)),
+            quality: entry.quality.snapshot(),
         }
     }
 }
@@ -491,6 +493,8 @@ pub struct HealthSnapshot {
     pub total_wins: u64,
     pub last_used: Option<Duration>,
     pub last_failure: Option<Duration>,
+    /// DNSSEC verdicts, Extended DNS Errors and second-opinion results.
+    pub quality: QualitySnapshot,
 }
 
 /// One upstream in the registry.
@@ -498,6 +502,8 @@ pub struct HealthSnapshot {
 pub struct UpstreamEntry {
     pub key: String,
     pub health: Health,
+    /// What this upstream's answers have looked like.
+    pub quality: Quality,
     roles: Mutex<BTreeSet<&'static str>>,
     options: Mutex<UpstreamOptions>,
 }
@@ -511,6 +517,7 @@ impl UpstreamEntry {
             } else {
                 Health::new(now)
             },
+            quality: Quality::default(),
             roles: Mutex::new(BTreeSet::new()),
             options: Mutex::new(UpstreamOptions::default()),
         }

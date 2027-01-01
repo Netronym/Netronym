@@ -343,6 +343,28 @@ impl Pipeline {
         &self.recursor
     }
 
+    /// The main cache's size counters; `None` when `[cache] sizing_advice` is off.
+    pub fn cache_sizing(&self) -> Option<netronym_resolver::cache::SizingStats> {
+        self.recursor.cache().sizing()
+    }
+
+    /// The main cache's counters with the advice made from them.
+    pub fn cache_sizing_report(
+        &self,
+    ) -> Option<(
+        netronym_resolver::cache::SizingStats,
+        netronym_resolver::cache::SizingAdvice,
+    )> {
+        let stats = self.cache_sizing()?;
+        let advice = netronym_resolver::cache::advise(&stats);
+        Some((stats, advice))
+    }
+
+    /// The second-opinion checker's state; `None` when `[upstream_check]` is off.
+    pub fn upstream_checks(&self) -> Option<crate::upstreamcheck::CheckView> {
+        self.recursor.upstream_checks().map(|c| c.view())
+    }
+
     /// A snapshot of every upstream's health, without those of upstreams the filtering
     /// configuration no longer has.
     pub fn upstream_health(&self) -> Vec<netronym_client::HealthSnapshot> {

@@ -976,6 +976,48 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             Some("/system"),
         );
     }
+    // Raised at a quarter of recent checks, cleared below a fifth: the keys now raised are kept.
+    static RAISED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut disagreeing = {
+        let mut raised = RAISED.lock().unwrap_or_else(|e| e.into_inner());
+        let now: Vec<_> = server
+            .pipeline
+            .upstream_health()
+            .into_iter()
+            .filter(|u| {
+                if raised.contains(&u.key) {
+                    u.quality.still_disagrees()
+                } else {
+                    u.quality.disagrees()
+                }
+            })
+            .collect();
+        *raised = now.iter().map(|u| u.key.clone()).collect();
+        now
+    };
+    if !disagreeing.is_empty() {
+        disagreeing.sort_by(|a, b| a.key.cmp(&b.key));
+        let list: Vec<String> = disagreeing
+            .iter()
+            .map(|u| {
+                format!(
+                    "{} ({} of {})",
+                    u.key, u.quality.recent_significant, u.quality.recent_checks
+                )
+            })
+            .collect();
+        add(
+            Level::Warning,
+            "upstream_disagrees",
+            format!(
+                "Upstreams that often disagree with the others on their recent checked answers \
+                 (they filtered names or gave other response codes): {}",
+                list.join(", ")
+            ),
+            Some("/"),
+        );
+    }
     if let Some(e) = netronym_server::trustanchors::last_failure() {
         add(
             Level::Warning,
@@ -1054,6 +1096,8 @@ pub fn metrics_text(server: &Server) -> String {
         dhcp_leases: server.dhcp.as_ref().map(|d| d.leases().len() as u64),
         protection_active: f.protection_at(jiff::Timestamp::now()),
         upstreams: server.pipeline.upstream_health(),
+        cache_sizing: server.pipeline.cache_sizing(),
+        upstream_checks_skipped: server.pipeline.upstream_checks().map(|c| c.skipped),
     };
     let mut out = server.pipeline.metrics().render(&gauges);
     server.probes.render_metrics(&mut out);
