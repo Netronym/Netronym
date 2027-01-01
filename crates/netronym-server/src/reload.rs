@@ -522,6 +522,26 @@ impl Reloader {
         self.edit_filtering_checked(change, |_| (), false)
     }
 
+    /// Gives the clients and groups that have no (valid, unique) id one, writing the file when it
+    /// changes anything; returns how many. Not part of the generic edit path: a secondary takes
+    /// the primary's ids as they are.
+    pub fn assign_missing_ids(&self) -> Result<usize, EditError> {
+        let run = || {
+            self.edit_filtering_checked(|f| Ok(crate::filterlists::assign_ids(f)), |_| (), false)
+                .map(|(_, n)| n)
+        };
+        match self.audit.get() {
+            Some(log) if crate::audit::current().is_none() => {
+                let ctx = crate::audit::Context::new("filtering.ids_assigned", "", Vec::new());
+                ctx.set_actor(crate::audit::Actor::system());
+                let out = crate::audit::with_context(ctx.clone(), run);
+                log.finish(&ctx, false);
+                out
+            }
+            _ => run(),
+        }
+    }
+
     fn edit_filtering_checked<T>(
         &self,
         change: impl FnOnce(&mut crate::filterlists::FilteringSection) -> Result<T, EditError>,
@@ -733,6 +753,11 @@ impl Reloader {
                         tracing::info!(applied = ?r.applied, "configuration reloaded");
                         if !r.restart_needed.is_empty() {
                             tracing::warn!(settings = ?r.restart_needed, "changed settings apply after a restart");
+                        }
+                        match self.assign_missing_ids() {
+                            Ok(0) => {}
+                            Ok(n) => tracing::info!(n, "gave clients and groups their ids"),
+                            Err(e) => tracing::warn!(error = %e, "ids not assigned"),
                         }
                     }
                     Err(e) => {
@@ -1251,6 +1276,33 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
     }
 
     #[tokio::test]
+    async fn ids_are_assigned_once_and_after_hand_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let text = format!(
+            "# keep this comment\n{BASE}\n[[filtering.group]]\nname = \"Kids\"\n\n[[filtering.client]]\nname = \"A\"\nids = [\"10.0.0.1\"]\n\n[[filtering.client]]\nname = \"B\"\nids = [\"10.0.0.2\"]\n"
+        );
+        std::fs::write(&path, &text).unwrap();
+        let (reloader, _pipeline) = setup_at(dir.path(), &path);
+        assert_eq!(reloader.assign_missing_ids().unwrap(), 3);
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after.matches("id = \"").count(), 3, "{after}");
+        assert!(after.contains("# keep this comment"));
+        assert_eq!(reloader.assign_missing_ids().unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+
+        std::fs::write(
+            &path,
+            format!("{after}\n[[filtering.client]]\nname = \"C\"\nids = [\"10.0.0.3\"]\n"),
+        )
+        .unwrap();
+        reloader.reload().unwrap();
+        assert_eq!(reloader.assign_missing_ids().unwrap(), 1);
+        let f = reloader.config().filtering;
+        assert!(f.config.clients.iter().all(|c| !c.id.is_empty()));
+    }
+
+    #[tokio::test]
     async fn reloads_what_it_can() {
         let dir = tempfile::tempdir().unwrap();
         let (reloader, pipeline) = setup(dir.path());
@@ -1387,6 +1439,8 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
             client: "192.0.2.1".parse().unwrap(),
             client_name: None,
             group: None,
+            client_id: None,
+            group_id: None,
             protocol: "udp".into(),
             qname: "ads.test".into(),
             qtype: "A".into(),

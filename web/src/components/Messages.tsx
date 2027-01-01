@@ -1,15 +1,16 @@
-import { Alert, Button, Group, Stack, Text } from "@mantine/core";
+import { Alert, Badge, Button, Group, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { api, unwrap, type Schemas } from "../api/client";
 import { useAuth } from "../auth";
 
-export function useMessages() {
+/** The alerts of this node; `node` (in a cluster) is another node's name, or `cluster` for every node's. */
+export function useMessages(node = "") {
   const { can } = useAuth();
   return useQuery({
-    queryKey: ["messages"],
-    queryFn: () => unwrap(api.GET("/messages")),
+    queryKey: ["messages", node],
+    queryFn: () => unwrap(api.GET("/messages", { params: { query: { node: node || undefined } } })),
     enabled: can("dashboard"),
     refetchInterval: 60_000,
   });
@@ -23,9 +24,16 @@ export function MessageList({ list }: { list: Schemas["ServerMessage"][] }) {
   return (
     <Stack gap="xs">
       {list.map((m) => (
-        <Alert key={m.code + m.text} color={LEVEL_COLORS[m.level] ?? "gray"} variant="light" title={t(m.level)}>
+        <Alert key={`${m.node ?? ""}/${m.code}/${m.text}`} color={LEVEL_COLORS[m.level] ?? "gray"} variant="light" title={t(m.level)}>
           <Group justify="space-between" wrap="nowrap">
-            <Text size="sm">{m.text}</Text>
+            <Group gap="xs" wrap="nowrap">
+              {m.node && (
+                <Badge variant="outline" size="sm" tt="none" data-testid="message-node">
+                  {m.node}
+                </Badge>
+              )}
+              <Text size="sm">{m.text}</Text>
+            </Group>
             {m.link && /^https?:/.test(m.link) ? (
               <Button component="a" href={m.link} target="_blank" rel="noreferrer" size="compact-xs" variant="subtle">
                 {t("Open")}

@@ -252,6 +252,9 @@ pub struct HttpConfig {
     pub oidc: Option<OidcConfig>,
     /// Logins checked against an LDAP directory.
     pub ldap: Option<LdapConfig>,
+    /// Advertise the web service over mDNS (`_netronym._tcp`) so Home Assistant and other tools
+    /// find it. Linux only; needs a restart.
+    pub mdns_advertise: bool,
 }
 
 /// `[http.oidc]`.
@@ -431,6 +434,7 @@ impl Default for HttpConfig {
             base_path: String::new(),
             oidc: None,
             ldap: None,
+            mdns_advertise: true,
         }
     }
 }

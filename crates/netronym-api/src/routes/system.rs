@@ -5,18 +5,39 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, RawQuery, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use netronym_server::system::{HostInfo, tree_size};
-use serde::Serialize;
-use utoipa::ToSchema;
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::auth::{Access, Auth, ClientAddr, Section, request_token};
+use crate::clusterview::{self, Target};
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::{ApiState, Server};
+
+/// The `node` parameter of the routes that answer for one node.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct NodeQuery {
+    /// In a cluster: another node's name (default this node). `cluster` is refused: this is
+    /// per node.
+    #[serde(default)]
+    pub(crate) node: Option<String>,
+}
+
+/// The `node` parameter of `GET /messages`.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct MessagesQuery {
+    /// In a cluster: another node's name (default this node), or `cluster` for every node's
+    /// messages, each with its `node`.
+    #[serde(default)]
+    node: Option<String>,
+}
 
 pub fn router() -> OpenApiRouter<Arc<ApiState>> {
     OpenApiRouter::new()
@@ -418,6 +439,15 @@ pub struct SystemStatus {
     filter_lists_bytes: u64,
     dhcp_enabled: bool,
     dhcp_leases: Option<u64>,
+    /// Queries since `counters_since` (every outcome, whatever the statistics settings): only
+    /// grows while the server runs and is back to 0 after a restart. The sum of Prometheus'
+    /// `netronym_queries_total`. Per node.
+    queries_total: u64,
+    /// Blocked queries since `counters_since` (`netronym_queries_total{outcome="blocked"}`).
+    blocked_total: u64,
+    /// When the counters started (this process's start), RFC 3339.
+    #[schema(value_type = String, format = DateTime)]
+    counters_since: jiff::Timestamp,
 }
 
 fn addrs(v: &[SocketAddr]) -> Vec<String> {
@@ -425,12 +455,22 @@ fn addrs(v: &[SocketAddr]) -> Vec<String> {
 }
 
 /// The version, uptime, host resources, listeners and sizes on disk.
-#[utoipa::path(get, path = "/system", tag = "system",
-    responses((status = 200, body = SystemStatus), (status = 401, body = ErrorBody),
-        (status = 403, body = ErrorBody)),
+#[utoipa::path(get, path = "/system", tag = "system", params(NodeQuery),
+    responses((status = 200, body = SystemStatus), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 502, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
-async fn system(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<SystemStatus>> {
+async fn system(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<NodeQuery>,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
     auth.require(Section::Dashboard, Access::View)?;
+    if let Target::Node(cs, node) = clusterview::single(&s, q.node.as_deref())? {
+        let path = clusterview::forward_path("system", raw.as_deref());
+        return clusterview::relay(&cs, &node, &path, &auth.0.username).await;
+    }
     let server = s.server()?.clone();
     let out = netronym_server::audit::spawn_blocking(move || {
         let c = server.reloader.config();
@@ -463,11 +503,14 @@ async fn system(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<Sy
             filter_lists_bytes: tree_size(&dir.join("filters")),
             dhcp_enabled: server.dhcp.is_some(),
             dhcp_leases: server.dhcp.as_ref().map(|d| d.leases().len() as u64),
+            queries_total: server.pipeline.metrics().queries_total(),
+            blocked_total: server.pipeline.metrics().blocked_total(),
+            counters_since: server.pipeline.metrics().started_at(),
         }
     })
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(out))
+    Ok(Json(out).into_response())
 }
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
@@ -556,36 +599,59 @@ fn update_info(enabled: bool, s: netronym_server::updatecheck::UpdateStatus) -> 
 }
 
 /// Whether a newer release is published (checked once a day; nothing is installed).
-#[utoipa::path(get, path = "/system/update", tag = "system",
-    responses((status = 200, body = UpdateInfo), (status = 401, body = ErrorBody),
-        (status = 403, body = ErrorBody)),
+#[utoipa::path(get, path = "/system/update", tag = "system", params(NodeQuery),
+    responses((status = 200, body = UpdateInfo), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 502, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
-async fn update_status(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<UpdateInfo>> {
+async fn update_status(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<NodeQuery>,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
     auth.require(Section::Dashboard, Access::View)?;
+    if let Target::Node(cs, node) = clusterview::single(&s, q.node.as_deref())? {
+        let path = clusterview::forward_path("system/update", raw.as_deref());
+        return clusterview::relay(&cs, &node, &path, &auth.0.username).await;
+    }
     let enabled = s.server()?.reloader.config().update_check.enabled;
-    Ok(Json(update_info(
-        enabled,
-        netronym_server::updatecheck::status(),
-    )))
+    Ok(Json(update_info(enabled, netronym_server::updatecheck::status())).into_response())
 }
 
 /// Checks for a newer release now (also when the daily check is off).
-#[utoipa::path(post, path = "/system/update/check", tag = "system",
-    responses((status = 200, body = UpdateInfo), (status = 401, body = ErrorBody),
-        (status = 403, body = ErrorBody)),
+#[utoipa::path(post, path = "/system/update/check", tag = "system", params(NodeQuery),
+    responses((status = 200, body = UpdateInfo), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 502, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
-async fn update_check(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<UpdateInfo>> {
+async fn update_check(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<NodeQuery>,
+) -> ApiResult<Response> {
     auth.require(Section::Settings, Access::Modify)?;
+    if let Target::Node(cs, node) = clusterview::single(&s, q.node.as_deref())? {
+        let info: serde_json::Value = clusterview::send_one(
+            &cs,
+            &node,
+            "system/update/check",
+            &serde_json::json!({}),
+            &auth.0.username,
+        )
+        .await?;
+        return Ok(Json(info).into_response());
+    }
     let server = s.server()?.clone();
     let c = server.reloader.config().update_check;
     let http =
         netronym_server::updatecheck::http_settings(server.pipeline.recursor().http_settings(0));
     let status = netronym_server::updatecheck::check_once(&c.url, &http).await;
-    Ok(Json(update_info(c.enabled, status)))
+    Ok(Json(update_info(c.enabled, status)).into_response())
 }
 
 /// How much a message matters.
-#[derive(Serialize, ToSchema, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     Error,
@@ -602,7 +668,7 @@ pub(crate) fn level_name(l: Level) -> &'static str {
     }
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct ServerMessage {
     pub(crate) level: Level,
     /// Stable identifier of the kind of message.
@@ -610,6 +676,9 @@ pub struct ServerMessage {
     pub(crate) text: String,
     /// The web UI page about it.
     pub(crate) link: Option<String>,
+    /// With `node=cluster`: the node it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) node: Option<String>,
 }
 
 const LOW_DISK_BYTES: u64 = 512 << 20;
@@ -667,6 +736,7 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             code: code.into(),
             text,
             link: link.map(str::to_string),
+            node: None,
         });
     };
     let restart = server.reloader.restart_pending();
@@ -1031,20 +1101,56 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
 }
 
 /// Things that need attention.
-#[utoipa::path(get, path = "/messages", tag = "system",
+#[utoipa::path(get, path = "/messages", tag = "system", params(MessagesQuery),
     responses((status = 200, body = Vec<ServerMessage>), (status = 401, body = ErrorBody),
-        (status = 403, body = ErrorBody)),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 502, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
 async fn messages(
     State(s): State<Arc<ApiState>>,
     auth: Auth,
-) -> ApiResult<Json<Vec<ServerMessage>>> {
+    Query(q): Query<MessagesQuery>,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
     auth.require(Section::Dashboard, Access::View)?;
+    let user = &auth.0.username;
+    let target = clusterview::target(&s, q.node.as_deref())?;
+    if let Target::Node(cs, node) = &target {
+        let path = clusterview::forward_path("messages", raw.as_deref());
+        return clusterview::relay(cs, node, &path, user).await;
+    }
     let server = s.server()?.clone();
-    let out = netronym_server::audit::spawn_blocking(move || collect(&server))
+    let mut out = netronym_server::audit::spawn_blocking(move || collect(&server))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(out))
+    if let Target::Cluster(cs) = target {
+        let me = cs.self_node().map(|n| n.name.clone()).unwrap_or_default();
+        for m in &mut out {
+            m.node = Some(me.clone());
+        }
+        let asks = cs
+            .nodes
+            .iter()
+            .filter(|n| n.id != cs.self_id)
+            .map(|n| (n.clone(), "messages".to_string()));
+        for (n, answer) in clusterview::get_all::<Vec<ServerMessage>>(&cs, asks, user).await {
+            match answer {
+                Ok(list) => out.extend(list.into_iter().map(|mut m| {
+                    m.node = Some(n.name.clone());
+                    m
+                })),
+                Err(e) => out.push(ServerMessage {
+                    level: Level::Warning,
+                    code: "node_unreachable".into(),
+                    text: format!("Node {} did not answer: {e}", n.name),
+                    link: Some("/cluster".into()),
+                    node: Some(n.name.clone()),
+                }),
+            }
+        }
+        out.sort_by(|a, b| (a.level, &a.node).cmp(&(b.level, &b.node)));
+    }
+    Ok(Json(out).into_response())
 }
 
 /// Prometheus metrics in the text format: open to `[http] metrics_networks`, else for a session

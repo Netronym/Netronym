@@ -1318,5 +1318,47 @@ impl FilterService {
     }
 }
 
+/// A new random object id (UUID v4, lowercase) for a client or a group.
+pub fn new_object_id() -> String {
+    let mut b = [0u8; 16];
+    if getrandom::fill(&mut b).is_err() {
+        panic!("the operating system's random number generator failed");
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex = data_encoding::HEXLOWER.encode(&b);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// Gives every group and client whose id is empty, invalid or repeated a new id; returns how many
+/// it changed. A repeated id keeps its first owner (a copied TOML block gets a new one).
+pub fn assign_ids(section: &mut FilteringSection) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut changed = 0;
+    let ids = section
+        .config
+        .groups
+        .iter_mut()
+        .map(|g| &mut g.id)
+        .chain(section.config.clients.iter_mut().map(|c| &mut c.id));
+    for id in ids {
+        if !netronym_filter::is_object_id(&id.to_ascii_lowercase())
+            || !seen.insert(id.to_ascii_lowercase())
+        {
+            *id = new_object_id();
+            seen.insert(id.clone());
+            changed += 1;
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests;

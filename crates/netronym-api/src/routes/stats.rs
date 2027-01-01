@@ -20,6 +20,7 @@ use crate::error::{ApiError, ApiResult, ErrorBody};
 pub fn router() -> OpenApiRouter<Arc<ApiState>> {
     OpenApiRouter::new()
         .routes(routes!(summary, clear_stats))
+        .routes(routes!(level_counts))
         .routes(routes!(query_log, clear_query_log))
         .routes(routes!(export_query_log))
         .routes(routes!(client_activity))
@@ -274,6 +275,172 @@ async fn local_summary(s: &ApiState, q: &SummaryQuery, top: usize) -> ApiResult<
     .map_err(|e| ApiError::internal(e.to_string()))?
     .map_err(ApiError::bad_request)?;
     Ok(sum)
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct LevelCountsQuery {
+    /// `hour`, `day`, `week`, `month`, `year`. Default `day`.
+    #[serde(default)]
+    #[param(inline)]
+    span: Option<Span>,
+    /// A custom range instead of `span`: from this time (RFC 3339 or Unix milliseconds), per
+    /// hour up to 7 days, else per day.
+    #[serde(default)]
+    since: Option<String>,
+    /// The end of the custom range (default now).
+    #[serde(default)]
+    until: Option<String>,
+    /// In a cluster: another node's name, or `cluster` for every node added up (by id).
+    #[serde(default)]
+    node: Option<String>,
+}
+
+/// The queries of one client or group.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct LevelCount {
+    /// The client's or group's id.
+    id: String,
+    name: String,
+    /// Queries counted in the range.
+    queries: u64,
+    /// Of which blocked.
+    blocked: u64,
+}
+
+/// Queries and blocked queries of every persistent client and group over a range.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct LevelCounts {
+    /// The range covered, whole intervals as in `/stats` (Unix milliseconds).
+    since_ms: i64,
+    until_ms: i64,
+    /// Every persistent client, by name; zeros included.
+    clients: Vec<LevelCount>,
+    /// Every group, by name; zeros included.
+    groups: Vec<LevelCount>,
+    /// For the whole cluster: the nodes that could not be asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unreachable_nodes: Vec<String>,
+}
+
+impl LevelCounts {
+    /// Adds another node's counts, by id (the configuration is shared, so ids agree).
+    fn add(&mut self, o: &LevelCounts) {
+        for (mine, theirs) in [
+            (&mut self.clients, &o.clients),
+            (&mut self.groups, &o.groups),
+        ] {
+            for t in theirs {
+                if let Some(m) = mine.iter_mut().find(|m| m.id == t.id) {
+                    m.queries += t.queries;
+                    m.blocked += t.blocked;
+                }
+            }
+        }
+    }
+}
+
+/// Queries and blocked queries per persistent client and per group over a span, counted by id so
+/// that a rename keeps the history. Clients whose policy turns statistics off are not counted.
+#[utoipa::path(get, path = "/stats/clients", tag = "stats", params(LevelCountsQuery),
+    responses((status = 200, body = LevelCounts), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 502, body = ErrorBody),
+        (status = 503, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn level_counts(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<LevelCountsQuery>,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Json<LevelCounts>> {
+    use crate::clusterview::{self, Target};
+    auth.require(Section::Dashboard, Access::View)?;
+    let path = format!("stats/clients?{}", clusterview::local_query(raw.as_deref()));
+    let user = &auth.0.username;
+    match clusterview::target(&s, q.node.as_deref())? {
+        Target::Local => {}
+        Target::Node(cs, node) => {
+            return Ok(Json(clusterview::get_one(&cs, &node, &path, user).await?));
+        }
+        Target::Cluster(cs) => {
+            let mut sum = local_level_counts(&s, &q).await?;
+            let asks = cs
+                .nodes
+                .iter()
+                .filter(|n| n.id != cs.self_id)
+                .map(|n| (n.clone(), path.clone()));
+            for (n, a) in clusterview::get_all::<LevelCounts>(&cs, asks, user).await {
+                match a {
+                    Ok(other) => sum.add(&other),
+                    Err(e) => {
+                        tracing::debug!(node = %n.name, error = %e, "cluster counts");
+                        sum.unreachable_nodes.push(n.name.clone());
+                    }
+                }
+            }
+            return Ok(Json(sum));
+        }
+    }
+    Ok(Json(local_level_counts(&s, &q).await?))
+}
+
+async fn local_level_counts(s: &ApiState, q: &LevelCountsQuery) -> ApiResult<LevelCounts> {
+    let st = stats(s)?;
+    let span = q.span.unwrap_or(Span::Day);
+    let range = match q.since.as_deref().filter(|s| !s.is_empty()) {
+        Some(since) => Some((
+            parse_time(since)?,
+            match q.until.as_deref().filter(|s| !s.is_empty()) {
+                Some(u) => parse_time(u)?,
+                None => netronym_stats::now_ms(),
+            },
+        )),
+        None => None,
+    };
+    let (counts, since_ms, until_ms) =
+        netronym_server::audit::spawn_blocking(move || match range {
+            Some((since, until)) => st.counts_between(since, until),
+            None => st.span_counts_in(span),
+        })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(ApiError::bad_request)?;
+    // The applied configuration names them; ids no longer configured are left out.
+    let config = s.server()?.filters.section().config;
+    let tally = |t: &netronym_stats::Tally, id: &str| t.get(id).copied().unwrap_or(0);
+    let mut clients: Vec<LevelCount> = config
+        .clients
+        .iter()
+        .filter(|c| !c.id.is_empty())
+        .map(|c| LevelCount {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            queries: tally(&counts.client_ids, &c.id),
+            blocked: tally(&counts.blocked_client_ids, &c.id),
+        })
+        .collect();
+    let mut groups: Vec<LevelCount> = config
+        .groups
+        .iter()
+        .filter(|g| !g.id.is_empty())
+        .map(|g| LevelCount {
+            id: g.id.clone(),
+            name: g.name.clone(),
+            queries: tally(&counts.group_ids, &g.id),
+            blocked: tally(&counts.blocked_group_ids, &g.id),
+        })
+        .collect();
+    for list in [&mut clients, &mut groups] {
+        list.sort_by_key(|c| c.name.to_lowercase());
+    }
+    Ok(LevelCounts {
+        since_ms,
+        until_ms,
+        clients,
+        groups,
+        unreachable_nodes: Vec::new(),
+    })
 }
 
 /// Deletes the statistics.

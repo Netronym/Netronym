@@ -1,4 +1,4 @@
-import { Badge, Button, Center, Loader, Drawer, Group, Select, Stack, Switch, Table, Text, Textarea, TextInput, Title, UnstyledButton } from "@mantine/core";
+import { Badge, Button, Center, Loader, Drawer, Group, Menu, Select, Stack, Switch, Table, Text, Textarea, TextInput, Title, UnstyledButton } from "@mantine/core";
 import { IconArrowDown, IconArrowUp, IconSearch, IconSelector } from "@tabler/icons-react";
 import { useDisclosure } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,12 +8,15 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { EditConflict, applyPatch, etagOf, mergePatch, patchWithRetry } from "../../components/patch";
 import { PauseControl, useNow } from "../../components/pause";
+import { useLevelCounts } from "../../components/levelcounts";
 import { useAuth } from "../../auth";
+import { ObjectId } from "../../components/ObjectId";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy } from "../../components/PolicyEditor";
 import { PreviewButton } from "../../components/PreviewButton";
 import { checkLink, queryLogLink } from "../../components/querylinks";
 import { confirmDelete, showError, showSaved, showWarning } from "../../components/util";
+import { notifications } from "@mantine/notifications";
 import { policyOf, policySummary } from "./GroupsPage";
 import { ListInput } from "../../components/ListInput";
 import { CLASS_LABEL, DeviceBadge, classOptions, type DeviceClass } from "../../components/device";
@@ -98,6 +101,23 @@ export function ClientsPage() {
     enabled: can("logs"),
   });
   const seen = new Map((activity.data ?? []).map((a) => [a.client, a]));
+  const counts = useLevelCounts();
+  const countOf = new Map((counts.data?.clients ?? []).map((c) => [c.id, c]));
+  const [clientSort, setClientSort] = useState<{ key: "queries" | "blocked"; dir: SortDir } | null>(null);
+  const sortClients = (key: "queries" | "blocked") => setClientSort((s) => (s?.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "desc" }));
+  const clientRows = [...(clients.data ?? [])].sort((a, b) => (clientSort ? compareBy(a, b, (c) => countOf.get(c.id ?? "")?.[clientSort.key] ?? 0, clientSort.dir) : 0));
+  const CountTh = ({ k, children }: { k: "queries" | "blocked"; children: React.ReactNode }) => (
+    <Table.Th>
+      <UnstyledButton onClick={() => sortClients(k)} aria-label={t("Sort by {{column}}", { column: String(children) })}>
+        <Group gap={4} wrap="nowrap">
+          <Text size="sm" fw={600}>
+            {children}
+          </Text>
+          {clientSort?.key !== k ? <IconSelector size={14} opacity={0.4} /> : clientSort.dir === "asc" ? <IconArrowUp size={14} /> : <IconArrowDown size={14} />}
+        </Group>
+      </UnstyledButton>
+    </Table.Th>
+  );
   const [seenQuery, setSeenQuery] = useState("");
   const [seenLevel, setSeenLevel] = useState<string | null>(null);
   const [seenSort, setSeenSort] = useState<{ key: SeenKey; dir: SortDir }>({ key: "last", dir: "desc" });
@@ -257,6 +277,14 @@ export function ClientsPage() {
     }
   };
   const modify = can("filtering", "modify");
+  const assign = useMutation({
+    mutationFn: (v: { ip: string; group: string }) => unwrap(api.POST("/filtering/runtime-clients/{ip}/assign", { params: { path: { ip: v.ip } }, body: { group: v.group } })),
+    onSuccess: (c, v) => {
+      for (const key of ["clients", "runtime-clients", "stats-clients"]) void qc.invalidateQueries({ queryKey: [key] });
+      notifications.show({ message: t("{{name}} is now in {{group}}", { name: c.name, group: v.group }), color: "green" });
+    },
+    onError: showError,
+  });
   const identify = useMutation({
     mutationFn: () => unwrap(api.POST("/filtering/runtime-clients/identify")),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["runtime-clients"] }),
@@ -289,11 +317,13 @@ export function ClientsPage() {
               <Table.Th>{t("Identifiers")}</Table.Th>
               <Table.Th>{t("Group")}</Table.Th>
               <Table.Th>{t("Own settings")}</Table.Th>
+              {counts.data && <CountTh k="queries">{t("Queries (24 h)")}</CountTh>}
+              {counts.data && <CountTh k="blocked">{t("Blocked (24 h)")}</CountTh>}
               <Table.Th />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {(clients.data ?? []).map((c) => (
+            {clientRows.map((c) => (
               <Table.Tr key={c.name} opacity={c.enabled === false ? 0.6 : 1}>
                 <Table.Td>
                   <Text size="sm" fw={500}>
@@ -330,6 +360,10 @@ export function ClientsPage() {
                     ))}
                   </Group>
                 </Table.Td>
+                {counts.data && (
+                  <Table.Td data-testid="client-queries">{(countOf.get(c.id ?? "")?.queries ?? 0).toLocaleString()}</Table.Td>
+                )}
+                {counts.data && <Table.Td>{(countOf.get(c.id ?? "")?.blocked ?? 0).toLocaleString()}</Table.Td>}
                 <Table.Td>
                   <Group gap={4} justify="flex-end" wrap="nowrap">
                     {can("logs") && (
@@ -506,6 +540,22 @@ export function ClientsPage() {
                         {t("Add as client")}
                       </Button>
                     )}
+                    {modify && (groups.data?.length ?? 0) > 0 && (
+                      <Menu withinPortal>
+                        <Menu.Target>
+                          <Button size="compact-xs" variant="subtle" loading={assign.isPending && assign.variables?.ip === r.ip} aria-label={t("Assign {{name}} to a group", { name: r.ip })}>
+                            {t("Assign to group")}
+                          </Button>
+                        </Menu.Target>
+                        <Menu.Dropdown>
+                          {(groups.data ?? []).map((g) => (
+                            <Menu.Item key={g.name} onClick={() => assign.mutate({ ip: r.ip, group: g.name })}>
+                              {g.name}
+                            </Menu.Item>
+                          ))}
+                        </Menu.Dropdown>
+                      </Menu>
+                    )}
                     {modify && r.client && r.device?.suggested_group && (
                       <Button size="compact-xs" variant="subtle" onClick={() => void edit({ name: r.client ?? "", ids: [] }, false, { group: r.device?.suggested_group })}>
                         {t("Suggest group: {{group}}", { group: r.device.suggested_group })}
@@ -550,6 +600,7 @@ export function ClientsPage() {
                 })()}
               </Group>
             )}
+            {original && <ObjectId id={clients.data?.find((x) => x.name === original)?.id} />}
             {hinted && !original && (
               <Text size="sm" c="dimmed" data-testid="guess-hint">
                 {t("Suggested from the device guess")}

@@ -18,6 +18,8 @@ const KINDS: [Kind; 7] = [
     Kind::Refused,
     Kind::Dropped,
 ];
+/// The index of [`Kind::Blocked`] in [`KINDS`].
+const BLOCKED: usize = 3;
 const RCODES: [&str; 6] = [
     "NOERROR", "NXDOMAIN", "SERVFAIL", "REFUSED", "NONE", "other",
 ];
@@ -45,6 +47,7 @@ const BUCKETS: [f64; 13] = [
 #[derive(Debug)]
 pub struct Metrics {
     started: Instant,
+    started_at: jiff::Timestamp,
     kinds: [AtomicU64; 7],
     rcodes: [AtomicU64; 6],
     protocols: [AtomicU64; 5],
@@ -58,6 +61,7 @@ impl Default for Metrics {
     fn default() -> Self {
         Metrics {
             started: Instant::now(),
+            started_at: jiff::Timestamp::now(),
             kinds: Default::default(),
             rcodes: Default::default(),
             protocols: Default::default(),
@@ -312,6 +316,22 @@ fn add(a: &AtomicU64) {
 
 impl Metrics {
     /// Counts one query: `elapsed_us` is ignored for dropped ones.
+    /// Every query counted since [`Metrics::started_at`], whatever its outcome: what
+    /// `netronym_queries_total` sums to.
+    pub fn queries_total(&self) -> u64 {
+        self.kinds.iter().map(|a| a.load(Ordering::Relaxed)).sum()
+    }
+
+    /// Blocked queries since [`Metrics::started_at`] (`netronym_queries_total{outcome="blocked"}`).
+    pub fn blocked_total(&self) -> u64 {
+        self.kinds[BLOCKED].load(Ordering::Relaxed)
+    }
+
+    /// When the counters started: this process's start.
+    pub fn started_at(&self) -> jiff::Timestamp {
+        self.started_at
+    }
+
     pub fn record(
         &self,
         kind: Kind,
@@ -493,6 +513,28 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn totals_match_the_exposition() {
+        assert_eq!(KINDS[BLOCKED], Kind::Blocked);
+        let m = Metrics::default();
+        assert_eq!((m.queries_total(), m.blocked_total()), (0, 0));
+        m.record(Kind::Blocked, Some(Rcode::NOERROR), "udp", Rtype::A, 300);
+        m.record(Kind::Recursive, Some(Rcode::NOERROR), "udp", Rtype::A, 300);
+        m.record(Kind::Dropped, None, "udp", Rtype::A, 300);
+        assert_eq!((m.queries_total(), m.blocked_total()), (3, 1));
+        let text = m.render(&Gauges::default());
+        let parsed: Vec<u64> = text
+            .lines()
+            .filter(|l| l.starts_with("netronym_queries_total{"))
+            .map(|l| l.rsplit(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(parsed.iter().sum::<u64>(), 3);
+        assert!(
+            text.lines()
+                .any(|l| l == "netronym_queries_total{outcome=\"blocked\"} 1")
+        );
+    }
 
     #[test]
     fn exposition() {

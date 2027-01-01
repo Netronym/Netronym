@@ -25,6 +25,9 @@ pub struct QueryMeta {
     pub cached: bool,
     pub client: Option<String>,
     pub group: Option<String>,
+    /// The ids of `client` and `group`.
+    pub client_id: Option<Arc<str>>,
+    pub group_id: Option<Arc<str>>,
     pub log: Option<bool>,
     pub count: Option<bool>,
     /// The server that answered a recursive query.
@@ -323,30 +326,35 @@ impl Pipeline {
         }
         let meta = taken();
         let client = netronym_proto::net::canonical_ip(ctx.remote.ip());
-        let (client_name, group, log, count) = match (&meta.log, self.filters.get()) {
-            (Some(_), _) | (_, None) => (
-                meta.client.clone(),
-                meta.group.clone(),
-                meta.log.unwrap_or(true),
-                meta.count.unwrap_or(true),
-            ),
-            (None, Some(f)) => {
-                let filtering = f.current();
-                let (mac, name) = self.client_extras(client, &filtering);
-                let eff = filtering.identify(&netronym_filter::ClientInfo {
-                    ip: Some(client),
-                    client_id: ctx.client_id.as_ref().map(ClientId::as_str),
-                    mac: mac.as_ref().map(crate::clients::Mac::as_slice),
-                    name: name.as_deref(),
-                });
-                (
-                    eff.client.clone(),
-                    eff.group.clone(),
-                    eff.query_log,
-                    eff.statistics,
-                )
-            }
-        };
+        let (client_name, group, client_id, group_id, log, count) =
+            match (&meta.log, self.filters.get()) {
+                (Some(_), _) | (_, None) => (
+                    meta.client.clone(),
+                    meta.group.clone(),
+                    meta.client_id.clone(),
+                    meta.group_id.clone(),
+                    meta.log.unwrap_or(true),
+                    meta.count.unwrap_or(true),
+                ),
+                (None, Some(f)) => {
+                    let filtering = f.current();
+                    let (mac, name) = self.client_extras(client, &filtering);
+                    let eff = filtering.identify(&netronym_filter::ClientInfo {
+                        ip: Some(client),
+                        client_id: ctx.client_id.as_ref().map(ClientId::as_str),
+                        mac: mac.as_ref().map(crate::clients::Mac::as_slice),
+                        name: name.as_deref(),
+                    });
+                    (
+                        eff.client.clone(),
+                        eff.group.clone(),
+                        eff.client_id.clone(),
+                        eff.group_id.clone(),
+                        eff.query_log,
+                        eff.statistics,
+                    )
+                }
+            };
         // Clients that are not configured are named by what is learned at run time.
         let client_name = client_name.or_else(|| {
             let filtering = self.filters.get().map(|f| f.current());
@@ -377,6 +385,8 @@ impl Pipeline {
             client,
             client_name,
             group,
+            client_id,
+            group_id,
             protocol: protocol_name(ctx.protocol).into(),
             qname,
             qtype: q.qtype.to_string(),

@@ -24,7 +24,7 @@ use tokio::net::UdpSocket;
 use super::ClientDirectory;
 
 pub const PORT: u16 = 5353;
-const GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+pub(crate) const GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
 /// The most addresses remembered.
 pub const MAX_NAMES: usize = 4096;
@@ -79,6 +79,10 @@ pub(super) fn announced(msg: &[u8], from: IpAddr) -> Announced {
             .take(63)
             .collect();
         if name.is_empty() {
+            continue;
+        }
+        // Our own advertisement (heard through multicast loop) is not a device's name.
+        if crate::mdnsadvertise::own_host_label().is_some_and(|l| l.eq_ignore_ascii_case(&name)) {
             continue;
         }
         if r.ttl == 0 {
@@ -497,6 +501,32 @@ mod tests {
         let mut heard = Heard::default();
         assert!(!heard.hear(&r, ip("192.168.1.99"), Instant::now()));
         assert!(heard.snapshot().is_empty());
+    }
+
+    #[test]
+    fn our_own_advertisement_is_not_a_device_name() {
+        crate::mdnsadvertise::remember_host_label("netronym-0badc0de");
+        let host = |label: &str| {
+            format!("{label}.local.")
+                .parse::<Name>()
+                .unwrap()
+                .as_wire()
+                .to_vec()
+        };
+        let packet = |label: &str| {
+            let mut m = vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+            m.extend(host(label));
+            m.extend([0, 1, 0x80, 1, 0, 0, 0, 120, 0, 4, 192, 168, 1, 44]);
+            m
+        };
+        assert_eq!(
+            announced(&packet("other-device"), ip("192.168.1.44")).names,
+            [(ip("192.168.1.44"), "other-device.local".to_string())]
+        );
+        assert_eq!(
+            announced(&packet("Netronym-0BADC0DE"), ip("192.168.1.44")),
+            Announced::default()
+        );
     }
 
     #[test]

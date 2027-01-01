@@ -277,3 +277,85 @@ pub fn self_signed(dir: &Path, names: &[String]) -> Result<(PathBuf, PathBuf), S
     tracing::warn!(certificate = %cert.display(), "generated a self-signed certificate for the web service; browsers will warn until it is replaced");
     Ok((cert, key))
 }
+
+/// The mDNS advertisement of the web service, kept in step with the cluster (a node that joins
+/// or leaves one changes its TXT records) by a task that looks every minute.
+pub struct Advertising {
+    advertiser: netronym_server::mdnsadvertise::Advertiser,
+    watch: tokio::task::JoinHandle<()>,
+}
+
+impl Advertising {
+    /// Withdraws the advertisement.
+    pub async fn shutdown(self) {
+        self.watch.abort();
+        self.advertiser.shutdown().await;
+    }
+}
+
+/// What to advertise now: the port of the first HTTPS listener, else of the first HTTP one, with
+/// every listener of that scheme on that port; none when there is no listener.
+fn advertisement(
+    state: &crate::ApiState,
+    http: &netronym_server::config::HttpConfig,
+    data_dir: &Path,
+    domain: &str,
+) -> Option<netronym_server::mdnsadvertise::Advertisement> {
+    let (listeners, scheme) = if http.https_listen.is_empty() {
+        (&http.listen, "http")
+    } else {
+        (&http.https_listen, "https")
+    };
+    let port = listeners.first()?.port();
+    let name = netronym_server::system::HostInfo::read(data_dir)
+        .hostname
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| domain.to_string());
+    Some(netronym_server::mdnsadvertise::Advertisement {
+        instance_id: state.instance_id.clone(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        path: format!("{}/api/v1", state.policy.base_path),
+        scheme,
+        port,
+        listen_ips: listeners
+            .iter()
+            .filter(|a| a.port() == port)
+            .map(SocketAddr::ip)
+            .collect(),
+        name,
+        cluster_id: state.cluster.state().map(|c| c.id()),
+    })
+}
+
+/// Starts advertising the web service over mDNS when `[http] mdns_advertise` is on and there is
+/// a web listener. `domain` names the server when the host has no name.
+pub fn advertise(
+    state: &Arc<crate::ApiState>,
+    http: &netronym_server::config::HttpConfig,
+    data_dir: &Path,
+    domain: &str,
+) -> Option<Advertising> {
+    if !http.mdns_advertise {
+        return None;
+    }
+    let first = advertisement(state, http, data_dir, domain)?;
+    let advertiser = netronym_server::mdnsadvertise::Advertiser::spawn(first);
+    let (state, http, data_dir, domain, a) = (
+        state.clone(),
+        http.clone(),
+        data_dir.to_path_buf(),
+        domain.to_string(),
+        advertiser.updater(),
+    );
+    let watch = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if let Some(ad) = advertisement(&state, &http, &data_dir, &domain) {
+                a.update(ad);
+            }
+        }
+    });
+    Some(Advertising { advertiser, watch })
+}

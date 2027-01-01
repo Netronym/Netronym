@@ -14,6 +14,8 @@
 #  11. A removes B: B leaves by itself. B joins again.
 #  12. A goes down: B's promotion needs force, then B is the primary and C follows it.
 #  13. B goes down: C's leave needs force.
+# Also: another node's /system, /filtering, /messages and update status (?node=), and putting an
+# address a node has seen into a group through that node.
 # Needs podman, curl, jq and dig on the host.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -204,6 +206,35 @@ C=$(body_of "$R" | jq -r .cursor)
 R=$(api a GET "/querylog?node=cluster&name=dash-&limit=1&cursor=$C")
 check "the next page comes from the other node" [ "$(body_of "$R" | jq -r '.entries[0].node')" != "$(body_of "$(api a GET "/querylog?node=cluster&name=dash-&limit=1")" | jq -r '.entries[0].node')" ]
 check "every node answered" [ "$(body_of "$R" | jq '.unreachable_nodes // [] | length')" = 0 ]
+
+echo "== 8b2. per-node views of /system, /filtering, /messages and /system/update"
+R=$(api a GET "/system?node=$B_NAME")
+check "B's /system through A" [ "$(status_of "$R")" = 200 ]
+check "B's version and its lifetime counters" [ "$(body_of "$R" | jq '(.version | length > 0) and .queries_total >= 1 and (.counters_since | length > 0)')" = true ]
+R=$(api a GET "/filtering?node=$B_NAME")
+check "B's /filtering through A has a revision" [ "$(body_of "$R" | jq 'has("revision")')" = true ]
+R=$(api a GET "/system?node=cluster")
+check "/system refuses node=cluster" [ "$(status_of "$R")" = 400 ]
+R=$(api a GET "/messages?node=cluster")
+check "the merged messages are a list" [ "$(body_of "$R" | jq -r type)" = array ]
+check "each message names its node" [ "$(body_of "$R" | jq 'all(.[]; (.node | length) > 0)')" = true ]
+R=$(api a GET "/system/update?node=$B_NAME")
+check "B's update status through A" [ "$(status_of "$R")" = 200 ]
+R=$(api a POST "/system/update/check?node=$B_NAME")
+check "B's update check through A" bash -c '[ "$1" = 200 ] || [ "$1" = 502 ]' _ "$(status_of "$R")"
+
+echo "== 8b3. assigning a seen address to a group through B"
+R=$(api b POST /filtering/groups '{"name":"labgroup"}')
+check "group created through B" [ "$(status_of "$R")" = 201 ]
+SEEN=$(body_of "$(api b GET /filtering/runtime-clients)" | jq -r '[.[] | select(.queries > 0)] | .[0].ip')
+check "B has seen an address" bash -c '[ -n "$1" ] && [ "$1" != null ]' _ "$SEEN"
+R=$(api b POST "/filtering/runtime-clients/$SEEN/assign" '{"group":"labgroup"}')
+check "the address is assigned through B" [ "$(status_of "$R")" = 201 ]
+check "the client has the group" [ "$(body_of "$R" | jq -r .group)" = labgroup ]
+R=$(api a GET /filtering/clients)
+check "A has the client" [ "$(body_of "$R" | jq --arg ip "$SEEN" '[.[] | select(.ids | index($ip))] | length')" = 1 ]
+R=$(api b GET /filtering/clients)
+check "B shows it at once" [ "$(body_of "$R" | jq --arg ip "$SEEN" '[.[] | select(.ids | index($ip))] | length')" = 1 ]
 
 echo "== 8c. changing the heartbeat interval and a node's addresses"
 R=$(api b PATCH /cluster '{"heartbeat_interval_secs":10}')

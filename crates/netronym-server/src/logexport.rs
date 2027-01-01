@@ -894,6 +894,8 @@ mod tests {
             client: "192.0.2.1".parse().unwrap(),
             client_name: Some("Tablet".into()),
             group: None,
+            client_id: None,
+            group_id: None,
             protocol: "udp".into(),
             qname: format!("n{n}.example"),
             qtype: "A".into(),

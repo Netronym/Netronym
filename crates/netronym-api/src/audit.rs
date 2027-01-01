@@ -268,6 +268,13 @@ const RULES: &[(&str, &str, &str, Rule, bool)] = &[
         Record,
         false,
     ),
+    (
+        "POST",
+        "/filtering/runtime-clients/{ip}/assign",
+        "filtering.runtime_clients.assign",
+        IfChanged,
+        false,
+    ),
     ("POST", "/filtering/preview", "", IfChanged, false),
     ("POST", "/zones", "zones.create", RecordBody, false),
     ("PATCH", "/zones/{zone}", "zones.update", Record, false),
@@ -647,7 +654,7 @@ const RULES: &[(&str, &str, &str, Rule, bool)] = &[
         "/system/update/check",
         "system.update_check",
         IfChanged,
-        false,
+        true,
     ),
     (
         "POST",
@@ -1066,7 +1073,8 @@ mod tests {
             aware,
             [
                 ("POST", "/anomalies/acknowledge"),
-                ("POST", "/anomalies/relearn")
+                ("POST", "/anomalies/relearn"),
+                ("POST", "/system/update/check")
             ]
         );
         assert_eq!(find("PATCH", "/settings").map(|r| r.2), Some(false));

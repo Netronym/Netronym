@@ -4,7 +4,9 @@
 //! user's permissions. The secondary syncs before answering, so the change shows at once.
 //!
 //! Forwarded: changes under `/filtering` (but not clearing this node's over-blocking
-//! suspects, previews or device recognition, which use this node's query log and tables), `/admin/users`, `/admin/roles`,
+//! suspects, previews, device recognition or assigning a seen address to a group, which use this
+//! node's query log and tables; the assignment itself is made through this API and so reaches
+//! the primary), `/admin/users`, `/admin/roles`,
 //! `/anomalies/mutes`, `PUT /zone-aliases`, `PUT /dnsbl` (the files stay each node's own), the
 //! account's password, two-factor and API tokens, deleting API tokens, the shared keys of
 //! `PATCH /settings` (the rest applies here), new primary and forwarder zones and changes to
@@ -74,7 +76,8 @@ fn is_shared_path(method: &Method, path: &str) -> bool {
         && !matches!(
             path,
             "/filtering/suspects" | "/filtering/preview" | "/filtering/runtime-clients/identify"
-        ))
+        )
+        && !(path.starts_with("/filtering/runtime-clients/") && path.ends_with("/assign")))
         || under("/admin/users")
         || under("/admin/roles")
         || under("/anomalies/mutes")
@@ -131,7 +134,7 @@ fn classify(state: &ApiState, cs: &ClusterState, method: &Method, path: &str) ->
     Kind::Local
 }
 
-fn reply_response(r: client::Reply) -> Response {
+pub(crate) fn reply_response(r: client::Reply) -> Response {
     let mut resp = Response::new(Body::from(r.body));
     *resp.status_mut() = StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY);
     if let Some(ct) = r
@@ -431,6 +434,12 @@ mod tests {
             (Method::DELETE, "/filtering/suspects", false),
             (Method::POST, "/filtering/preview", false),
             (Method::POST, "/filtering/runtime-clients/identify", false),
+            (
+                Method::POST,
+                "/filtering/runtime-clients/192.0.2.5/assign",
+                false,
+            ),
+            (Method::POST, "/filtering/clients", true),
         ] {
             assert_eq!(is_shared_path(&m, p), shared, "{m} {p}");
         }

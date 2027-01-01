@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
+import { askDns } from "./helpers";
 
 const PASSWORD = "long enough password";
 
@@ -110,6 +111,21 @@ test("rewrites, groups and clients", async ({ page }) => {
   await page.getByRole("button", { name: "Save" }).click();
   await expect(main.getByRole("cell", { name: "Tablet", exact: true })).toBeVisible();
   await expect(main.getByRole("heading", { name: "Seen on the network" })).toBeVisible();
+
+  // A saved client shows its stable id, and a rename keeps it.
+  const dialog = page.getByRole("dialog");
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  await main.getByRole("button", { name: "Edit" }).first().click();
+  await expect(dialog.getByTestId("object-id")).toHaveText(uuid);
+  const clientId = await dialog.getByTestId("object-id").innerText();
+  await dialog.getByRole("textbox", { name: /^Name/ }).fill("Tablet B");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(main.getByRole("cell", { name: "Tablet B", exact: true })).toBeVisible();
+  await main.getByRole("button", { name: "Edit" }).first().click();
+  await expect(dialog.getByTestId("object-id")).toHaveText(clientId);
+  await dialog.getByRole("textbox", { name: /^Name/ }).fill("Tablet");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(main.getByRole("cell", { name: "Tablet", exact: true })).toBeVisible();
 
   // The group's rule applies to the client; others are not filtered.
   await page.getByRole("link", { name: "Check a name" }).click();
@@ -448,6 +464,46 @@ test("show queries links open the filtered query log", async ({ page }) => {
 
   expect((await page.request.delete(`${api}/clients/${encodeURIComponent("e2e Loopback")}`)).status()).toBe(204);
   expect((await page.request.delete(`${api}/groups/e2e-links`)).status()).toBe(204);
+});
+
+test("a client's queries of the last day are counted", async ({ page }) => {
+  await login(page);
+  const api = "/api/v1/filtering";
+  expect((await page.request.post(`${api}/clients`, { data: { name: "e2e Counted", ids: ["127.0.0.1"] } })).status()).toBe(201);
+  await askDns(["nas.home.arpa", "nas.home.arpa"]);
+  const main = page.getByRole("main");
+  await expect
+    .poll(
+      async () => {
+        await page.goto("/filtering/clients");
+        const row = main.getByRole("row").filter({ hasText: "e2e Counted" });
+        return Number.parseInt((await row.getByTestId("client-queries").textContent({ timeout: 5000 }).catch(() => "0")) ?? "0", 10);
+      },
+      { timeout: 25_000, intervals: [1000, 2000, 3000] },
+    )
+    .toBeGreaterThan(0);
+  expect((await page.request.delete(`${api}/clients/${encodeURIComponent("e2e Counted")}`)).status()).toBe(204);
+});
+
+test("a seen address can be put in a group", async ({ page }) => {
+  await login(page);
+  const api = "/api/v1/filtering";
+  expect((await page.request.post(`${api}/groups`, { data: { name: "Lab" } })).status()).toBe(201);
+  await askDns(["nas.home.arpa"]);
+  await page.getByRole("link", { name: "Clients" }).click();
+  const main = page.getByRole("main");
+  const seen = main.getByRole("table", { name: "Seen on the network" });
+  await seen.getByRole("button", { name: "Assign 127.0.0.1 to a group" }).click();
+  await page.getByRole("menuitem", { name: "Lab" }).click();
+  await expect(page.getByText(/is now in Lab/)).toBeVisible();
+  const row = main.getByRole("row").filter({ hasText: "127.0.0.1" }).first();
+  await expect(row.getByText("Lab", { exact: true })).toBeVisible();
+  const clients = (await (await page.request.get(`${api}/clients`)).json()) as { name: string; group?: string; ids: string[] }[];
+  const made = clients.find((c) => c.ids.includes("127.0.0.1"));
+  expect(made?.group).toBe("Lab");
+  // Later tests rely on 127.0.0.1 being unconfigured.
+  expect((await page.request.delete(`${api}/clients/${encodeURIComponent(made?.name ?? "")}`)).status()).toBe(204);
+  expect((await page.request.delete(`${api}/groups/Lab`)).status()).toBe(204);
 });
 
 test("a trial list counts what it would block and can be enforced", async ({ page }) => {

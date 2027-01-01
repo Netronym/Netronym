@@ -46,6 +46,7 @@ Pi-hole installations.
   - a preview of any filtering change against the last hours of real queries: what would be newly blocked, newly allowed or answered differently, by name and client;
   - blocked services (from the same catalog) with pause schedules, and safe search;
   - timed pauses for everyone, a group or a client (they survive restarts and apply cluster-wide);
+  - stable ids on clients and groups, and per-client and per-group query counts, for integrations;
   - DNS64, rebinding protection, AAAA filtering and a block page.
 - **Technitium-compatible built-in record types** (failover with health checks, geo, weighted
   round robin, DNSBL, wild IP and others), always on; health checks and GeoIP are under Settings,
@@ -62,6 +63,7 @@ Pi-hole installations.
   - users, roles, per-zone access lists, two-factor login, single sign-on (OpenID Connect),
     LDAP and API tokens;
   - an MCP server for AI assistants ([docs/MCP.md](docs/MCP.md));
+  - Home Assistant discovery over mDNS (`_netronym._tcp`), lifetime query counters on `GET /api/v1/system`, and per-node views of a cluster (`?node=`);
   - backup, restore and import (from Technitium, AdGuard Home and Pi-hole), choosing the
     sections each time, all from the web UI.
 - **Performance:** over 100,000 queries per second on four cores, about twice Technitium DNS

@@ -127,6 +127,8 @@ impl Pipeline {
         super::meta::note(|m| {
             m.client = eff.client.clone();
             m.group = eff.group.clone();
+            m.client_id = eff.client_id.clone();
+            m.group_id = eff.group_id.clone();
             m.log = Some(eff.query_log);
             m.count = Some(eff.statistics);
         });

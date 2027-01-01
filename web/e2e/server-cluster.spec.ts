@@ -39,6 +39,16 @@ test("cluster: join errors, create, see the node and catalog, delete", async ({ 
 
   await expect(main.getByRole("button", { name: "Remove" })).toHaveCount(0);
 
+  // The dashboard's node select also covers the alerts and the system card.
+  await page.getByRole("link", { name: "Dashboard" }).click();
+  // The node list was cached as empty before the cluster existed.
+  await page.reload();
+  await page.getByRole("combobox", { name: "Node" }).click();
+  await page.getByRole("option", { name: "Whole cluster" }).click();
+  await expect(page.getByTestId("system-this-node")).toBeVisible();
+  await expect(page.getByTestId("version-line")).toBeVisible();
+  await page.getByRole("link", { name: "Cluster" }).click();
+
   // The catalog and cluster zones are listed with the zones.
   await main.getByRole("link", { name: "cluster-catalog.nodes.internal." }).click();
   await expect(page.getByRole("heading", { name: "cluster-catalog.nodes.internal." })).toBeVisible();

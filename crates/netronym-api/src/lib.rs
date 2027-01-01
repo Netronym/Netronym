@@ -13,6 +13,7 @@ pub mod error;
 mod etag;
 mod jsonpatch;
 pub mod listen;
+mod loopback;
 mod mcp;
 pub mod notifywatch;
 pub mod oui;
@@ -126,11 +127,7 @@ pub const CLI_USER_HEADER: &str = "x-netronym-cli-user";
 pub const INSTANCE_ID_FILE: &str = "instance-id";
 
 fn is_uuid(s: &str) -> bool {
-    s.len() == 36
-        && s.char_indices().all(|(i, c)| match i {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
-        })
+    netronym_filter::is_object_id(&s.to_ascii_lowercase())
 }
 
 /// This installation's id: a random UUID generated on first start and kept in

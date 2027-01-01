@@ -183,6 +183,10 @@ pub struct Effective {
     pub client: Option<String>,
     /// The group's name.
     pub group: Option<String>,
+    /// The persistent client's id; none before ids are assigned.
+    pub client_id: Option<Arc<str>>,
+    /// The group's id; none before ids are assigned.
+    pub group_id: Option<Arc<str>>,
     pub filtering: bool,
     pub tags: Vec<String>,
     pub safe_search: SafeSearch,
@@ -411,8 +415,8 @@ impl Filtering {
             .collect();
         let services = crate::services::catalog();
         let resolve = |levels: &[(&Policy, ListId)],
-                       client: Option<&str>,
-                       group: Option<&str>,
+                       client: Option<(&str, &str)>,
+                       group: Option<(&str, &str)>,
                        tags: Vec<String>| {
             resolve(
                 levels,
@@ -438,7 +442,7 @@ impl Filtering {
                 (&config.global, global_id),
             ];
             groups.push(
-                resolve(&levels, None, Some(&g.name), tags)
+                resolve(&levels, None, Some((&g.name, &g.id)), tags)
                     .map_err(|e| format!("group {:?}: {e}", g.name))?,
             );
         }
@@ -455,8 +459,8 @@ impl Filtering {
                 ];
                 resolve(
                     &levels,
-                    Some(&c.name),
-                    Some(&g.name),
+                    Some((&c.name, &c.id)),
+                    Some((&g.name, &g.id)),
                     merged_tags(&[&g.tags, &c.tags])?,
                 )
             };
@@ -472,7 +476,7 @@ impl Filtering {
                 None => (
                     resolve(
                         &[own, (&config.global, global_id)],
-                        Some(&c.name),
+                        Some((&c.name, &c.id)),
                         None,
                         merged_tags(&[&c.tags])?,
                     ),
@@ -1101,8 +1105,8 @@ struct ListSetup<'a> {
 /// Resolves `levels` (most specific first, each with its custom rules' list id).
 fn resolve(
     levels: &[(&Policy, ListId)],
-    client: Option<&str>,
-    group: Option<&str>,
+    client: Option<(&str, &str)>,
+    group: Option<(&str, &str)>,
     tags: Vec<String>,
     set: &ListSetup<'_>,
 ) -> Result<Effective, String> {
@@ -1153,8 +1157,10 @@ fn resolve(
         .filter_map(|id| set.services.get(id).cloned())
         .collect();
     Ok(Effective {
-        client: client.map(String::from),
-        group: group.map(String::from),
+        client: client.map(|(n, _)| n.to_string()),
+        group: group.map(|(n, _)| n.to_string()),
+        client_id: client.and_then(|(_, id)| (!id.is_empty()).then(|| Arc::from(id))),
+        group_id: group.and_then(|(_, id)| (!id.is_empty()).then(|| Arc::from(id))),
         filtering: first(levels, |p| p.filtering.as_ref()).unwrap_or(true),
         tags,
         safe_search: first(levels, |p| p.safe_search.as_ref()).unwrap_or_default(),

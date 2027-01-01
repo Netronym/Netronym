@@ -20,6 +20,7 @@ crates/netronym-api/src/etag.rs	original
 crates/netronym-api/src/jsonpatch.rs	original
 crates/netronym-api/src/lib.rs	original
 crates/netronym-api/src/listen.rs	original
+crates/netronym-api/src/loopback.rs	original
 crates/netronym-api/src/mcp.rs	original
 crates/netronym-api/src/notifywatch.rs	original
 crates/netronym-api/src/oui.rs	original
@@ -265,6 +266,7 @@ crates/netronym-server/src/listhealth/tests.rs	original
 crates/netronym-server/src/localroot.rs	original
 crates/netronym-server/src/logexport.rs	derived:technitium	2025 Zafer Balkan <zafer@zaferbalkan.com>
 crates/netronym-server/src/logring.rs	original
+crates/netronym-server/src/mdnsadvertise.rs	original
 crates/netronym-server/src/metrics.rs	original
 crates/netronym-server/src/nameservers.rs	derived:technitium
 crates/netronym-server/src/notifications.rs	original

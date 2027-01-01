@@ -98,6 +98,50 @@ fn decide(f: &Filtering, ip: &str, client_id: Option<&str>, host: &str, qtype: R
 }
 
 #[test]
+fn identification_reports_the_ids_of_the_client_and_the_group() {
+    let config: FilteringConfig = toml::from_str(
+        r#"
+[[group]]
+id = "11111111-2222-4333-8444-000000000001"
+name = "kids"
+networks = ["192.168.50.0/24"]
+
+[[client]]
+id = "11111111-2222-4333-8444-000000000002"
+name = "Tab"
+ids = ["192.168.50.7"]
+group = "kids"
+
+[[client]]
+name = "Loose"
+ids = ["192.168.1.2"]
+"#,
+    )
+    .unwrap();
+    let f = Filtering::new(&config, &[], HostsTable::default()).unwrap();
+    let who = |ip: &str| {
+        let e = f.identify(&ClientInfo {
+            ip: Some(ip.parse().unwrap()),
+            ..ClientInfo::default()
+        });
+        (e.client_id.as_deref(), e.group_id.as_deref())
+    };
+    assert_eq!(
+        who("192.168.50.7"),
+        (
+            Some("11111111-2222-4333-8444-000000000002"),
+            Some("11111111-2222-4333-8444-000000000001")
+        )
+    );
+    assert_eq!(
+        who("192.168.50.9"),
+        (None, Some("11111111-2222-4333-8444-000000000001"))
+    );
+    assert_eq!(who("192.168.1.2"), (None, None), "no ids assigned yet");
+    assert_eq!(who("10.9.9.9"), (None, None), "the global level has none");
+}
+
+#[test]
 fn identification_and_inheritance() {
     let f = filtering();
     let who = |ip: &str, id: Option<&str>, mac: Option<&[u8]>| {

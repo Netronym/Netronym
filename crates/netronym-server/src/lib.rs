@@ -23,6 +23,7 @@ pub mod listhealth;
 pub mod localroot;
 pub mod logexport;
 pub mod logring;
+pub mod mdnsadvertise;
 pub mod metrics;
 pub mod nameservers;
 pub mod notifications;

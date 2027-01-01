@@ -23,7 +23,7 @@ token*. To let it change filtering too, give the role Modify on Filtering.
 
 | Tool | Needs | What it does |
 | --- | --- | --- |
-| `server_status` | Dashboard View | Version, uptime, listeners, protection state, alerts. |
+| `server_status` | Dashboard View | Version, uptime, listeners, lifetime query counters, protection state, alerts (`node`: another node's status; `cluster`: this node's status with every node's alerts). |
 | `get_statistics` | Dashboard View | Counters, series and top lists (`span`, `limit`, `node`). |
 | `get_upstream_health` | Dashboard View | Per-upstream latency percentiles, error and timeout rates, circuit breaker state and share of traffic over the last 10 minutes, with DNSSEC verdicts, EDE codes and answer checks (`node`). |
 | `get_operations_status` | Settings View | This node's probes of its own listeners, its certificates with expiry and the watchdog (checks, restarts, newest dump). |

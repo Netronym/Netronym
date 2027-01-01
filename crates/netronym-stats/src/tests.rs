@@ -6,6 +6,8 @@ fn entry(t: i64, client: &str, qname: &str, kind: Kind) -> Entry {
         client: client.parse().unwrap(),
         client_name: None,
         group: None,
+        client_id: None,
+        group_id: None,
         protocol: "udp".into(),
         qname: qname.into(),
         qtype: "A".into(),
@@ -1541,4 +1543,46 @@ fn client_bins_bins_and_truncates() {
             .any(|p| p.contains("queries_client") && p.contains("client=? AND id>?")),
         "{plan:?}"
     );
+}
+
+#[test]
+fn counts_by_client_and_group_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    let earlier = floor(now, HOUR_MS) - HOUR_MS / 2;
+    let who = |t, kind, client: Option<&str>, group: Option<&str>| Entry {
+        client_id: client.map(Arc::from),
+        group_id: group.map(Arc::from),
+        ..entry(t, "192.0.2.1", "a.test", kind)
+    };
+    s.record(who(earlier, Kind::Blocked, Some("c1"), Some("g1")));
+    s.record(who(earlier + 1, Kind::Recursive, Some("c1"), Some("g1")));
+    s.record(who(now - 2, Kind::Recursive, None, Some("g1")));
+    s.record(who(now - 1, Kind::Blocked, Some("c2"), None));
+    s.flush();
+
+    let c = s.span_counts(Span::Day).unwrap();
+    let get = |t: &Tally, k: &str| t.get(k).copied().unwrap_or(0);
+    assert_eq!(get(&c.client_ids, "c1"), 2);
+    assert_eq!(get(&c.blocked_client_ids, "c1"), 1);
+    assert_eq!(get(&c.client_ids, "c2"), 1);
+    assert_eq!(get(&c.group_ids, "g1"), 3);
+    assert_eq!(get(&c.blocked_group_ids, "g1"), 1);
+    assert_eq!(get(&c.blocked_group_ids, "g2"), 0);
+
+    let (between, since, until) = s.counts_between(earlier, now).unwrap();
+    assert_eq!(get(&between.group_ids, "g1"), 3);
+    assert!(since <= earlier && until > now);
+    assert!(s.counts_between(now, earlier).is_err());
+
+    // Hours saved before the fields existed still parse.
+    let old: Counts = serde_json::from_str(r#"{"total": 3, "clients": {"a": 3}}"#).unwrap();
+    assert_eq!((old.total, old.client_ids.len()), (3, 0));
+    let mut merged = Counts::default();
+    merged.merge(&c);
+    merged.merge(&c);
+    assert_eq!(get(&merged.group_ids, "g1"), 6);
+    let round: Counts = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(get(&round.client_ids, "c1"), 2);
 }

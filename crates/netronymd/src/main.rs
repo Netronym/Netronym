@@ -600,6 +600,11 @@ fn main() -> ExitCode {
                 None
             }
         };
+        match reloader.assign_missing_ids() {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(n, "gave clients and groups their ids"),
+            Err(e) => tracing::warn!(error = %e, "ids not assigned"),
+        }
         let probes = netronym_server::probes::ProbeService::new();
         let api_server = netronym_api::Server {
             pipeline: pipeline.clone(),
@@ -706,7 +711,15 @@ fn main() -> ExitCode {
             let _cluster_sync = netronym_api::clustersync::spawn(state.clone());
             state.cluster.wake();
             match netronym_api::serve(state.clone(), &listeners).await {
-                Ok(r) => Some((r, state, saver, _web_cert_watcher)),
+                Ok(r) => {
+                    let mdns = netronym_api::listen::advertise(
+                        &state,
+                        &config.http,
+                        &config.data_dir,
+                        &config.server_domain().to_string(),
+                    );
+                    Some((r, state, saver, _web_cert_watcher, mdns))
+                }
                 Err(e) => return fail(&format!("web service: {e}")),
             }
         };
@@ -746,7 +759,10 @@ fn main() -> ExitCode {
         if let Some(d) = dhcp {
             d.shutdown();
         }
-        if let Some((web, state, saver, cert_watcher)) = web {
+        if let Some((web, state, saver, cert_watcher, mdns)) = web {
+            if let Some(m) = mdns {
+                m.shutdown().await;
+            }
             state.close_streams();
             web.shutdown().await;
             saver.abort();

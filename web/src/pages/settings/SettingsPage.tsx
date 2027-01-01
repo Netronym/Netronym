@@ -85,6 +85,7 @@ const SECTIONS: { id: string; title: string; fields: Field[] }[] = [
       { path: ["http", "frame_ancestors"], label: "Pages that may embed the UI", kind: "list", sort: true, placeholder: "https://homeassistant.lan:8123" },
       { path: ["http", "login_attempts"], label: "Failed logins before a block", kind: "number", placeholder: "5" },
       { path: ["http", "login_block_secs"], label: "Block time (s)", kind: "number", placeholder: "300" },
+      { path: ["http", "mdns_advertise"], label: "Advertise over mDNS", kind: "bool", description: "Lets Home Assistant and other tools find this server (_netronym._tcp); on by default, restart needed" },
       { path: ["http", "headers"], label: "Extra response headers", kind: "json", placeholder: '{ "Strict-Transport-Security": "max-age=31536000" }' },
     ],
   },

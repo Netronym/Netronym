@@ -499,6 +499,20 @@ async fn read_only_users_and_no_server() {
     let r = viewer
         .send(
             common::ADDR,
+            "POST",
+            "/filtering/runtime-clients/192.0.2.5/assign",
+            Some(&token),
+            Some(json!({"group": "x"})),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "assigning needs Filtering Modify"
+    );
+    let r = viewer
+        .send(
+            common::ADDR,
             "GET",
             "/filtering/services",
             Some(&token),
@@ -771,8 +785,14 @@ async fn runtime_clients_and_mac_checks() {
             Some("laptop.home.arpa".into()),
         )],
     );
-    let (status, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    let (status, mut body) = e.call("GET", "/filtering/runtime-clients", None).await;
     assert_eq!(status, StatusCode::OK);
+    let (_, phone) = e.call("GET", "/filtering/clients/Phone", None).await;
+    assert_eq!(body[0]["client_id"], phone["id"]);
+    for row in body.as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("client_id");
+        row.as_object_mut().unwrap().remove("group_id");
+    }
     assert_eq!(
         body,
         json!([
@@ -1922,6 +1942,8 @@ fn logged(
         client: client.parse().unwrap(),
         client_name: None,
         group: None,
+        client_id: None,
+        group_id: None,
         protocol: "udp".into(),
         qname: qname.into(),
         qtype: "A".into(),
@@ -2207,4 +2229,239 @@ async fn filtering_preview_reads_the_query_log_so_it_needs_that_permission() {
         )
         .await;
     assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clients_and_groups_have_stable_ids() {
+    let e = Env::new(CONFIG).await;
+    let is_id = |v: &Value| netronym_filter::is_object_id(v.as_str().unwrap_or_default());
+
+    // Clients: the server makes the id; a body's id is ignored everywhere.
+    let r = e
+        .call_with(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"id": "not-mine", "name": "Tab", "ids": ["192.0.2.50"]})),
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    assert!(r.headers.contains_key("etag"));
+    let id = r.body["id"].clone();
+    assert!(is_id(&id), "{id}");
+    assert!(e.file().contains(&format!("id = {id}")));
+    let (status, got) = e
+        .call(
+            "GET",
+            &format!("/filtering/clients/{}", id.as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!((status, &got["name"]), (StatusCode::OK, &json!("Tab")));
+
+    let other = "11111111-2222-4333-8444-555555555555";
+    let (status, put) = e
+        .call(
+            "PUT",
+            "/filtering/clients/Tab",
+            Some(json!({"id": other, "name": "Tab", "ids": ["192.0.2.50"], "comment": "x"})),
+        )
+        .await;
+    assert_eq!((status, &put["id"]), (StatusCode::OK, &id), "{put}");
+    let (status, patch) = e
+        .call(
+            "PATCH",
+            "/filtering/clients/Tab",
+            Some(json!({"id": other, "comment": "y"})),
+        )
+        .await;
+    assert_eq!((status, &patch["id"]), (StatusCode::OK, &id), "{patch}");
+    let (_, patch) = e
+        .call("PATCH", "/filtering/clients/Tab", Some(json!({"id": null})))
+        .await;
+    assert_eq!(patch["id"], id);
+
+    // A rename keeps the id; the id works as a path, the old name does not.
+    let path = format!("/filtering/clients/{}", id.as_str().unwrap());
+    let (status, put) = e
+        .call(
+            "PUT",
+            &path,
+            Some(json!({"name": "Tablet", "ids": ["192.0.2.50"]})),
+        )
+        .await;
+    assert_eq!((status, &put["id"]), (StatusCode::OK, &id), "{put}");
+    assert_eq!(e.call("GET", &path, None).await.1["name"], "Tablet");
+    let (status, by_name) = e.call("GET", "/filtering/clients/tablet", None).await;
+    assert_eq!((status, &by_name["id"]), (StatusCode::OK, &id));
+    assert_eq!(
+        e.call("GET", "/filtering/clients/Tab", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, paused) = e
+        .call(
+            "POST",
+            &format!("{path}/pause"),
+            Some(json!({"minutes": 5})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert!(paused["paused_until"].is_string());
+    assert_eq!(paused["id"], id);
+
+    // Groups, and clients follow a renamed group.
+    let (status, group) = e
+        .call(
+            "POST",
+            "/filtering/groups",
+            Some(json!({"name": "Kids", "networks": ["192.0.2.0/24"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let gid = group["id"].clone();
+    assert!(is_id(&gid));
+    let gpath = format!("/filtering/groups/{}", gid.as_str().unwrap());
+    e.call("PATCH", &path, Some(json!({"group": "Kids"}))).await;
+    let (status, put) = e
+        .call(
+            "PUT",
+            &gpath,
+            Some(json!({"id": other, "name": "Children", "networks": ["192.0.2.0/24"]})),
+        )
+        .await;
+    assert_eq!((status, &put["id"]), (StatusCode::OK, &gid), "{put}");
+    assert_eq!(e.call("GET", &path, None).await.1["group"], "Children");
+    let (status, paused) = e
+        .call(
+            "POST",
+            &format!("{gpath}/pause"),
+            Some(json!({"minutes": 5})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert!(paused["paused_until"].is_string());
+
+    // A name that looks like an id would make paths ambiguous.
+    for (path, body) in [
+        (
+            "/filtering/clients",
+            json!({"name": other, "ids": ["192.0.2.9"]}),
+        ),
+        ("/filtering/groups", json!({"name": other})),
+    ] {
+        let (status, body) = e.call("POST", path, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    assert_eq!(
+        e.call("DELETE", &path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, body) = e.call("DELETE", &gpath, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(e.call("GET", &gpath, None).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seen_address_can_be_put_in_a_group() {
+    let e = Env::new(CONFIG).await;
+    let assign = |ip: &str, body: Value| {
+        let path = format!("/filtering/runtime-clients/{ip}/assign");
+        let e = &e;
+        async move { e.call_with("POST", &path, Some(body), &[]).await }
+    };
+    let (s, guests) = e
+        .call("POST", "/filtering/groups", Some(json!({"name": "Guests"})))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{guests}");
+    let (_, other) = e
+        .call("POST", "/filtering/groups", Some(json!({"name": "Other"})))
+        .await;
+    for ip in ["192.0.2.77", "192.0.2.78", "192.0.2.79"] {
+        e.query("nas.lan.", netronym_proto::Rtype::A, ip).await;
+    }
+    e.pipeline.stats().unwrap().flush();
+
+    let r = assign("192.0.2.77", json!({"group": "Guests"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    assert!(r.headers.contains_key("etag"));
+    assert_eq!(r.body["group"], "Guests");
+    assert_eq!(r.body["ids"], json!(["192.0.2.77"]));
+    assert!(netronym_filter::is_object_id(
+        r.body["id"].as_str().unwrap()
+    ));
+    let client_id = r.body["id"].clone();
+
+    // Again, by the other group's id: the client that holds the address is updated.
+    let r = assign("192.0.2.77", json!({"group": other["id"]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        (&r.body["id"], &r.body["group"]),
+        (&client_id, &json!("Other"))
+    );
+    let (_, seen) = e.call("GET", "/filtering/runtime-clients", None).await;
+    let row = seen
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ip"] == "192.0.2.77")
+        .unwrap();
+    assert_eq!(
+        (&row["client_id"], &row["group_id"]),
+        (&client_id, &other["id"])
+    );
+
+    // A client that matches only through a network is left alone: the device gets its own.
+    let (s, lan) = e
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "LAN", "ids": ["192.0.2.0/24"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{lan}");
+    let r = assign("192.0.2.78", json!({"group": "Guests", "name": "LAN"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    assert_eq!(r.body["name"], "LAN (2)", "a taken name gets a suffix");
+    let (_, lan_now) = e.call("GET", "/filtering/clients/LAN", None).await;
+    assert_eq!(lan_now, lan);
+
+    for (ip, body, status) in [
+        (
+            "192.0.2.79",
+            json!({"group": "Nobody"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "192.0.2.200",
+            json!({"group": "Guests"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "not-an-ip",
+            json!({"group": "Guests"}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let r = assign(ip, body).await;
+        assert_eq!(r.status, status, "{ip}: {}", r.body);
+    }
+
+    // The change was made as the caller, through the client routes; nothing else is recorded.
+    let (_, log) = e.call("GET", "/audit?limit=50", None).await;
+    let actions: Vec<&str> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["action"].as_str().unwrap())
+        .collect();
+    assert!(actions.contains(&"filtering.clients.create"), "{actions:?}");
+    assert!(!actions.iter().any(|a| a.contains("assign")), "{actions:?}");
+    let create = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["action"] == "filtering.clients.create")
+        .unwrap();
+    assert_eq!(create["actor"]["name"], "admin", "{create}");
 }

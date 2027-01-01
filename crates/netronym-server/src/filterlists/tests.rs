@@ -902,3 +902,42 @@ async fn an_ended_pause_is_announced_as_expired() {
     assert!(service.revision() > before + 1);
     assert_eq!(p.revision, service.revision());
 }
+
+#[test]
+fn ids_are_assigned_where_missing_invalid_or_repeated() {
+    let keep = "0b7c9a52-1d3e-4f60-8a71-5c2d9e8f4b10";
+    let mut s = section(&format!(
+        r#"
+[[filtering.group]]
+id = "{keep}"
+name = "Kids"
+
+[[filtering.group]]
+name = "Guests"
+
+[[filtering.client]]
+id = "x"
+name = "A"
+ids = ["10.0.0.1"]
+
+[[filtering.client]]
+id = "{}"
+name = "B"
+ids = ["10.0.0.2"]
+"#,
+        keep.to_uppercase()
+    ));
+    assert_eq!(assign_ids(&mut s), 3);
+    assert_eq!(s.config.groups[0].id, keep);
+    let all: Vec<&str> = s
+        .config
+        .groups
+        .iter()
+        .map(|g| g.id.as_str())
+        .chain(s.config.clients.iter().map(|c| c.id.as_str()))
+        .collect();
+    assert!(all.iter().all(|i| netronym_filter::is_object_id(i)));
+    let unique: std::collections::HashSet<_> = all.iter().collect();
+    assert_eq!(unique.len(), 4);
+    assert_eq!(assign_ids(&mut s), 0);
+}

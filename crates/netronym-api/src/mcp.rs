@@ -9,16 +9,16 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::connect_info::ConnectInfo;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
-use tower::ServiceExt;
 
 use crate::ApiState;
 use crate::auth::{Access, Auth, Section};
+use crate::loopback::{self, Caller};
 
 /// Protocol versions spoken, newest first.
 const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -136,17 +136,36 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "server_status",
         title: "Server status",
-        description: "Version, uptime, listeners and resources; whether protection (filtering) is on; current alerts.",
+        description: "Version, uptime, listeners and resources, lifetime query counters; whether protection (filtering) is on; current alerts.",
         section: Section::Dashboard,
         access: Access::View,
         read_only: true,
         destructive: false,
-        schema: || schema(json!({}), &[]),
-        plan: |_| {
+        schema: || {
+            schema(
+                json!({"node": {"type": "string", "description": "In a cluster: a node's name; default this node. \"cluster\" shows this node's status with every node's alerts"}}),
+                &[],
+            )
+        },
+        plan: |a| {
+            let node = text(a, "node");
+            let cluster = node
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case("cluster"));
+            let per_node = if cluster { None } else { node.clone() };
             Ok(vec![
-                ("system", ApiCall::get("/system")),
-                ("protection", ApiCall::get("/filtering")),
-                ("messages", ApiCall::get("/messages")),
+                (
+                    "system",
+                    ApiCall::get(format!("/system{}", query(&[("node", per_node.clone())]))),
+                ),
+                (
+                    "protection",
+                    ApiCall::get(format!("/filtering{}", query(&[("node", per_node)]))),
+                ),
+                (
+                    "messages",
+                    ApiCall::get(format!("/messages{}", query(&[("node", node)]))),
+                ),
             ])
         },
     },
@@ -795,71 +814,17 @@ fn tool_json(t: &Tool) -> Value {
     })
 }
 
-/// What the request carried, for the API calls made on its behalf.
-struct Caller {
-    peer: SocketAddr,
-    headers: Vec<(header::HeaderName, HeaderValue)>,
-}
-
-impl Caller {
-    fn new(peer: SocketAddr, h: &HeaderMap, real_ip: Option<&header::HeaderName>) -> Caller {
-        let mut keep = vec![header::AUTHORIZATION, header::COOKIE, header::USER_AGENT];
-        keep.push(header::HeaderName::from_static("x-forwarded-proto"));
-        if let Some(r) = real_ip {
-            keep.push(r.clone());
-        }
-        let headers = keep
-            .into_iter()
-            .flat_map(|k| {
-                h.get_all(&k)
-                    .iter()
-                    .map(|v| (k.clone(), v.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        Caller { peer, headers }
-    }
-}
-
 /// Makes `call` through the API router; returns the status and the decoded body.
 async fn api(state: &ApiState, caller: &Caller, call: &ApiCall, tool: &str) -> (StatusCode, Value) {
-    let Some(router) = state.router.get().cloned() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!("the API is not ready"),
-        );
-    };
-    let mut b = Request::builder()
-        .method(call.method.clone())
-        .uri(format!("/api/v1{}", call.path));
-    for (k, v) in &caller.headers {
-        b = b.header(k, v);
-    }
-    let body = match &call.body {
-        Some(v) => {
-            b = b.header(header::CONTENT_TYPE, "application/json");
-            Body::from(v.to_string())
-        }
-        None => Body::empty(),
-    };
-    let Ok(mut req) = b.body(body) else {
-        return (StatusCode::BAD_REQUEST, json!("invalid request"));
-    };
-    req.extensions_mut().insert(ConnectInfo(caller.peer));
-    req.extensions_mut()
-        .insert(crate::audit::McpTool(tool.to_string()));
-    let Ok(resp) = router.oneshot(req).await;
-    let status = resp.status();
-    let bytes = match axum::body::to_bytes(resp.into_body(), 16 << 20).await {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, json!(e.to_string())),
-    };
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-    };
+    let (status, _, body) = loopback::call(
+        state,
+        caller,
+        call.method.clone(),
+        &call.path,
+        call.body.clone(),
+        Some(tool),
+    )
+    .await;
     (status, body)
 }
 
@@ -1088,6 +1053,7 @@ pub async fn other() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
 
     #[test]
     fn tool_definitions_are_sound() {

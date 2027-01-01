@@ -131,6 +131,9 @@ pub struct Entry {
     /// The persistent client's name.
     pub client_name: Option<String>,
     pub group: Option<String>,
+    /// The ids of the persistent client and of the group (counted, not stored in the log).
+    pub client_id: Option<Arc<str>>,
+    pub group_id: Option<Arc<str>>,
     /// `udp`, `tcp`, `tls`, `https`, `quic`.
     pub protocol: String,
     /// Lower case, without the trailing dot (`.` for the root).
@@ -335,6 +338,25 @@ const DAY_MS: i64 = 86_400_000;
 
 fn floor(t: i64, unit: i64) -> i64 {
     t - t.rem_euclid(unit)
+}
+
+/// The interval size, first interval and number of intervals of a custom range: per hour up to
+/// 7 days, else per day, at most a year.
+fn range_between(since: i64, until: i64) -> Result<(i64, i64, i64), String> {
+    if until < since {
+        return Err("until is before since".into());
+    }
+    let unit = if until - since <= 7 * DAY_MS {
+        HOUR_MS
+    } else {
+        DAY_MS
+    };
+    let start = floor(since, unit);
+    let points = (floor(until, unit) - start) / unit + 1;
+    if points > 366 * 24 {
+        return Err("the range is longer than a year".into());
+    }
+    Ok((unit, start, points))
 }
 
 /// The interval, first interval start, number of intervals and source (hours, else minutes) of
@@ -725,17 +747,26 @@ impl Stats {
     /// A summary of the hours from `since` to `until` (Unix milliseconds, rounded out to whole
     /// hours), per hour up to 7 days, else per day.
     pub fn summary_between(&self, since: i64, until: i64, top: usize) -> Result<Summary, String> {
-        if until < since {
-            return Err("until is before since".into());
-        }
-        let span = until - since;
-        let unit = if span <= 7 * DAY_MS { HOUR_MS } else { DAY_MS };
-        let start = floor(since, unit);
-        let points = (floor(until, unit) - start) / unit + 1;
-        if points > 366 * 24 {
-            return Err("the range is longer than a year".into());
-        }
+        let (unit, start, points) = range_between(since, until)?;
         self.summary_over(unit, start, points, true, top)
+    }
+
+    /// The counters of the hours from `since` to `until` (as for [`Stats::summary_between`]),
+    /// summed, with the range they cover (start and end of the whole intervals, Unix
+    /// milliseconds).
+    pub fn counts_between(&self, since: i64, until: i64) -> Result<(Counts, i64, i64), String> {
+        let (unit, start, points) = range_between(since, until)?;
+        let mut total = Counts::default();
+        for (_, c) in self.buckets(unit, start, points, true)? {
+            total.merge(&c);
+        }
+        Ok((total, start, start + points * unit))
+    }
+
+    /// [`Stats::span_counts`] with the range it covers (as for [`Stats::counts_between`]).
+    pub fn span_counts_in(&self, span: Span) -> Result<(Counts, i64, i64), String> {
+        let (unit, start, points, _) = span_range(span);
+        Ok((self.span_counts(span)?, start, start + points * unit))
     }
 
     /// The counter sets of the intervals from `start` (`points` of `unit`): the stored hours and

@@ -9,6 +9,8 @@ import { api, unwrap, type Schemas } from "../../api/client";
 import { EditConflict, applyPatch, etagOf, mergePatch, patchWithRetry } from "../../components/patch";
 import { PauseControl } from "../../components/pause";
 import { useAuth } from "../../auth";
+import { ObjectId } from "../../components/ObjectId";
+import { useLevelCounts } from "../../components/levelcounts";
 import { PageHeader } from "../../components/PageHeader";
 import { PolicyEditor, cleanPolicy, type Policy } from "../../components/PolicyEditor";
 import { PreviewButton } from "../../components/PreviewButton";
@@ -21,7 +23,7 @@ type GroupConfig = Schemas["GroupConfig"];
 
 /** The policy fields of a group or client (everything but its own identity fields). */
 export function policyOf<T extends Policy>(c: T): Policy {
-  const { name: _n, networks: _w, ids: _i, group: _g, tags: _t, enabled: _e, comment: _c, paused_until: _p, kind: _k, device_classes: _d, ...rest } = c as T & Record<string, unknown>;
+  const { id: _id, name: _n, networks: _w, ids: _i, group: _g, tags: _t, enabled: _e, comment: _c, paused_until: _p, kind: _k, device_classes: _d, ...rest } = c as T & Record<string, unknown>;
   return rest as Policy;
 }
 
@@ -56,6 +58,8 @@ export function GroupsPage() {
   const qc = useQueryClient();
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => unwrap(api.GET("/filtering/groups")) });
   const global = useQuery({ queryKey: ["global"], queryFn: () => unwrap(api.GET("/filtering/global")) });
+  const counts = useLevelCounts();
+  const countOf = new Map((counts.data?.groups ?? []).map((c) => [c.id, c]));
   const [opened, { open, close }] = useDisclosure();
   const [original, setOriginal] = useState<string | null>(null);
   const [draft, setDraft] = useState<GroupConfig>({ name: "" });
@@ -210,6 +214,11 @@ export function GroupsPage() {
             <Text size="xs" c="dimmed" mb={6}>
               {(g.networks ?? []).join(", ") || t("no networks (clients assigned by name)")}
             </Text>
+            {counts.data && (
+              <Text size="xs" mb={6} data-testid="group-counts">
+                {t("Queries (24 h)")}: {(countOf.get(g.id ?? "")?.queries ?? 0).toLocaleString()} · {t("Blocked (24 h)")}: {(countOf.get(g.id ?? "")?.blocked ?? 0).toLocaleString()}
+              </Text>
+            )}
             {g.comment && (
               <Text size="xs" mb={6}>
                 {g.comment}
@@ -247,6 +256,7 @@ export function GroupsPage() {
                 {t("Queries")}
               </Button>
             )}
+            {original && <ObjectId id={groups.data?.find((x) => x.name === original)?.id} />}
             <TextInput label={t("Name")} required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })} />
             <Switch
               label={t("Enabled")}

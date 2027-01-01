@@ -35,7 +35,7 @@
 //! queries may miss its MAC address or name; a MAC address is asked for again after
 //! [`MAC_RETRY`], a name after [`RDNS_NEGATIVE`].
 
-mod mdns;
+pub(crate) mod mdns;
 #[cfg(target_os = "linux")]
 mod netlink;
 pub mod sources;

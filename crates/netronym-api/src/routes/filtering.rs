@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::extract::{ConnectInfo, Path, Query, RawQuery, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use netronym_filter::check::{HOSTS_LIST, REWRITES_LIST, SERVICES_LIST};
 use netronym_filter::filtering::{CLIENT_RULES, GROUP_RULES, MAX_LIST_ID};
@@ -29,6 +29,7 @@ use netronym_proto::Rtype;
 use netronym_server::filterlists::{FilterListConfig, FilteringSection, RefreshOutcome};
 use netronym_server::reload::EditError;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -71,6 +72,7 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(pause_client))
         .routes(routes!(runtime_clients))
         .routes(routes!(identify_devices))
+        .routes(routes!(assign_runtime_client))
         .routes(routes!(services))
         .routes(routes!(catalog::status))
         .routes(routes!(catalog::refresh))
@@ -229,13 +231,26 @@ fn status_of(server: &Server, section: &FilteringSection) -> FilteringStatus {
 
 /// Protection state and list options.
 #[utoipa::path(get, path = "/filtering", tag = "filtering", operation_id = "get_filtering",
-    responses((status = 200, body = FilteringStatus), (status = 401, body = ErrorBody)),
+    params(super::system::NodeQuery),
+    responses((status = 200, body = FilteringStatus), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 502, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
-async fn status(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<FilteringStatus>> {
+async fn status(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    Query(q): Query<super::system::NodeQuery>,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    use crate::clusterview::{self, Target};
     auth.require(Section::Filtering, Access::View)?;
+    if let Target::Node(cs, node) = clusterview::single(&s, q.node.as_deref())? {
+        let path = clusterview::forward_path("filtering", raw.as_deref());
+        return clusterview::relay(&cs, &node, &path, &auth.0.username).await;
+    }
     let server = s.server()?;
     let section = written(server).await?;
-    Ok(Json(status_of(server, &section)))
+    Ok(Json(status_of(server, &section)).into_response())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -404,6 +419,7 @@ fn clean_patch(mut patch: serde_json::Value) -> ApiResult<serde_json::Value> {
         return Err(ApiError::bad_request("a merge patch is a JSON object"));
     };
     map.remove("paused_until");
+    map.remove("id");
     Ok(patch)
 }
 
@@ -1426,7 +1442,33 @@ fn check_name(kind: &str, name: &str) -> Result<String, EditError> {
             "a {kind} name has 1 to 128 characters"
         )));
     }
+    if netronym_filter::is_object_id(&name.to_ascii_lowercase()) {
+        return Err(EditError::Invalid(format!(
+            "a {kind} name cannot look like an id"
+        )));
+    }
     Ok(name.to_string())
+}
+
+/// The position of the group or client that `key` names: its id first, then its name.
+fn position_of<T>(
+    items: &[T],
+    key: &str,
+    id: impl Fn(&T) -> &str,
+    name: impl Fn(&T) -> &str,
+) -> Option<usize> {
+    let by_id = netronym_filter::is_object_id(&key.to_ascii_lowercase())
+        .then(|| items.iter().position(|i| id(i).eq_ignore_ascii_case(key)))
+        .flatten();
+    by_id.or_else(|| items.iter().position(|i| name(i).eq_ignore_ascii_case(key)))
+}
+
+fn group_pos(groups: &[GroupConfig], key: &str) -> Option<usize> {
+    position_of(groups, key, |g| &g.id, |g| &g.name)
+}
+
+fn client_pos(clients: &[ClientConfig], key: &str) -> Option<usize> {
+    position_of(clients, key, |c| &c.id, |c| &c.name)
 }
 
 /// Fills in the read-only `paused_until`.
@@ -1504,13 +1546,14 @@ fn apply_add_group(
             group.name
         )));
     }
+    group.id = netronym_server::filterlists::new_object_id();
     f.config.groups.push(group.clone());
     Ok(group)
 }
 
 /// One group.
 #[utoipa::path(get, path = "/filtering/groups/{name}", tag = "filtering",
-    params(("name" = String, Path)),
+    params(("name" = String, Path, description = "The name or the id")),
     responses((status = 200, body = GroupConfig, headers(("ETag" = String))), (status = 401, body = ErrorBody),
         (status = 404, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -1530,20 +1573,14 @@ async fn get_group(
 }
 
 async fn find_group(server: &Server, name: &str) -> ApiResult<GroupConfig> {
-    written(server)
-        .await?
-        .config
-        .groups
-        .into_iter()
-        .find(|g| g.name.eq_ignore_ascii_case(name))
+    let mut groups = written(server).await?.config.groups;
+    group_pos(&groups, name)
+        .map(|i| groups.swap_remove(i))
         .ok_or_else(|| ApiError::not_found(format!("no group {name:?}")))
 }
 
 fn group_index(f: &FilteringSection, name: &str) -> Result<usize, EditError> {
-    f.config
-        .groups
-        .iter()
-        .position(|g| g.name.eq_ignore_ascii_case(name))
+    group_pos(&f.config.groups, name)
         .ok_or_else(|| EditError::NotFound(format!("no group {name:?}")))
 }
 
@@ -1566,6 +1603,7 @@ fn replace_group(
             group.name
         )));
     }
+    group.id = f.config.groups[i].id.clone();
     let old = std::mem::replace(&mut f.config.groups[i], group.clone()).name;
     for c in &mut f.config.clients {
         if c.group
@@ -1691,7 +1729,7 @@ fn group_answer(server: &Server, (_, stored): (String, GroupConfig)) -> ApiResul
 
 /// Replaces a group. A new name is followed by the clients assigned to it and by its pause.
 #[utoipa::path(put, path = "/filtering/groups/{name}", tag = "filtering",
-    params(("name" = String, Path), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the group changed since. Absent: no check.")),
+    params(("name" = String, Path, description = "The name or the id"), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the group changed since. Absent: no check.")),
     request_body = GroupConfig,
     responses((status = 200, body = GroupConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
@@ -1726,7 +1764,7 @@ async fn put_group(
 /// removes a field (inherit), other values replace. `paused_until` is ignored. With `If-Match`,
 /// refused with 412 when the group changed since it was read.
 #[utoipa::path(patch, path = "/filtering/groups/{name}", tag = "filtering", operation_id = "patch_group",
-    params(("name" = String, Path), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the group changed since. Absent: no check.")),
+    params(("name" = String, Path, description = "The name or the id"), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the group changed since. Absent: no check.")),
     request_body(content = Object, content_type = "application/merge-patch+json",
         description = "For example {\"filtering\": false, \"safe_search\": null}"),
     responses((status = 200, body = GroupConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
@@ -1762,7 +1800,7 @@ async fn patch_group(
 /// a group on its networks): rules, blocked services and safe search stop; rewrites and hosts
 /// files keep answering. `minutes` 0 resumes. Saved and cluster-wide, like the global pause.
 #[utoipa::path(post, path = "/filtering/groups/{name}/pause", tag = "filtering", operation_id = "pause_group",
-    params(("name" = String, Path)), request_body = PauseRequest,
+    params(("name" = String, Path, description = "The name or the id")), request_body = PauseRequest,
     responses((status = 200, body = GroupConfig, headers(("ETag" = String))), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -1795,7 +1833,7 @@ async fn pause_group(
 
 /// Removes a group; refused while clients are assigned to it. Its pause ends.
 #[utoipa::path(delete, path = "/filtering/groups/{name}", tag = "filtering",
-    params(("name" = String, Path)),
+    params(("name" = String, Path, description = "The name or the id")),
     responses((status = 204), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody, description = "Clients are assigned to the group")),
@@ -1856,6 +1894,10 @@ pub struct RuntimeClientInfo {
     client: Option<String>,
     /// The group its requests use, if any.
     group: Option<String>,
+    /// The id of `client`.
+    client_id: Option<String>,
+    /// The id of `group`.
+    group_id: Option<String>,
     /// When it last queried (Unix milliseconds): since the start, else from the query log of
     /// the last 7 days.
     last_seen_ms: Option<u64>,
@@ -1883,8 +1925,23 @@ async fn runtime_clients(
     auth.require(Section::Filtering, Access::View)?;
     let server = s.server()?;
     let f = server.filters.current();
-    let mut list = server.pipeline.clients().list(Some(&f));
-    // After a restart the query log still knows recent clients.
+    let list = runtime_list(server, &f).await;
+    let config = written(server).await?.config;
+    let guesses = server.pipeline.identifier().snapshot();
+    let out = list
+        .into_iter()
+        .map(|c| runtime_info(c, &f, &config, &guesses))
+        .collect();
+    Ok(Json(out))
+}
+
+/// The addresses this node knows: those in its runtime table and, after a restart, those the
+/// query log of the last 7 days still has.
+async fn runtime_list(
+    server: &Server,
+    f: &netronym_filter::Filtering,
+) -> Vec<netronym_server::clients::RuntimeClient> {
+    let mut list = server.pipeline.clients().list(Some(f));
     if let Some(st) = server.pipeline.stats().cloned().filter(|st| st.wanted()) {
         let since = netronym_stats::now_ms() - 7 * 86_400_000;
         let limit = u32::try_from(netronym_server::clients::MAX_SEEN).unwrap_or(u32::MAX);
@@ -1920,50 +1977,203 @@ async fn runtime_clients(
             list.sort_by_key(|c| c.ip);
         }
     }
+    list
+}
+
+/// What the API shows of a runtime client: the client and group its requests get, its device.
+fn runtime_info(
+    c: netronym_server::clients::RuntimeClient,
+    f: &netronym_filter::Filtering,
+    config: &netronym_filter::FilteringConfig,
+    guesses: &netronym_server::identify::Snapshot,
+) -> RuntimeClientInfo {
+    let mac = c.mac.as_deref().and_then(netronym_filter::parse_mac);
+    let eff = f.identify(&ClientInfo {
+        ip: Some(c.ip),
+        client_id: None,
+        mac: mac.as_deref(),
+        name: c.name.as_deref(),
+    });
+    let device = netronym_server::identify::device_for(
+        guesses
+            .guesses
+            .get(&netronym_proto::net::canonical_ip(c.ip))
+            .map(|g| (g, guesses.at_ms)),
+        &config.clients,
+        &config.groups,
+        eff.client.as_deref(),
+        eff.group.as_deref(),
+        c.name.as_deref(),
+    );
+    RuntimeClientInfo {
+        ip: c.ip.to_string(),
+        vendor: mac
+            .as_deref()
+            .and_then(crate::oui::vendor)
+            .map(str::to_string),
+        mac: c.mac,
+        name: c.name,
+        source: c.source,
+        source_name: c.source_name,
+        source_type: c.source_type,
+        client: eff.client.clone(),
+        group: eff.group.clone(),
+        client_id: eff.client_id.as_deref().map(str::to_string),
+        group_id: eff.group_id.as_deref().map(str::to_string),
+        last_seen_ms: c.last_seen_ms,
+        first_seen_ms: c.first_seen_ms,
+        queries: c.queries,
+        device,
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignRequest {
+    /// The group's name or id.
+    group: String,
+    /// The name for a client that is created (default: the device's suggested name, else the
+    /// first label of its name, else the address); ignored when a client is updated.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Puts a device the server has seen into a group: the persistent client that has this address
+/// or MAC gets the group; otherwise a client is created for it (its address, and its MAC when
+/// known, named as "Add as client" names it). Runs on this node, whose runtime table knows the
+/// device; the change itself is made on the cluster's primary.
+#[utoipa::path(post, path = "/filtering/runtime-clients/{ip}/assign", tag = "filtering",
+    operation_id = "assign_runtime_client",
+    params(("ip" = String, Path, description = "The device's address")), request_body = AssignRequest,
+    responses((status = 200, body = ClientConfig, headers(("ETag" = String)), description = "An existing client now has the group"),
+        (status = 201, body = ClientConfig, headers(("ETag" = String)), description = "A client was created"),
+        (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody, description = "Unknown group or address"),
+        (status = 409, body = ErrorBody), (status = 502, body = ErrorBody)),
+    security(("session" = []), ("token" = [])))]
+async fn assign_runtime_client(
+    State(s): State<Arc<ApiState>>,
+    auth: Auth,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Path(ip): Path<String>,
+    Body(req): Body<AssignRequest>,
+) -> ApiResult<Response> {
+    auth.require(Section::Filtering, Access::Modify)?;
+    let server = s.server()?;
+    let ip = netronym_proto::net::canonical_ip(
+        ip.trim()
+            .parse::<IpAddr>()
+            .map_err(|_| ApiError::bad_request(format!("{ip:?} is not an IP address")))?,
+    );
     let config = written(server).await?.config;
-    let guesses = server.pipeline.identifier().snapshot();
-    let out = list
+    let group = group_pos(&config.groups, req.group.trim())
+        .map(|i| config.groups[i].name.clone())
+        .ok_or_else(|| ApiError::not_found(format!("no group {:?}", req.group)))?;
+    let f = server.filters.current();
+    let seen = runtime_list(server, &f)
+        .await
         .into_iter()
-        .map(|c| {
-            let mac = c.mac.as_deref().and_then(netronym_filter::parse_mac);
-            let eff = f.identify(&ClientInfo {
-                ip: Some(c.ip),
-                client_id: None,
-                mac: mac.as_deref(),
-                name: c.name.as_deref(),
-            });
-            let device = netronym_server::identify::device_for(
-                guesses
-                    .guesses
-                    .get(&netronym_proto::net::canonical_ip(c.ip))
-                    .map(|g| (g, guesses.at_ms)),
+        .find(|c| netronym_proto::net::canonical_ip(c.ip) == ip)
+        .ok_or_else(|| ApiError::not_found(format!("this server has not seen {ip}")))?;
+    let mac = seen.mac.as_deref().and_then(netronym_filter::parse_mac);
+    let eff = f.identify(&ClientInfo {
+        ip: Some(ip),
+        client_id: None,
+        mac: mac.as_deref(),
+        name: seen.name.as_deref(),
+    });
+    // A client that holds this very address or MAC is updated; one that matches through a
+    // network or a name is not the device's own, and the device gets a client of its own.
+    let own = eff
+        .client
+        .as_deref()
+        .and_then(|n| config.clients.iter().find(|c| c.name == n))
+        .filter(|c| {
+            c.ids.iter().any(|id| {
+                id.parse::<IpAddr>()
+                    .is_ok_and(|a| netronym_proto::net::canonical_ip(a) == ip)
+                    || (mac.is_some() && netronym_filter::parse_mac(id) == mac)
+            })
+        });
+    let caller = crate::loopback::Caller::new(peer, &headers, s.real_ip_header.as_ref());
+    let (method, path, body) = match own {
+        Some(c) => (
+            Method::PATCH,
+            format!(
+                "/filtering/clients/{}",
+                urlencoding_segment(if c.id.is_empty() { &c.name } else { &c.id })
+            ),
+            json!({"group": group}),
+        ),
+        None => {
+            let guesses = server.pipeline.identifier().snapshot();
+            let device = runtime_info(seen.clone(), &f, &config, &guesses).device;
+            let name = new_client_name(
+                req.name.as_deref(),
+                device.as_ref().and_then(|d| d.suggested_name.as_deref()),
+                seen.name.as_deref(),
+                ip,
                 &config.clients,
-                &config.groups,
-                eff.client.as_deref(),
-                eff.group.as_deref(),
-                c.name.as_deref(),
             );
-            RuntimeClientInfo {
-                ip: c.ip.to_string(),
-                vendor: mac
-                    .as_deref()
-                    .and_then(crate::oui::vendor)
-                    .map(str::to_string),
-                mac: c.mac,
-                name: c.name,
-                source: c.source,
-                source_name: c.source_name,
-                source_type: c.source_type,
-                client: eff.client.clone(),
-                group: eff.group.clone(),
-                last_seen_ms: c.last_seen_ms,
-                first_seen_ms: c.first_seen_ms,
-                queries: c.queries,
-                device,
-            }
-        })
+            let mut ids = vec![ip.to_string()];
+            ids.extend(seen.mac.clone());
+            (
+                Method::POST,
+                "/filtering/clients".to_string(),
+                json!({"name": name, "ids": ids, "group": group}),
+            )
+        }
+    };
+    let (status, inner, body) =
+        crate::loopback::call(&s, &caller, method, &path, Some(body), None).await;
+    let mut out = (status, Json(body)).into_response();
+    if let Some(tag) = inner.get(header::ETAG) {
+        out.headers_mut().insert(header::ETAG, tag.clone());
+    }
+    Ok(out)
+}
+
+/// The name of a client created for a seen device: the requested one, else the device guess's,
+/// else the first label of its name, else its address; at most 128 characters, made unique
+/// (` (2)`, ` (3)`, ...) and never shaped like an id.
+fn new_client_name(
+    requested: Option<&str>,
+    suggested: Option<&str>,
+    runtime_name: Option<&str>,
+    ip: IpAddr,
+    clients: &[ClientConfig],
+) -> String {
+    fn pick(s: Option<&str>) -> Option<&str> {
+        s.map(str::trim).filter(|s| !s.is_empty())
+    }
+    let first_label = runtime_name.and_then(|n| n.split('.').next());
+    let mut base: String = pick(requested)
+        .or(pick(suggested))
+        .or(pick(first_label))
+        .map_or_else(|| ip.to_string(), str::to_string)
+        .chars()
+        .take(128)
         .collect();
-    Ok(Json(out))
+    if netronym_filter::is_object_id(&base.to_ascii_lowercase()) {
+        base.push_str(" (device)");
+    }
+    let taken = |n: &str| clients.iter().any(|c| c.name.eq_ignore_ascii_case(n));
+    let mut name = base.clone();
+    let mut n = 2;
+    while taken(&name) {
+        let suffix = format!(" ({n})");
+        let keep = 128usize.saturating_sub(suffix.chars().count());
+        name = format!("{}{suffix}", base.chars().take(keep).collect::<String>());
+        n += 1;
+    }
+    name
+}
+
+fn urlencoding_segment(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
 }
 
 /// The longest a pass is waited for.
@@ -2039,25 +2249,20 @@ fn apply_add_client(
             client.name
         )));
     }
+    client.id = netronym_server::filterlists::new_object_id();
     f.config.clients.push(client.clone());
     Ok(client)
 }
 
 async fn find_client(server: &Server, name: &str) -> ApiResult<ClientConfig> {
-    written(server)
-        .await?
-        .config
-        .clients
-        .into_iter()
-        .find(|c| c.name.eq_ignore_ascii_case(name))
+    let mut clients = written(server).await?.config.clients;
+    client_pos(&clients, name)
+        .map(|i| clients.swap_remove(i))
         .ok_or_else(|| ApiError::not_found(format!("no client {name:?}")))
 }
 
 fn client_index(f: &FilteringSection, name: &str) -> Result<usize, EditError> {
-    f.config
-        .clients
-        .iter()
-        .position(|c| c.name.eq_ignore_ascii_case(name))
+    client_pos(&f.config.clients, name)
         .ok_or_else(|| EditError::NotFound(format!("no client {name:?}")))
 }
 
@@ -2079,6 +2284,7 @@ fn replace_client(
             client.name
         )));
     }
+    client.id = f.config.clients[i].id.clone();
     let old = std::mem::replace(&mut f.config.clients[i], client.clone()).name;
     Ok((old, client))
 }
@@ -2122,7 +2328,7 @@ fn client_answer(server: &Server, (_, stored): (String, ClientConfig)) -> ApiRes
 
 /// One persistent client.
 #[utoipa::path(get, path = "/filtering/clients/{name}", tag = "filtering",
-    params(("name" = String, Path)),
+    params(("name" = String, Path, description = "The name or the id")),
     responses((status = 200, body = ClientConfig, headers(("ETag" = String))), (status = 401, body = ErrorBody),
         (status = 404, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -2143,7 +2349,7 @@ async fn get_client(
 
 /// Replaces a persistent client. A new name keeps its pause.
 #[utoipa::path(put, path = "/filtering/clients/{name}", tag = "filtering",
-    params(("name" = String, Path), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the client changed since. Absent: no check.")),
+    params(("name" = String, Path, description = "The name or the id"), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the client changed since. Absent: no check.")),
     request_body = ClientConfig,
     responses((status = 200, body = ClientConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
@@ -2178,7 +2384,7 @@ async fn put_client(
 /// merge, `null` removes a field (inherit), other values replace. `paused_until` is ignored.
 /// With `If-Match`, refused with 412 when the client changed since it was read.
 #[utoipa::path(patch, path = "/filtering/clients/{name}", tag = "filtering", operation_id = "patch_client",
-    params(("name" = String, Path), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the client changed since. Absent: no check.")),
+    params(("name" = String, Path, description = "The name or the id"), ("If-Match" = Option<String>, Header, description = "An ETag from a GET: refused with 412 when the client changed since. Absent: no check.")),
     request_body(content = Object, content_type = "application/merge-patch+json",
         description = "For example {\"filtering\": false, \"safe_search\": null}"),
     responses((status = 200, body = ClientConfig, headers(("ETag" = String))), (status = 400, body = ErrorBody),
@@ -2214,7 +2420,7 @@ async fn patch_client(
 /// and hosts files keep answering), or resumes it with 0 minutes. Saved and cluster-wide, like
 /// the global pause.
 #[utoipa::path(post, path = "/filtering/clients/{name}/pause", tag = "filtering", operation_id = "pause_client",
-    params(("name" = String, Path)), request_body = PauseRequest,
+    params(("name" = String, Path, description = "The name or the id")), request_body = PauseRequest,
     responses((status = 200, body = ClientConfig, headers(("ETag" = String))), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
@@ -2247,7 +2453,7 @@ async fn pause_client(
 
 /// Removes a persistent client. Its pause ends.
 #[utoipa::path(delete, path = "/filtering/clients/{name}", tag = "filtering",
-    params(("name" = String, Path)),
+    params(("name" = String, Path, description = "The name or the id")),
     responses((status = 204), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]

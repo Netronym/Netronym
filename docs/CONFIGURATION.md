@@ -734,6 +734,7 @@ The web UI and the HTTP API (`/api/v1`). Reload: needs a restart.
 | `login_attempts` | integer | `5` | Failed logins from an address (IPv6: its /64) before it is blocked; also the wrong one-time codes before a user's second factor is locked. |
 | `login_block_secs` | integer | `300` | How long the block lasts. |
 | `metrics_networks` | list of networks | `[]` | Networks that may read the Prometheus metrics (`GET /api/v1/metrics`) without logging in; `!` denies. Everyone else needs a session or an API token with Dashboard access (`Authorization: Bearer ...`, which Prometheus' `authorization` setting sends). |
+| `mdns_advertise` | boolean | `true` | Advertise the web service over mDNS / DNS-SD as `_netronym._tcp` so Home Assistant and other tools find it (see [mDNS advertisement](#mdns-advertisement)). Linux only; a change needs a restart. `false` opts out. |
 
 **Local files.** Filter lists and hosts files set through the API must be under the
 configuration file's directory or the data directory (hosts files may also be `/etc/hosts`), so
@@ -764,6 +765,59 @@ redirect_to_https = true
 trusted_proxies = ["127.0.0.1"]
 real_ip_header = "X-Forwarded-For"
 ```
+
+### mDNS advertisement
+
+With `mdns_advertise` on (the default) and a web listener, the server answers mDNS queries for
+`_netronym._tcp.local.` and announces itself, so tools on the same network find it without an
+address. It advertises the first HTTPS listener's port, else the first HTTP one's, on every
+listener of that scheme with that port.
+
+| | |
+| --- | --- |
+| Instance | `Netronym-<h8>._netronym._tcp.local.`, `<h8>` being the first 8 hex digits of the instance id (`instance_id` of `GET /api/v1/status`) |
+| Host | `netronym-<h8>.local.`, so it never clashes with the machine's own `.local` name |
+| Records | PTR (service and service type enumeration), SRV (port, host), TXT, and A and AAAA of the interface the query came in on |
+| TXT | `instance_id`, `version`, `path` (the API's path, base path included), `scheme` (`https` or `http`), `name` (host name or server domain), and in a cluster `cluster_id` (the same on every node) |
+
+Which addresses go out follows those listeners: `0.0.0.0` gives all of the interface's IPv4
+addresses, `[::]` all its IPv6 addresses (the web listeners are IPv6-only, so the default
+`0.0.0.0` with `[::]` gives both, and `[::]` alone only IPv6), and a listener bound to one
+address gives that address, on the interface that has it. The records are
+announced twice at start and again when the port, the cluster or an interface address changes
+(addresses are read every minute), and withdrawn (TTL 0) on a clean shutdown. Queries are
+answered as RFC 6762 asks: shared records after a short random delay, known answers
+suppressed, legacy unicast queries answered directly.
+
+Limits: IPv4 multicast transport only (the answers still carry AAAA records), Linux only (other
+systems log once and do nothing), and no probing or conflict resolution, which the unique
+names make unnecessary. In a container the server needs host networking for the multicast to
+reach the LAN. Each cluster node advertises itself. The passive [mDNS](#mdns) listener ignores
+these announcements.
+
+Check it from another machine with `avahi-browse -rt _netronym._tcp`. The advertisement tells the
+local network the server's version, instance id and web port (see [SECURITY](SECURITY.md));
+`mdns_advertise = false` turns it off.
+
+### Node views (API)
+
+In a cluster, many read routes take `?node=NAME` to answer for another node (the request is sent
+to that node on the user's behalf, who needs the same permission there), and some take
+`node=cluster`. A name that isn't a node is `404`; a node that doesn't answer is `502`.
+Outside a cluster `node=cluster` means this node and any other name is `404`.
+
+| Route | `node=NAME` | `node=cluster` |
+| --- | --- | --- |
+| `GET /system`, `GET /filtering`, `GET /system/update` | that node's answer | `400`: these are per node |
+| `POST /system/update/check` | checks on that node | `400` |
+| `GET /messages` | that node's alerts | every node's alerts, each with its `node`; a node that doesn't answer is a `node_unreachable` warning |
+
+The statistics, the query log, the visuals, the audit history and the anomalies take `node` as
+well; their sections say what `cluster` does for each.
+
+`GET /system` carries the node's lifetime counters ([Counters for
+integrations](#counters-for-integrations)); they are never summed over a cluster, so an
+integration reads them per node.
 
 ### [http.oidc]
 
@@ -1069,6 +1123,18 @@ Modify; the web UI's Groups and Clients pages and the MCP tool `pause_protection
   saved on the primary and applied on every node. Each node compares with its own clock, so keep
   the clocks in sync (NTP).
 
+### Ids (API)
+
+Every group and client has a read-only `id`, a UUID the server generates (on creation, at start
+and after `SIGHUP` for any without one) and stores in `netronym.toml`. Every `{name}` in the
+`/filtering/groups/{name}` and `/filtering/clients/{name}` paths, `/pause` included, accepts the
+id or the name; an id match wins, and names that look like an id are refused so a path is never
+ambiguous. The `id` in a request body is ignored, a rename keeps the id, and the clients of a
+renamed group follow it. In a cluster the primary assigns the ids and every node shows the same
+ones. Restoring a backup taken before ids existed gives new ids. Pauses stay keyed by name.
+`GET /filtering/runtime-clients` carries the ids of the `client` and `group` each address
+matches (`client_id`, `group_id`).
+
 ### Concurrent changes (API)
 
 `GET /api/v1/filtering/clients/{name}`, `/groups/{name}` and `/global` answer with an `ETag`
@@ -1285,6 +1351,7 @@ hold the request's address most specifically; failing that, only the global sett
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
+| `id` | string | generated | Stable id (a UUID; not `ids`, the identifiers), set by the server the first time it sees the group (at start, on reload and on creation) and kept across renames. Don't copy it to another group: a repeated or invalid id is replaced. Read-only in the API. |
 | `name` | string | required | Unique name. |
 | `networks` | list of strings | `[]` | Networks whose clients without a group of their own belong to the group. A network may belong to one group only. |
 | `tags` | list of strings | `[]` | Tags for `$ctag` rules, given to every member (lowercase letters, digits, `_`). |
@@ -1297,6 +1364,7 @@ hold the request's address most specifically; failing that, only the global sett
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
+| `id` | string | generated | Stable id (a UUID; not `ids`, the identifiers), set by the server the first time it sees the client (at start, on reload and on creation) and kept across renames. Don't copy it to another client: a repeated or invalid id is replaced. Read-only in the API. |
 | `name` | string | required | Unique name; also what `$client` rules can name. |
 | `ids` | list of strings | required | At least one: IP addresses, networks (`192.168.1.0/24`), MAC addresses (`aa:bb:cc:dd:ee:ff`), ClientIDs (1 to 63 letters, digits and hyphens) and host names (`host:laptop.home.arpa`, the name from the hosts files, a DHCP lease, a router or a reverse lookup; not mDNS). Each identifier may belong to one client only. |
 | `group` | string | none | The group whose policy the client inherits; it must exist. |
@@ -1495,6 +1563,21 @@ lookup after 10 minutes, and names from reverse lookups are kept for an hour.
 Applies on reload. Settings → Device names in the web UI edits them, tests a source and shows
 each source's status (`GET /api/v1/settings/client-sources/status`,
 `POST /api/v1/settings/client-sources/test`).
+
+### Putting a device in a group (API)
+
+`POST /api/v1/filtering/runtime-clients/{ip}/assign` with `{"group": "<name or id>", "name": "..."}`
+(`name` optional) puts an address this node has seen into a group. The address must be in this
+node's runtime list or in its query log of the last 7 days (`404` otherwise, as for an unknown
+group; `400` for something that isn't an address). If the persistent client that the address
+matches holds this very address or its MAC address in `ids`, that client gets the group (`200`,
+the client, with its `ETag`). Otherwise, including when it matches only through a network, a
+host name or a ClientID, a client is created (`201`) with `ids` of the address and its MAC
+address when known, in the group, named `name`, else the device guess's suggested name, else the
+first label of its name, else the address (a taken name gets ` (2)`, ` (3)`, ...). It needs
+Filtering Modify. The lookup is per node, so the request must go to the node that saw the device;
+the change itself is made like any other client change: in a cluster a secondary forwards it to
+the primary, and the change history records the client's creation or update by the caller.
 
 ### mDNS
 
@@ -1784,6 +1867,32 @@ ignored = ["example.lan"]
 enabled = true
 retention_days = 90
 ```
+
+### Counters for integrations
+
+`GET /api/v1/system` carries `queries_total`, `blocked_total` and `counters_since`: the number of
+queries this node has answered (every outcome) and of blocked ones, since `counters_since`, the
+start of the process. They are the same numbers as Prometheus' `netronym_queries_total` (summed,
+and with `outcome="blocked"`): they only grow while the server runs, go back to 0 at a restart
+(`counters_since` then moves), and are not reset by `DELETE /api/v1/stats`. They count every
+query, including those of clients with `statistics = false`, which the span counts of `/stats`
+leave out. They are per node and never summed over a cluster: name a node with `?node=` (see
+[Node views](#node-views-api)). An integration can treat them as a total that increases, with a
+decrease as a reset.
+
+### Per client and group
+
+`GET /api/v1/stats/clients` (Dashboard View) gives the queries and blocked queries of every
+persistent client and every group, zeros included: `{ since_ms, until_ms, clients: [{ id, name,
+queries, blocked }], groups: [...] }`. The range is a `span` (`hour`, `day`, `week`, `month`,
+`year`; default `day`, as in `/stats`), or `since` and `until` (RFC 3339 or Unix milliseconds;
+per hour up to 7 days, else per day, at most a year). Queries are counted by the client's and
+the group's [id](#ids-api), so a rename keeps the history, and a deleted client or group drops
+out. A client's queries count for its group (its own, else the one its address puts it in). Queries
+of clients whose policy sets `statistics = false` are not counted. Counts start at zero for the
+hour in which the server was upgraded: older hours hold none. In a cluster `?node=NAME` asks one
+node and `?node=cluster` adds the nodes up by id (`unreachable_nodes` lists the silent ones). The
+web UI's Clients and Groups pages show the 24-hour counts.
 
 ### Visuals
 

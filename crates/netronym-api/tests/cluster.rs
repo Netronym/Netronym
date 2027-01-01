@@ -386,6 +386,15 @@ hosts_files = []
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
 
+    let (s, client_a) = a
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "Tab", "ids": ["192.0.2.50"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{client_a}");
+
     let cfg = gather(&a.client.state).await.unwrap();
     assert_eq!(hash(&cfg), hash(&gather(&a.client.state).await.unwrap()));
     // The record type settings are shared, with the health check URL's secrets.
@@ -406,6 +415,11 @@ hosts_files = []
     assert!(file.contains("server_domain = \"dns2.example\""), "{file}");
     let (_, rules) = b.call("GET", "/filtering/rules", None).await;
     assert_eq!(rules["rules"], json!(["||shared-rule.test^"]));
+    let (_, client_b) = b.call("GET", "/filtering/clients/Tab", None).await;
+    assert_eq!(
+        client_b["id"], client_a["id"],
+        "ids travel with the section"
+    );
     let (_, users) = b.call("GET", "/admin/users", None).await;
     assert!(users.to_string().contains("carol"), "{users}");
     assert!(
@@ -599,6 +613,22 @@ async fn dashboard_and_log_of_a_node_or_the_cluster() {
     );
     let (_, v) = e.call("GET", "/cluster/nodes", None).await;
     assert_eq!(v, json!([]));
+    let (status, v) = e.call("GET", "/messages?node=cluster", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m.get("node").is_none()),
+        "not a cluster: no node on messages"
+    );
+    for path in ["system", "messages", "filtering", "system/update"] {
+        assert_eq!(
+            e.call("GET", &format!("/{path}?node=other"), None).await.0,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
 
     let (status, _) = e.call("POST", "/cluster", Some(new_cluster())).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -633,6 +663,41 @@ async fn dashboard_and_log_of_a_node_or_the_cluster() {
             .sum();
         assert_eq!(recent, 1, "{node}");
     }
+    // The per-node routes answer for this node by name; `cluster` only merges the messages.
+    for node in ["", "dns1.cluster.example", "DNS1.cluster.example."] {
+        for path in ["system", "messages", "filtering", "system/update"] {
+            let (status, v) = e.call("GET", &format!("/{path}?node={node}"), None).await;
+            assert_eq!(status, StatusCode::OK, "{path} {node}: {v}");
+            if path == "system" {
+                assert!(v["queries_total"].is_u64(), "{v}");
+            }
+        }
+    }
+    for path in ["system", "filtering", "system/update"] {
+        let (status, v) = e.call("GET", &format!("/{path}?node=cluster"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {v}");
+    }
+    let (status, v) = e.call("GET", "/messages?node=cluster", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["node"] == "dns1.cluster.example"),
+        "{v}"
+    );
+    assert_eq!(
+        e.call("POST", "/system/update/check?node=nope", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        e.call("POST", "/system/update/check?node=cluster", None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         e.call(
             "GET",

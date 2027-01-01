@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use axum::response::Response;
 use netronym_cluster::{ClusterState, Node, client};
 use serde::de::DeserializeOwned;
 
@@ -66,6 +67,54 @@ pub fn target(state: &ApiState, node: Option<&str>) -> ApiResult<Target> {
         return Ok(Target::Local);
     }
     Ok(Target::Node(cs, found))
+}
+
+/// Like [`target`] for what only one node can answer for: `cluster` is refused.
+pub fn single(state: &ApiState, node: Option<&str>) -> ApiResult<Target> {
+    match target(state, node)? {
+        Target::Cluster(_) => Err(ApiError::bad_request(
+            "this is per node: name one node, not cluster",
+        )),
+        t => Ok(t),
+    }
+}
+
+/// `GET api/v1/{path_and_query}` on `node` as `username`, answered as the node answered
+/// (status, content type, body); 502 when it can't be reached.
+pub async fn relay(
+    cs: &ClusterState,
+    node: &Node,
+    path_and_query: &str,
+    username: &str,
+) -> ApiResult<Response> {
+    let r = client::send(client::Request {
+        method: "GET",
+        base: &node.url,
+        path: &format!("api/v1/{}", path_and_query.trim_start_matches('/')),
+        headers: origin_headers(cs, username),
+        body: None,
+        content_type: None,
+        pin: node.certificate_sha256.as_deref(),
+        timeout: VIEW_TIMEOUT,
+    })
+    .await
+    .map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "bad_gateway",
+            format!("node {}: {e}", node.name),
+        )
+    })?;
+    Ok(crate::clusterproxy::reply_response(r))
+}
+
+/// `path` with the request's query (without `node` and the paging parameters), for a request
+/// sent to another node.
+pub fn forward_path(path: &str, raw: Option<&str>) -> String {
+    match local_query(raw) {
+        q if q.is_empty() => path.to_string(),
+        q => format!("{path}?{q}"),
+    }
 }
 
 /// `GET api/v1/{path_and_query}` on `node` as `username`, decoded.
@@ -232,5 +281,7 @@ mod tests {
         assert_eq!(local_query(Some("node=x&cursor=1:2&before=9")), "");
         assert_eq!(local_query(None), "");
         assert_eq!(local_query(Some("nodes=1")), "nodes=1");
+        assert_eq!(forward_path("system", Some("node=b")), "system");
+        assert_eq!(forward_path("messages", Some("node=b&x=1")), "messages?x=1");
     }
 }

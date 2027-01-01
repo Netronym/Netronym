@@ -807,6 +807,8 @@ mod tests {
             client: "192.0.2.1".parse().unwrap(),
             client_name: None,
             group: Some("kids".into()),
+            client_id: None,
+            group_id: None,
             protocol: "udp".into(),
             qname: "ads.example".into(),
             qtype: "A".into(),

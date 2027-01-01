@@ -19,6 +19,9 @@ vulnerabilities privately to the maintainer, not in public issues.
   names from mDNS answers on the local network; it never sends. A record counts only for the
   address its packet came from, and a name expires after 24 hours. Such names only label clients;
   they never identify one by MAC address or by `host:` name.
+- **mDNS advertisement** (`[http] mdns_advertise`, on by default, Linux): the server announces
+  `_netronym._tcp` on the local network, which tells everyone there its version, instance id and
+  web port. Turn it off with `[http] mdns_advertise = false`.
 - **Device name sources** (`[[runtime_clients.source]]`): the server polls the routers and lease
   files you list. A router's answer decides which MAC address an address has, so it can make a
   MAC-identified client match: use `https://` with certificate checking (`tls_ca` for a

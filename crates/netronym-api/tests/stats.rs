@@ -725,3 +725,127 @@ async fn upstream_health_reports_a_forwarder_after_a_query() {
     let (_, v) = e.call("GET", "/stats", None).await;
     assert!(v.is_object());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn system_has_lifetime_counters() {
+    let e = Env::new(CONFIG).await;
+    let (status, v) = e.call("GET", "/system", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["queries_total"], 0);
+    let since: jiff::Timestamp = v["counters_since"].as_str().unwrap().parse().unwrap();
+    assert!(since <= jiff::Timestamp::now());
+
+    e.query("ads.test.", Rtype::A, "192.0.2.50").await;
+    e.query("nas.lan.", Rtype::A, "192.0.2.51").await;
+    let (_, v) = e.call("GET", "/system", None).await;
+    assert_eq!(
+        (v["queries_total"].as_u64(), v["blocked_total"].as_u64()),
+        (Some(2), Some(1))
+    );
+    e.query("nas.lan.", Rtype::A, "192.0.2.51").await;
+    let (_, v) = e.call("GET", "/system", None).await;
+    assert_eq!(v["queries_total"], 3);
+
+    // Clearing the statistics does not touch the lifetime counters.
+    e.pipeline.stats().unwrap().flush();
+    let (status, _) = e.call("DELETE", "/stats", None).await;
+    assert!(status.is_success());
+    let (_, v) = e.call("GET", "/system", None).await;
+    assert_eq!(v["queries_total"], 3);
+    assert_eq!(
+        v["counters_since"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap(),
+        since
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_per_client_and_group_follow_renames() {
+    let e = Env::new(CONFIG).await;
+    let (s, v) = e
+        .call(
+            "POST",
+            "/filtering/groups",
+            Some(serde_json::json!({"name": "Kids", "networks": ["192.0.2.0/24"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    for (name, ip, group) in [
+        ("Tab", "192.0.2.50", Some("Kids")),
+        ("Spare", "192.0.2.99", None),
+    ] {
+        let (s, v) = e
+            .call(
+                "POST",
+                "/filtering/clients",
+                Some(serde_json::json!({"name": name, "ids": [ip], "group": group})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+    e.query("nas.lan.", Rtype::A, "192.0.2.50").await;
+    e.query("ads.test.", Rtype::A, "192.0.2.50").await;
+    e.query("nas.lan.", Rtype::A, "192.0.2.60").await;
+    e.pipeline.stats().unwrap().flush();
+
+    let find = |v: &serde_json::Value, list: &str, name: &str| {
+        let o = v[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap()
+            .clone();
+        (
+            o["queries"].as_u64().unwrap(),
+            o["blocked"].as_u64().unwrap(),
+        )
+    };
+    let (status, v) = e.call("GET", "/stats/clients?span=day", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(find(&v, "clients", "Tab"), (2, 1));
+    assert_eq!(find(&v, "clients", "Spare"), (0, 0));
+    assert_eq!(find(&v, "groups", "Kids"), (3, 1));
+    assert!(v["since_ms"].as_i64().unwrap() < v["until_ms"].as_i64().unwrap());
+
+    let (_, clients) = e.call("GET", "/filtering/clients/Tab", None).await;
+    let (status, _) = e
+        .call(
+            "PUT",
+            &format!("/filtering/clients/{}", clients["id"].as_str().unwrap()),
+            Some(serde_json::json!({"name": "Tablet", "ids": ["192.0.2.50"], "group": "Kids"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, v) = e.call("GET", "/stats/clients", None).await;
+    assert_eq!(
+        find(&v, "clients", "Tablet"),
+        (2, 1),
+        "the history follows the rename"
+    );
+
+    // Outside a cluster `cluster` is this node; a custom range works; other names don't exist.
+    let (_, same) = e.call("GET", "/stats/clients?node=cluster", None).await;
+    assert_eq!(same, v);
+    let since = netronym_stats::now_ms() - 3_600_000;
+    let (status, v) = e
+        .call("GET", &format!("/stats/clients?since={since}"), None)
+        .await;
+    assert_eq!(
+        (status, find(&v, "groups", "Kids")),
+        (StatusCode::OK, (3, 1))
+    );
+    assert_eq!(
+        e.call("GET", "/stats/clients?node=nope", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        e.call("GET", "/stats/clients?since=9&until=1", None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}

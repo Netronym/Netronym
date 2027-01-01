@@ -53,6 +53,12 @@ pub struct Counts {
     /// Queries by group, kind, upstream and response code: `group\tkind\tupstream\trcode`, each
     /// empty for none (see [`parse_flow`]).
     pub flows: Tally,
+    /// Queries and blocked queries by the persistent client's id, and by the effective group's
+    /// id: counts that survive renames. Bounded by the configuration.
+    pub client_ids: Tally,
+    pub blocked_client_ids: Tally,
+    pub group_ids: Tally,
+    pub blocked_group_ids: Tally,
     /// Queries decided by each list's rules (every holder), and by that list alone; saved in
     /// `list_hours`, not in the JSON.
     #[serde(skip)]
@@ -200,6 +206,18 @@ impl Counts {
             }
         };
         bump(&mut self.clients, client, 1);
+        if let Some(id) = &e.client_id {
+            bump(&mut self.client_ids, id, 1);
+            if e.kind == Kind::Blocked {
+                bump(&mut self.blocked_client_ids, id, 1);
+            }
+        }
+        if let Some(id) = &e.group_id {
+            bump(&mut self.group_ids, id, 1);
+            if e.kind == Kind::Blocked {
+                bump(&mut self.blocked_group_ids, id, 1);
+            }
+        }
         bump(&mut self.domains, &e.qname, 1);
         if e.kind == Kind::Blocked {
             bump(&mut self.blocked_domains, &e.qname, 1);
@@ -288,6 +306,10 @@ impl Counts {
             (&mut self.blocked_clients, &o.blocked_clients),
             (&mut self.upstreams, &o.upstreams),
             (&mut self.upstream_us, &o.upstream_us),
+            (&mut self.client_ids, &o.client_ids),
+            (&mut self.blocked_client_ids, &o.blocked_client_ids),
+            (&mut self.group_ids, &o.group_ids),
+            (&mut self.blocked_group_ids, &o.blocked_group_ids),
         ] {
             for (k, v) in theirs {
                 bump(mine, k, *v);
@@ -318,6 +340,10 @@ impl Counts {
             &mut self.domains,
             &mut self.blocked_domains,
             &mut self.blocked_clients,
+            &mut self.client_ids,
+            &mut self.blocked_client_ids,
+            &mut self.group_ids,
+            &mut self.blocked_group_ids,
         ] {
             if t.len() > keep {
                 prune(t, keep);

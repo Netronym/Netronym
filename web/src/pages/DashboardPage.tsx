@@ -193,9 +193,12 @@ function duration(secs: number) {
 
 const DASHBOARD_MESSAGES = 3;
 
-function MessagesCard() {
+/** The node a per-node request names: none for this node and for `cluster` (which only merges the alerts). */
+const nodeParam = (node: string) => (node && node !== "cluster" ? node : undefined);
+
+function MessagesCard({ node }: { node: string }) {
   const { t } = useTranslation();
-  const messages = useMessages();
+  const messages = useMessages(node);
   const list = messages.data ?? [];
   if (list.length === 0) return null;
   return (
@@ -212,15 +215,16 @@ function MessagesCard() {
   );
 }
 
-function VersionLine() {
+function VersionLine({ node }: { node: string }) {
   const { t } = useTranslation();
   const { can } = useAuth();
   const qc = useQueryClient();
-  const update = useQuery({ queryKey: ["system-update"], queryFn: () => unwrap(api.GET("/system/update")) });
+  const target = nodeParam(node);
+  const update = useQuery({ queryKey: ["system-update", target ?? ""], queryFn: () => unwrap(api.GET("/system/update", { params: { query: { node: target } } })) });
   const check = useMutation({
-    mutationFn: () => unwrap(api.POST("/system/update/check")),
+    mutationFn: () => unwrap(api.POST("/system/update/check", { params: { query: { node: target } } })),
     onSuccess: (u) => {
-      qc.setQueryData(["system-update"], u);
+      qc.setQueryData(["system-update", target ?? ""], u);
       void qc.invalidateQueries({ queryKey: ["messages"] });
     },
     onError: showError,
@@ -252,9 +256,10 @@ function VersionLine() {
   );
 }
 
-function SystemCard() {
+function SystemCard({ node }: { node: string }) {
   const { t } = useTranslation();
-  const sys = useQuery({ queryKey: ["system"], queryFn: () => unwrap(api.GET("/system")), refetchInterval: 30_000 });
+  const target = nodeParam(node);
+  const sys = useQuery({ queryKey: ["system", target ?? ""], queryFn: () => unwrap(api.GET("/system", { params: { query: { node: target } } })), refetchInterval: 30_000 });
   const s = sys.data;
   if (!s) return null;
   const h = s.host;
@@ -262,10 +267,20 @@ function SystemCard() {
   const diskUsed = h.disk_total_bytes && h.disk_free_bytes != null ? h.disk_total_bytes - h.disk_free_bytes : null;
   return (
     <Card withBorder padding="md">
-      <Title order={5} mb="xs">
-        {t("System")}
-      </Title>
-      <VersionLine />
+      <Group gap="xs" mb="xs">
+        <Title order={5}>{t("System")}</Title>
+        {node === "cluster" && (
+          <Text size="xs" c="dimmed" data-testid="system-this-node">
+            {t("this node")}
+          </Text>
+        )}
+        {target && (
+          <Badge variant="outline" size="sm" tt="none">
+            {target}
+          </Badge>
+        )}
+      </Group>
+      <VersionLine node={node} />
       <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs" mt="xs">
         <div>
           <Text size="xs" c="dimmed">{t("Uptime")}</Text>
@@ -313,11 +328,10 @@ function label(span: Span, ms: number) {
   return d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-function StatsSection() {
+function StatsSection({ node, setNode }: { node: string; setNode: (v: string) => void }) {
   const { t } = useTranslation();
   const { can } = useAuth();
   const [span, setSpan] = useState<Span>("day");
-  const [node, setNode] = useState("");
   const stats = useQuery({
     queryKey: ["stats", span, node],
     queryFn: () => unwrap(api.GET("/stats", { params: { query: { span, node: node || undefined } } })),
@@ -413,6 +427,7 @@ export function DashboardPage() {
   const { t } = useTranslation();
   const { can, status } = useAuth();
   const qc = useQueryClient();
+  const [node, setNode] = useState("");
   // Protection and messages change on the server first; the events keep this page current.
   useServerEvents([...(can("filtering") ? ["protection", "filtering"] : []), ...(can("dashboard") ? ["message"] : [])], (type) => {
     if (type !== "message") void qc.invalidateQueries({ queryKey: ["filtering"] });
@@ -421,12 +436,12 @@ export function DashboardPage() {
   return (
     <>
       <PageHeader title={t("Dashboard")} description={t("Netronym {{version}}", { version: status?.version ?? "" })} />
-      {can("dashboard") && <MessagesCard />}
+      {can("dashboard") && <MessagesCard node={node} />}
       {can("filtering") && <ProtectionCard />}
-      {can("dashboard") && <StatsSection />}
+      {can("dashboard") && <StatsSection node={node} setNode={setNode} />}
       {can("dashboard") && (
         <Stack mt="md">
-          <SystemCard />
+          <SystemCard node={node} />
         </Stack>
       )}
     </>

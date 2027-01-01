@@ -4283,6 +4283,17 @@
         ],
         "summary": "Protection state and list options.",
         "operationId": "get_filtering",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name (default this node). `cluster` is refused: this is\nper node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -4294,7 +4305,37 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
             "description": "",
             "content": {
               "application/json": {
@@ -4775,6 +4816,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -4839,6 +4881,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -4965,6 +5008,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -5025,6 +5069,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -5154,6 +5199,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -5678,6 +5724,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -5742,6 +5789,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -5868,6 +5916,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -5938,6 +5987,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -6067,6 +6117,7 @@
           {
             "name": "name",
             "in": "path",
+            "description": "The name or the id",
             "required": true,
             "schema": {
               "type": "string"
@@ -7539,6 +7590,140 @@
         ]
       }
     },
+    "/filtering/runtime-clients/{ip}/assign": {
+      "post": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Puts a device the server has seen into a group: the persistent client that has this address\nor MAC gets the group; otherwise a client is created for it (its address, and its MAC when\nknown, named as \"Add as client\" names it). Runs on this node, whose runtime table knows the\ndevice; the change itself is made on the cluster's primary.",
+        "operationId": "assign_runtime_client",
+        "parameters": [
+          {
+            "name": "ip",
+            "in": "path",
+            "description": "The device's address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "An existing client now has the group",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientConfig"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "A client was created",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown group or address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/filtering/services": {
       "get": {
         "tags": [
@@ -7966,6 +8151,17 @@
         ],
         "summary": "Things that need attention.",
         "operationId": "messages",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name (default this node), or `cluster` for every node's\nmessages, each with its `node`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -7991,6 +8187,26 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
             "description": "",
             "content": {
               "application/json": {
@@ -11042,6 +11258,141 @@
         ]
       }
     },
+    "/stats/clients": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Queries and blocked queries per persistent client and per group over a span, counted by id so\nthat a rename keeps the history. Clients whose policy turns statistics off are not counted.",
+        "operationId": "level_counts",
+        "parameters": [
+          {
+            "name": "span",
+            "in": "query",
+            "description": "`hour`, `day`, `week`, `month`, `year`. Default `day`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "The time span of a summary.",
+              "enum": [
+                "hour",
+                "day",
+                "week",
+                "month",
+                "year"
+              ]
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "A custom range instead of `span`: from this time (RFC 3339 or Unix milliseconds), per\nhour up to 7 days, else per day.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "The end of the custom range (default now).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name, or `cluster` for every node added up (by id).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LevelCounts"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/stats/flow": {
       "get": {
         "tags": [
@@ -11434,6 +11785,17 @@
         ],
         "summary": "The version, uptime, host resources, listeners and sizes on disk.",
         "operationId": "system",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name (default this node). `cluster` is refused: this is\nper node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -11441,6 +11803,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SystemStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -11456,6 +11828,26 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
             "description": "",
             "content": {
               "application/json": {
@@ -11735,6 +12127,17 @@
         ],
         "summary": "Whether a newer release is published (checked once a day; nothing is installed).",
         "operationId": "update_status",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name (default this node). `cluster` is refused: this is\nper node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -11742,6 +12145,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UpdateInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -11757,6 +12170,26 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
             "description": "",
             "content": {
               "application/json": {
@@ -11784,6 +12217,17 @@
         ],
         "summary": "Checks for a newer release now (also when the daily check is off).",
         "operationId": "update_check",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name (default this node). `cluster` is refused: this is\nper node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -11791,6 +12235,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UpdateInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -11806,6 +12260,26 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
             "description": "",
             "content": {
               "application/json": {
@@ -15109,6 +15583,26 @@
           }
         }
       },
+      "AssignRequest": {
+        "type": "object",
+        "required": [
+          "group"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "description": "The group's name or id."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name for a client that is created (default: the device's suggested name, else the\nfirst label of its name, else the address); ignored when a client is updated."
+          }
+        },
+        "additionalProperties": false
+      },
       "AuditPage": {
         "type": "object",
         "description": "A page of the change history, newest first.",
@@ -16192,6 +16686,11 @@
                   "null"
                 ],
                 "description": "The group whose policy the client inherits; none: the group matching its address, or\nthe defaults."
+              },
+              "id": {
+                "type": "string",
+                "description": "Stable id (not `ids`, the identifiers): generated by the server, kept across renames and\naccepted in API paths instead of the name. Read-only in the API (ignored in request bodies).",
+                "readOnly": true
               },
               "ids": {
                 "type": "array",
@@ -17931,6 +18430,11 @@
                 "type": "boolean",
                 "description": "A disabled group is ignored: its networks and members get the defaults."
               },
+              "id": {
+                "type": "string",
+                "description": "Stable id (not `ids`, the identifiers): generated by the server, kept across renames and\naccepted in API paths instead of the name. Read-only in the API (ignored in request bodies).",
+                "readOnly": true
+              },
               "name": {
                 "type": "string",
                 "description": "Unique name."
@@ -18561,6 +19065,79 @@
           "warning",
           "info"
         ]
+      },
+      "LevelCount": {
+        "type": "object",
+        "description": "The queries of one client or group.",
+        "required": [
+          "id",
+          "name",
+          "queries",
+          "blocked"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of which blocked.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The client's or group's id."
+          },
+          "name": {
+            "type": "string"
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries counted in the range.",
+            "minimum": 0
+          }
+        }
+      },
+      "LevelCounts": {
+        "type": "object",
+        "description": "Queries and blocked queries of every persistent client and group over a range.",
+        "required": [
+          "since_ms",
+          "until_ms",
+          "clients",
+          "groups"
+        ],
+        "properties": {
+          "clients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LevelCount"
+            },
+            "description": "Every persistent client, by name; zeros included."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LevelCount"
+            },
+            "description": "Every group, by name; zeros included."
+          },
+          "since_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The range covered, whole intervals as in `/stats` (Unix milliseconds)."
+          },
+          "unreachable_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For the whole cluster: the nodes that could not be asked."
+          },
+          "until_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "ListCatalogInfo": {
         "type": "object",
@@ -22476,6 +23053,13 @@
             ],
             "description": "The persistent client its requests match, if any."
           },
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of `client`."
+          },
           "device": {
             "oneOf": [
               {
@@ -22502,6 +23086,13 @@
               "null"
             ],
             "description": "The group its requests use, if any."
+          },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of `group`."
           },
           "ip": {
             "type": "string"
@@ -22992,6 +23583,13 @@
               "null"
             ],
             "description": "The web UI page about it."
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `node=cluster`: the node it is about."
           },
           "text": {
             "type": "string"
@@ -23889,13 +24487,27 @@
           "query_log_bytes",
           "zone_store_bytes",
           "filter_lists_bytes",
-          "dhcp_enabled"
+          "dhcp_enabled",
+          "queries_total",
+          "blocked_total",
+          "counters_since"
         ],
         "properties": {
+          "blocked_total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Blocked queries since `counters_since` (`netronym_queries_total{outcome=\"blocked\"}`).",
+            "minimum": 0
+          },
           "cache_entries": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "counters_since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the counters started (this process's start), RFC 3339."
           },
           "dhcp_enabled": {
             "type": "boolean"
@@ -23918,6 +24530,12 @@
           },
           "listeners": {
             "$ref": "#/components/schemas/Listeners"
+          },
+          "queries_total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries since `counters_since` (every outcome, whatever the statistics settings): only\ngrows while the server runs and is back to 0 after a restart. The sum of Prometheus'\n`netronym_queries_total`. Per node.",
+            "minimum": 0
           },
           "query_log_bytes": {
             "type": "integer",

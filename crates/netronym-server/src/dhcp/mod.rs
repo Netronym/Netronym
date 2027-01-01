@@ -31,7 +31,7 @@
 //! seeded with those of the leases and reservations at start.
 
 #[cfg(target_os = "linux")]
-mod net;
+pub(crate) mod net;
 #[cfg(target_os = "linux")]
 pub use net::ProbeAnswer;
 

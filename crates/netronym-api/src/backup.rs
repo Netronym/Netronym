@@ -817,6 +817,8 @@ mod tests {
                     client: "192.0.2.1".parse().unwrap(),
                     client_name: None,
                     group: None,
+                    client_id: None,
+                    group_id: None,
                     protocol: "udp".into(),
                     qname: "a.test".into(),
                     qtype: "A".into(),
