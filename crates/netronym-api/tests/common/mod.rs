@@ -383,3 +383,131 @@ impl Env {
             .collect()
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Server-sent events.
+
+/// One frame of an event stream: the event name, the id and the data.
+pub type Frame = (Option<String>, Option<String>, String);
+
+/// An open event stream: the status and headers of the answer, and the frames as they come.
+pub struct SseReader {
+    pub status: StatusCode,
+    pub headers: axum::http::HeaderMap,
+    body: Body,
+    buf: String,
+    /// Keep-alive comments seen so far.
+    pub comments: usize,
+    /// The last `retry:` value seen.
+    pub retry: Option<u64>,
+    pub ended: bool,
+}
+
+impl SseReader {
+    /// The next frame, or `None` when the stream ended or nothing came within `wait`.
+    pub async fn next(&mut self, wait: std::time::Duration) -> Option<Frame> {
+        loop {
+            if let Some(end) = self.buf.find("\n\n") {
+                let block: String = self.buf.drain(..end + 2).collect();
+                let (mut event, mut id, mut data) = (None, None, Vec::new());
+                let mut any = false;
+                for line in block.lines() {
+                    if line.starts_with(':') {
+                        self.comments += 1;
+                    } else if let Some(v) = line.strip_prefix("event:") {
+                        event = Some(v.trim().to_string());
+                        any = true;
+                    } else if let Some(v) = line.strip_prefix("id:") {
+                        id = Some(v.trim().to_string());
+                        any = true;
+                    } else if let Some(v) = line.strip_prefix("data:") {
+                        data.push(v.strip_prefix(' ').unwrap_or(v).to_string());
+                        any = true;
+                    } else if let Some(v) = line.strip_prefix("retry:") {
+                        self.retry = v.trim().parse().ok();
+                        any = true;
+                    }
+                }
+                if any {
+                    return Some((event, id, data.join("\n")));
+                }
+                continue;
+            }
+            if self.ended {
+                return None;
+            }
+            match tokio::time::timeout(wait, self.body.frame()).await {
+                Err(_) => return None,
+                Ok(None) => {
+                    self.ended = true;
+                }
+                Ok(Some(frame)) => {
+                    if let Ok(d) = frame.unwrap().into_data() {
+                        self.buf.push_str(&String::from_utf8_lossy(&d));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The next frame as (event name, id, JSON data).
+    pub async fn event(
+        &mut self,
+        wait: std::time::Duration,
+    ) -> Option<(String, Option<String>, Value)> {
+        let (e, id, data) = self.next(wait).await?;
+        Some((
+            e.unwrap_or_default(),
+            id,
+            serde_json::from_str(&data).unwrap(),
+        ))
+    }
+
+    /// Everything that is left, as an error answer's JSON.
+    pub async fn error_body(&mut self) -> Value {
+        let mut all = std::mem::take(&mut self.buf).into_bytes();
+        while let Some(Ok(f)) = self.body.frame().await {
+            if let Ok(d) = f.into_data() {
+                all.extend_from_slice(&d);
+            }
+        }
+        serde_json::from_slice(&all).unwrap_or(Value::Null)
+    }
+}
+
+impl Client {
+    /// Opens `GET path` (below `/api/v1`) and keeps the body for reading frames.
+    pub async fn stream(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        extra: &[(&str, &str)],
+    ) -> SseReader {
+        let mut req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/v1{path}"));
+        for (k, v) in extra {
+            req = req.header(*k, *v);
+        }
+        if let Some(t) = token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let addr: SocketAddr = format!("{ADDR}:40000").parse().unwrap();
+        let resp = self
+            .app
+            .clone()
+            .layer(MockConnectInfo(addr))
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        SseReader {
+            status: resp.status(),
+            headers: resp.headers().clone(),
+            body: resp.into_body(),
+            buf: String::new(),
+            comments: 0,
+            retry: None,
+            ended: false,
+        }
+    }
+}

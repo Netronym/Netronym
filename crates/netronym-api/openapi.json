@@ -4186,6 +4186,96 @@
         ]
       }
     },
+    "/events": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "What happens on this node: protection and pauses, filtering changes, server messages, new\nclients and DHCP leases. `Last-Event-ID` replays what a reconnecting client missed.",
+        "operationId": "stream_events",
+        "parameters": [
+          {
+            "name": "types",
+            "in": "query",
+            "description": "Comma-separated: protection, pause, filtering, message, client, dhcp_lease. Default:\nevery type you may see.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent events: `ready` (EventsReady), `resync` (EventsResync), `end` (StreamEnd) and the types of EventKind; see CONFIGURATION.md",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/filtering": {
       "get": {
         "tags": [
@@ -8484,6 +8574,237 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/querylog/stream": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "The query log as it is written: the rows the stats writer stores (every `/querylog`\nfilter applies), this node only. `after` or `Last-Event-ID` resumes from the stored log.",
+        "operationId": "stream_query_log",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Entries older than this id (the previous page's `next`).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Entries newer than this id (for following the log; still newest first).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many (default 100, at most 1000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "From this time (Unix milliseconds).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Up to this time (Unix milliseconds).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `10.35.80.*`, `*laptop*`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "qtype",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rcode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`blocked`, `cached`, ...; `filtered`: blocked or rewritten; `allowed`: an allow rule.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "protocol",
+            "in": "query",
+            "description": "`udp`, `tcp`, `tls`, `https`, `quic`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "upstream",
+            "in": "query",
+            "description": "Part of the upstream server's name or address, or a pattern with `*` and `?`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dnssec",
+            "in": "query",
+            "description": "`validated`: DNSSEC-validated answers; `unvalidated`: resolved answers without AD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rate",
+            "in": "query",
+            "description": "Rows per second at most (1-1000, default 100), for live rows (not for the rows sent when\nresuming); the oldest of a frame that goes over it are counted in `skipped`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "Only this node's name: the stream is per node.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent events: `ready` (QueryStreamReady), `queries` (QueryStreamBatch), `cleared` (QueryStreamCleared) and `end` (StreamEnd); see CONFIGURATION.md",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "description": "",
             "content": {
               "application/json": {
@@ -15274,6 +15595,12 @@
           }
         }
       },
+      "ClientAction": {
+        "type": "string",
+        "enum": [
+          "appeared"
+        ]
+      },
       "ClientActivity": {
         "type": "object",
         "description": "What the query log knows about one client address.",
@@ -15389,6 +15716,29 @@
           }
         ],
         "description": "A persistent client as configured."
+      },
+      "ClientEvent": {
+        "type": "object",
+        "description": "An address queried that this node had not seen recently.",
+        "required": [
+          "action",
+          "ip",
+          "first_seen_ms"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ClientAction"
+          },
+          "first_seen_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix milliseconds.",
+            "minimum": 0
+          },
+          "ip": {
+            "type": "string"
+          }
+        }
       },
       "ClientSourceEntry": {
         "type": "object",
@@ -15807,6 +16157,60 @@
               "null"
             ],
             "description": "A name for the device, for an address that is not a client yet. Only pre-fills an editor."
+          }
+        }
+      },
+      "DhcpLeaseEvent": {
+        "type": "object",
+        "description": "A DHCP lease was given to a new address, or ended.",
+        "required": [
+          "action",
+          "scope",
+          "address",
+          "hardware_address",
+          "obtained",
+          "expires",
+          "reserved",
+          "new_device"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/LeaseAction"
+          },
+          "address": {
+            "type": "string"
+          },
+          "expires": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds.",
+            "minimum": 0
+          },
+          "hardware_address": {
+            "type": "string",
+            "description": "`AA-BB-CC-DD-EE-FF`, as in `GET /dhcp/leases`."
+          },
+          "host_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "new_device": {
+            "type": "boolean",
+            "description": "Leased: the scope never leased to this device before. Released: false."
+          },
+          "obtained": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds.",
+            "minimum": 0
+          },
+          "reserved": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
           }
         }
       },
@@ -16346,6 +16750,219 @@
           }
         }
       },
+      "EventKind": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProtectionEvent"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "protection"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PauseEvent"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "pause"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FilteringEvent"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "filtering"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MessageEvent"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "message"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ClientEvent"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "client"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DhcpLeaseEvent"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "dhcp_lease"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "description": "One kind of event, with its payload."
+      },
+      "EventsReady": {
+        "type": "object",
+        "description": "The first frame of `GET /events`.",
+        "required": [
+          "type",
+          "time",
+          "instance_id",
+          "revision",
+          "types",
+          "resumed"
+        ],
+        "properties": {
+          "instance_id": {
+            "type": "string",
+            "description": "This installation's id."
+          },
+          "last_event_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The newest event id so far; null before the first event.",
+            "minimum": 0
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "This node's name in a cluster; null otherwise."
+          },
+          "resumed": {
+            "type": "boolean",
+            "description": "`Last-Event-ID` was replayed: nothing was missed."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`GET /filtering`'s `revision` now.",
+            "minimum": 0
+          },
+          "time": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "type": {
+            "type": "string",
+            "description": "`ready`."
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The types this stream carries."
+          }
+        }
+      },
+      "EventsResync": {
+        "type": "object",
+        "description": "Tells the client to refetch what it caches.",
+        "required": [
+          "type",
+          "time",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "`lagged` (the client read too slowly) or `unknown_last_event_id`."
+          },
+          "time": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "type": {
+            "type": "string",
+            "description": "`resync`."
+          }
+        }
+      },
       "ExtendedErrorInfo": {
         "type": "object",
         "required": [
@@ -16449,6 +17066,20 @@
         },
         "additionalProperties": false
       },
+      "FilteringEvent": {
+        "type": "object",
+        "description": "The filtering configuration changed: refetch groups, clients and global settings.",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "FilteringOptions": {
         "type": "object",
         "properties": {
@@ -16520,7 +17151,8 @@
           "block_rules",
           "allow_rules",
           "block_firefox_doh",
-          "block_icloud_private_relay"
+          "block_icloud_private_relay",
+          "revision"
         ],
         "properties": {
           "active": {
@@ -16571,6 +17203,12 @@
           "protection": {
             "type": "boolean",
             "description": "The protection switch as configured."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Changes whenever the filtering configuration or a pause changes on this node; compare for equality (it starts at a new value after a restart).",
+            "minimum": 0
           },
           "stale_after_days": {
             "type": "integer",
@@ -17195,6 +17833,13 @@
           "secondary_forwarder",
           "catalog",
           "secondary_catalog"
+        ]
+      },
+      "LeaseAction": {
+        "type": "string",
+        "enum": [
+          "leased",
+          "released"
         ]
       },
       "LeaseFormat": {
@@ -18047,6 +18692,44 @@
               "minimum": 0
             },
             "description": "The lists merged into it and deleted; groups and clients that used them use `kept`."
+          }
+        }
+      },
+      "MessageAction": {
+        "type": "string",
+        "enum": [
+          "raised",
+          "cleared"
+        ]
+      },
+      "MessageEvent": {
+        "type": "object",
+        "description": "A server message (`GET /messages`) appeared or went away.",
+        "required": [
+          "action",
+          "level",
+          "code",
+          "text"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/MessageAction"
+          },
+          "code": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string",
+            "description": "`error`, `warning` or `info`."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
           }
         }
       },
@@ -19033,6 +19716,55 @@
             "type": "string"
           }
         }
+      },
+      "PauseCause": {
+        "type": "string",
+        "description": "Why a pause event happened.",
+        "enum": [
+          "pause",
+          "resume",
+          "expired"
+        ]
+      },
+      "PauseEvent": {
+        "type": "object",
+        "description": "The pause of a group or client started or ended.",
+        "required": [
+          "level",
+          "name",
+          "revision",
+          "cause"
+        ],
+        "properties": {
+          "cause": {
+            "$ref": "#/components/schemas/PauseCause"
+          },
+          "level": {
+            "$ref": "#/components/schemas/PauseLevel"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; null when the pause ended."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PauseLevel": {
+        "type": "string",
+        "enum": [
+          "group",
+          "client"
+        ]
       },
       "PauseRequest": {
         "type": "object",
@@ -20050,6 +20782,52 @@
           }
         }
       },
+      "ProtectionCause": {
+        "type": "string",
+        "description": "Why a protection event happened.",
+        "enum": [
+          "switch",
+          "pause",
+          "resume",
+          "expired"
+        ]
+      },
+      "ProtectionEvent": {
+        "type": "object",
+        "description": "The global protection switch or the pause for everyone changed.",
+        "required": [
+          "protection",
+          "active",
+          "revision",
+          "cause"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "Whether blocking applies now (on and not paused)."
+          },
+          "cause": {
+            "$ref": "#/components/schemas/ProtectionCause"
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; null when not paused."
+          },
+          "protection": {
+            "type": "boolean",
+            "description": "The switch as configured."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`GET /filtering`'s `revision` after the change.",
+            "minimum": 0
+          }
+        }
+      },
       "QueryKind": {
         "type": "string",
         "description": "How a query was answered.",
@@ -20062,6 +20840,99 @@
           "refused",
           "dropped"
         ]
+      },
+      "QueryStreamBatch": {
+        "type": "object",
+        "description": "A `queries` frame: stored rows that match the filters, oldest first.",
+        "required": [
+          "type",
+          "time",
+          "entries",
+          "skipped",
+          "gap"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogRow"
+            }
+          },
+          "gap": {
+            "type": "boolean",
+            "description": "Older matching rows were not sent: the rate cap dropped some, or a resume or catch-up is\ncut at 1000. Browse `GET /querylog` for them."
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows the rate cap dropped since the last frame (the older ones of a live batch).",
+            "minimum": 0
+          },
+          "time": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "type": {
+            "type": "string",
+            "description": "`queries`."
+          }
+        }
+      },
+      "QueryStreamCleared": {
+        "type": "object",
+        "description": "The `cleared` frame: the query log was cleared, so rows shown so far are gone; ids continue\nabove the old ones.",
+        "required": [
+          "type",
+          "time"
+        ],
+        "properties": {
+          "time": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "type": {
+            "type": "string",
+            "description": "`cleared`."
+          }
+        }
+      },
+      "QueryStreamReady": {
+        "type": "object",
+        "description": "The first frame of `GET /querylog/stream`.",
+        "required": [
+          "type",
+          "time",
+          "enabled",
+          "rate"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The id the stream resumes after."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "`[query_log] enabled`: nothing is stored, so nothing is sent, when it is off."
+          },
+          "rate": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows per second at most.",
+            "minimum": 0
+          },
+          "time": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "type": {
+            "type": "string",
+            "description": "`ready`."
+          }
+        }
       },
       "QuickRule": {
         "type": "object",
@@ -22172,6 +23043,29 @@
           "role": {
             "$ref": "#/components/schemas/NodeRole",
             "description": "This node's role."
+          }
+        }
+      },
+      "StreamEnd": {
+        "type": "object",
+        "description": "The last frame: the server closes the stream.",
+        "required": [
+          "type",
+          "time",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "`unauthorized`, `forbidden` or `shutdown`."
+          },
+          "time": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "type": {
+            "type": "string",
+            "description": "`end`."
           }
         }
       },

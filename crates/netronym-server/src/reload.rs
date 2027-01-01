@@ -193,6 +193,7 @@ impl Reloader {
     /// Lets reloads reconfigure the DHCP scopes (and DHCP send lease notifications).
     pub fn set_dhcp(&self, dhcp: Arc<crate::dhcp::DhcpService>) {
         dhcp.set_notifier(self.notifier.clone());
+        dhcp.set_events(self.pipeline.events().clone());
         let _ = self.dhcp.set(dhcp);
     }
 

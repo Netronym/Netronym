@@ -10,6 +10,7 @@ pub mod config;
 pub mod cookies;
 pub mod dhcp;
 pub mod encrypted;
+pub mod events;
 pub mod features;
 pub mod filtercmd;
 pub mod filterlists;

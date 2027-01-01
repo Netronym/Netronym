@@ -509,3 +509,68 @@ async fn lease_notifications() {
     );
     running.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lease_events() {
+    use netronym_server::events::{EventHub, EventKind, LeaseAction};
+    let relay_port = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let lab = NotifyLab {
+        dir: tempfile::tempdir().unwrap(),
+        zones: Arc::new(ZoneManager::new(
+            Arc::new(RwLock::new(AuthZones::new())),
+            None,
+            BTreeSet::new(),
+        )),
+        relay_port,
+    };
+    let hub = Arc::new(EventHub::new());
+    let (mut rx, _) = hub.subscribe_events(None);
+    let (running, relay, service) = lab.start("off", "http://127.0.0.1:9/hook").await;
+    service.set_events(hub.clone());
+    let mac = [0x02, 0, 0, 0, 0, 9];
+
+    let addr = take_lease(&relay, mac).await;
+    let ev = rx.try_recv().expect("a lease event");
+    let EventKind::DhcpLease(l) = &ev.kind else {
+        panic!("{ev:?}")
+    };
+    assert_eq!(l.action, LeaseAction::Leased);
+    assert_eq!(l.address, addr.to_string());
+    assert_eq!(l.hardware_address, "02-00-00-00-00-09");
+    assert_eq!(l.scope, "loop");
+    assert!(l.new_device && !l.reserved);
+
+    renew(&relay, mac, addr).await;
+    assert!(rx.try_recv().is_err(), "a renewal is not announced");
+
+    release(&relay, mac, addr, &service).await;
+    let ev = rx.try_recv().expect("a release event");
+    let EventKind::DhcpLease(l) = &ev.kind else {
+        panic!("{ev:?}")
+    };
+    assert_eq!((l.action, l.new_device), (LeaseAction::Released, false));
+
+    take_lease(&relay, mac).await;
+    let ev = rx.try_recv().expect("the next lease is announced");
+    let EventKind::DhcpLease(l) = &ev.kind else {
+        panic!("{ev:?}")
+    };
+    assert!(
+        l.action == LeaseAction::Leased && !l.new_device,
+        "seen before"
+    );
+
+    let empty = DhcpSection {
+        enabled: true,
+        scopes: Vec::new(),
+    };
+    assert!(service.reconfigure(&empty).unwrap());
+    let ev = rx.try_recv().expect("removing the scope ends its leases");
+    assert!(matches!(&ev.kind, EventKind::DhcpLease(l) if l.action == LeaseAction::Released));
+    running.shutdown();
+}

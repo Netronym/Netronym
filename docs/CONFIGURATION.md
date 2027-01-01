@@ -726,6 +726,109 @@ allow_signup = true
 group_map = { "DNS Admins" = "Administrators" }
 ```
 
+## Live streams (API)
+
+Two endpoints push instead of being polled, as server-sent events (`text/event-stream`):
+`GET /api/v1/querylog/stream` (the query log as it is written) and `GET /api/v1/events` (what
+happens on this node). They are read-only. Authenticate as for any other request: the
+`netronym_session` cookie (the web UI's `EventSource`, which works under `[http] base_path`) or
+`Authorization: Bearer <token>`. Tokens are never accepted in the URL.
+
+- **Frames:** `id: <decimal>`, `event: <type>` and `data: <one-line JSON>`, ended by a blank line.
+  Every `data` object has `type` (the event name) and `time` (RFC 3339 UTC, milliseconds). The
+  first frame also carries `retry: 5000`. Timestamps inside payloads are RFC 3339 strings or
+  `null`; Unix values keep the names and units of the REST API they mirror (`obtained` and
+  `expires` in seconds, `first_seen_ms`).
+- **Headers and keep-alive:** `Content-Type: text/event-stream`, `Cache-Control: no-cache` and
+  `X-Accel-Buffering: no`, and a `:` comment every 15 seconds so idle streams are not closed.
+- **Reverse proxies:** `X-Accel-Buffering: no` turns off response buffering in nginx (no
+  `proxy_buffering off` needed); keep `proxy_read_timeout` above 15 seconds. HTTP/2 is fine.
+- **Limits:** at most 8 open streams per user and 64 in all (both kinds together); more answer
+  `429` with the code `too_many_streams`.
+- **Sessions:** the request is authenticated when it connects. After that, every 30 seconds the
+  stream checks the session again; it ends with `end {reason: "unauthorized"}` when the session
+  is gone, expired or its user is disabled, and with `end {reason: "forbidden"}` when the
+  permission it needs is gone (for `/events`: when none of its types is permitted any more;
+  types that lose permission are dropped silently). The check counts as activity, so watching a
+  live view keeps a login session alive. The command line's token and cluster-token requests are
+  not rechecked. Reads write no change history entries.
+- **Shutdown:** the server sends `end {reason: "shutdown"}` and closes every stream, so a restart
+  does not wait for clients. `end` with `unauthorized` or `forbidden`: call `close()` and do not
+  reconnect; after `shutdown` the client may retry later.
+
+### `GET /api/v1/querylog/stream`
+
+The stored query log, followed live (Logs view). It takes the filters of `GET /querylog`
+(`client`, `group`, `name`, `qtype`, `rcode`, `kind`, `protocol`, `upstream`, `dnssec`, with the
+same wildcards), `after` (a row id), `rate` (rows per second, 1 to 1000, default 100) and
+optionally `node` (only this node's own name is accepted; `node=cluster` or another node answers
+`400`: poll `GET /querylog?node=...` for those). `before`, `limit`, `since` and `until` are
+ignored. The header `Last-Event-ID` overrides `after`.
+
+The rows are the stored rows: the stats writer publishes them right after it commits a batch, so
+they have the same ids as in `GET /querylog`, are anonymized when `anonymize_client_ip` is on,
+leave out `ignored` names and clients whose policy turns the query log off, and nothing is sent
+while `[query_log] enabled = false`. Latency is at most half a second.
+
+| Event | `id` | `data` (besides `type`, `time`) |
+| --- | --- | --- |
+| `ready` | none | `enabled` (`[query_log] enabled`), `after` (the id it resumes after, or null), `rate` |
+| `queries` | the newest row id considered, sent or skipped | `entries`: rows, oldest first, in the shape of `GET /querylog`'s entries; `skipped`: rows the rate cap dropped since the last frame; `gap`: older matching rows were not sent (the rate cap dropped some, or a resume or catch-up is cut at 1000 rows): browse `GET /querylog` for them |
+| `cleared` | `0` | the query log was cleared (`DELETE /querylog`): drop the rows shown so far; row ids go on above the old ones, and a reconnect with `Last-Event-ID: 0` resumes from the start |
+| `end` | none | `reason`: `unauthorized`, `forbidden` or `shutdown` |
+
+A `queries` frame is sent for each batch the writer stores that has matching rows. Frames
+without entries are not sent, except that a non-zero `skipped` or a `gap` is reported in the next
+frame that is sent, or alone when nothing else follows within a second.
+
+Resuming: with `after=<id>` or `Last-Event-ID`, up to 1000 stored matching rows newer than that id
+are sent first (as one `queries` frame), then the live rows. A consumer that reads too slowly is
+not cut off: it catches up from the database (up to 1000 rows), and only what is past that is
+reported as `gap: true`. The rows sent when resuming or catching up are not rate limited (at most
+1000 at once). Live rows are limited to `rate` per second: when a batch is over it, the newest
+rows are sent, the older ones are counted in `skipped` and `gap` is `true`.
+
+Row ids only grow: after the log is cleared (or pruned empty, or the server restarts) new rows
+continue above the highest id ever stored.
+
+### `GET /api/v1/events`
+
+What happens on this node, for any authenticated user (`types` is a comma-separated list; the
+default is every type the user may see, `403` when that is none). A type the user may not see,
+named in `types`, answers `403`; an unknown type `400`. Events belong to one node: on a cluster
+secondary they are that node's own, and a `filtering` event follows when it applies synced
+configuration. `Last-Event-ID` replays the events a reconnecting client missed.
+
+| Event | `id` | `data` (besides `type`, `time`) | Needs View on |
+| --- | --- | --- | --- |
+| `ready` | none | `instance_id`, `node` (cluster node name or null), `revision`, `last_event_id` (newest id or null), `types` (the effective list), `resumed` (`Last-Event-ID` was replayed) | none |
+| `resync` | newest id | `reason`: `lagged` or `unknown_last_event_id`: refetch whatever you cache | none |
+| `end` | none | `reason`: `unauthorized`, `forbidden` or `shutdown` | none |
+| `protection` | yes | `protection` (the switch), `active`, `paused_until`, `revision`, `cause`: `switch`, `pause`, `resume` or `expired` | Filtering |
+| `pause` | yes | `level`: `group` or `client`, `name`, `paused_until` (null when it ended), `revision`, `cause`: `pause`, `resume` or `expired` | Filtering |
+| `filtering` | yes | `revision`: the filtering configuration changed, refetch groups, clients and global settings | Filtering |
+| `message` | yes | `action`: `raised` or `cleared`, `level` (`error`, `warning`, `info`), `code`, `text`, `link` | Dashboard |
+| `client` | yes | `action`: `appeared`, `ip`, `first_seen_ms` | Filtering |
+| `dhcp_lease` | yes | `action`: `leased` or `released`, `scope`, `address`, `hardware_address` (as in `GET /dhcp/leases`: `AA-BB-...`), `host_name`, `obtained`, `expires`, `reserved`, `new_device` (leased: the scope never leased to this device before; released: false) | DHCP |
+
+- A protection switch change through `PATCH /filtering` sends `protection` (`cause: "switch"`)
+  and then `filtering`. Pause changes send `protection` or `pause` only; each carries the new
+  `revision`, so a client can update its cached revision without refetching. A pause that ends by
+  itself sends `cause: "expired"` (and raises the revision) when it ends.
+- `client` is sent when an address queries that this node has not seen since it started or for seven
+  days, so after a restart known devices appear again; dedupe on your side. Only `ip` and
+  `first_seen_ms` are known then: the MAC address and name arrive seconds later through
+  `GET /filtering/runtime-clients`.
+- `dhcp_lease` is sent for a lease to a new address and for every lease that ends (released,
+  expired, declined, replaced, scope removed); renewals are not sent.
+- `message` is sent when a server message (`GET /messages`) appears or goes away; messages are
+  compared every 15 seconds, and only while someone listens. Read `GET /messages` when `ready`
+  arrives: the events are changes from then on.
+- Event ids are one number per server process, starting at the startup time in milliseconds
+  times 1000, plus one for each event. The last 256 events are kept: a `Last-Event-ID` inside
+  them is replayed (`ready.resumed` is true), anything else (older, from an earlier process,
+  malformed) gets `resync` with no replay.
+
 ## [rate_limit]
 
 Queries per minute per client subnet, counted separately for UDP and TCP and averaged over
@@ -863,6 +966,12 @@ when the object changed since that tag was read the answer is `412` and nothing 
 `application/merge-patch+json`): objects merge, `null` removes a setting, other values replace,
 so `{"filtering": false}` changes one setting and nothing else. The web UI saves only what you
 changed and warns when the same fields changed elsewhere in the meantime.
+
+`GET /api/v1/filtering` and every answer that returns the protection status carry a `revision`:
+a number of this node that changes whenever the filtering configuration or a pause changes
+(including a pause ending), and starts at a new value after a restart. It is not persisted and
+list refreshes do not change it; compare it for equality to know whether to refetch (the
+`revision` of `GET /events` events is the same number).
 
 `[[filtering.filter_list]]`:
 
@@ -1540,6 +1649,8 @@ addresses, or an Extended DNS Error 15 Blocked or 17 Filtered) is logged and cou
 blocked, with the reason `blocked_upstream`. The web UI and `GET /api/v1/querylog` filter on all of these (`client`: an address or a client's name, exactly or a pattern with `*` and `?`; `group`: a group's name, any case, or a pattern; `name`, `upstream`, `kind`, `qtype`, `rcode`, `protocol`, `dnssec`, `since`, `until`), also with `node=cluster` across a cluster;
 `GET /api/v1/querylog/export` downloads the matches as CSV or JSON Lines (at most 100,000), and
 `netronymd querylog tail [-f]` prints them on the server (`--client`, `--group`, `--name`, `--kind`).
+`GET /api/v1/querylog/stream` follows the log live with the same filters (this node only; see
+[Live streams](#live-streams-api)), and the web UI's Live switch uses it.
 
 ## [statistics]
 

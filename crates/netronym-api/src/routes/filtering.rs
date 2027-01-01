@@ -202,6 +202,8 @@ pub struct FilteringStatus {
     block_firefox_doh: bool,
     /// iCloud Private Relay's names are answered NXDOMAIN.
     block_icloud_private_relay: bool,
+    /// Changes whenever the filtering configuration or a pause changes on this node; compare for equality (it starts at a new value after a restart).
+    revision: u64,
 }
 
 fn status_of(server: &Server, section: &FilteringSection) -> FilteringStatus {
@@ -221,6 +223,7 @@ fn status_of(server: &Server, section: &FilteringSection) -> FilteringStatus {
         allow_rules: f.filter().allow.rule_count(),
         block_firefox_doh: section.block_firefox_doh,
         block_icloud_private_relay: section.block_icloud_private_relay,
+        revision: server.filters.revision(),
     }
 }
 

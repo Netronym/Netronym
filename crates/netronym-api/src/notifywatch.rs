@@ -9,18 +9,10 @@ use std::time::Duration;
 use netronym_server::notifications::EventWatch;
 
 use crate::Server;
-use crate::routes::system::{Level, collect};
+use crate::routes::system::{collect, level_name};
 
 const EVERY: Duration = Duration::from_secs(60);
 const STATE_FILE: &str = "notified-messages.json";
-
-fn level_name(l: Level) -> &'static str {
-    match l {
-        Level::Error => "error",
-        Level::Warning => "warning",
-        Level::Info => "info",
-    }
-}
 
 /// Watches the server messages of `server`.
 pub fn spawn(server: Server) -> tokio::task::JoinHandle<()> {

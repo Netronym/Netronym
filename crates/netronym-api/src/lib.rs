@@ -17,6 +17,7 @@ mod mcp;
 pub mod notifywatch;
 pub mod oui;
 pub mod routes;
+pub mod streams;
 pub mod support;
 pub mod tools;
 mod web;
@@ -112,6 +113,8 @@ pub struct ApiState {
     pub(crate) tools: Option<Arc<dyn tools::ServerTools>>,
     /// The change history, once a server is attached.
     audit: Option<Arc<netronym_server::audit::AuditLog>>,
+    /// The open live streams.
+    pub(crate) streams: Arc<streams::Streams>,
 }
 
 /// The header `netronymd` names its operating system user in (accepted from its token only).
@@ -226,6 +229,7 @@ impl ApiState {
             router: std::sync::OnceLock::new(),
             tools: None,
             audit: None,
+            streams: Arc::default(),
             cli_token_hash: write_cli_token(data_dir),
         })
     }
@@ -375,6 +379,12 @@ impl ApiState {
                 })
     }
 
+    /// Ends every open live stream (`GET /events`, `GET /querylog/stream`) with an `end` frame;
+    /// called at shutdown, so clients do not hold the graceful stop back.
+    pub fn close_streams(&self) {
+        self.streams.close();
+    }
+
     /// Lets `POST /server/restart` restart the daemon through `notify`.
     pub fn with_tools(mut self, tools: Arc<dyn tools::ServerTools>) -> Self {
         self.tools = Some(tools);
@@ -512,6 +522,15 @@ where
         (name = "anomalies", description = "Unusual activity per device: findings with their evidence, acknowledging, relearning and mutes"),
         (name = "audit", description = "Change history: who changed what and when, with the difference"),
     ),
+    components(schemas(
+        streams::QueryStreamReady,
+        streams::QueryStreamBatch,
+        streams::QueryStreamCleared,
+        streams::StreamEnd,
+        streams::EventsReady,
+        streams::EventsResync,
+        netronym_server::events::EventKind,
+    )),
     modifiers(&SecuritySchemes),
 )]
 struct ApiDoc;
@@ -549,6 +568,7 @@ fn api_router() -> OpenApiRouter<Arc<ApiState>> {
         .merge(routes::cluster::router())
         .merge(routes::anomalies::router())
         .merge(routes::audit::router())
+        .merge(streams::router())
 }
 
 /// The OpenAPI document.
@@ -575,7 +595,7 @@ async fn security_headers(req: Request, next: Next) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    if api {
+    if api && !h.contains_key(header::CACHE_CONTROL) {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     resp

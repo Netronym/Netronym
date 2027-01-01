@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { api, unwrap, type Schemas } from "../api/client";
+import { useServerEvents } from "../components/live";
 import { MessageList, useMessages } from "../components/Messages";
 import { QuickRuleMenu } from "../components/QuickRuleMenu";
 import { AnomaliesCard } from "../components/AnomaliesCard";
@@ -405,6 +406,12 @@ function StatsSection() {
 export function DashboardPage() {
   const { t } = useTranslation();
   const { can, status } = useAuth();
+  const qc = useQueryClient();
+  // Protection and messages change on the server first; the events keep this page current.
+  useServerEvents([...(can("filtering") ? ["protection", "filtering"] : []), ...(can("dashboard") ? ["message"] : [])], (type) => {
+    if (type !== "message") void qc.invalidateQueries({ queryKey: ["filtering"] });
+    if (type === "message" || type === "resync") void qc.invalidateQueries({ queryKey: ["messages"] });
+  });
   return (
     <>
       <PageHeader title={t("Dashboard")} description={t("Netronym {{version}}", { version: status?.version ?? "" })} />

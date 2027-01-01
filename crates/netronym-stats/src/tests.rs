@@ -523,6 +523,51 @@ fn snapshots_for_backups() {
 }
 
 #[test]
+fn a_restored_log_never_lowers_the_next_id() {
+    let rec = |s: &Stats, n: usize| {
+        for _ in 0..n {
+            s.record(entry(
+                now_ms() - 1000,
+                "192.0.2.1",
+                "a.example",
+                Kind::Recursive,
+            ));
+        }
+        s.flush();
+    };
+    let (current, older, out) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = (
+        Stats::open(current.path(), Settings::default()).unwrap(),
+        Stats::open(older.path(), Settings::default()).unwrap(),
+    );
+    rec(&a, 3);
+    rec(&b, 1);
+    let copy = out.path().join("older.db");
+    assert!(snapshot(older.path(), &copy, true).unwrap());
+    let cur = current.path().join("querylog.db");
+    carry_id_floor(&cur, &copy).unwrap();
+    let c = rusqlite::Connection::open(&copy).unwrap();
+    assert_eq!(
+        store::newest_id(&c).unwrap(),
+        3,
+        "raised to the current log's"
+    );
+
+    // The other way round, the restored log keeps its own.
+    rec(&b, 4);
+    let newer = out.path().join("newer.db");
+    assert!(snapshot(older.path(), &newer, true).unwrap());
+    carry_id_floor(&cur, &newer).unwrap();
+    let c = rusqlite::Connection::open(&newer).unwrap();
+    assert_eq!(store::newest_id(&c).unwrap(), 5);
+    assert!(carry_id_floor(&out.path().join("none.db"), &newer).is_ok());
+}
+
+#[test]
 fn searches_by_group() {
     let dir = tempfile::tempdir().unwrap();
     let s = Stats::open(dir.path(), Settings::default()).unwrap();
@@ -926,4 +971,280 @@ fn rule_hits_group_by_rule() {
         ]
     );
     assert_eq!(s.rule_hits(now - DAY_MS, 1).unwrap().len(), 1);
+}
+
+#[test]
+fn insert_returns_increasing_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = store::open(&dir.path().join("q.db")).unwrap();
+    let batch: Vec<Box<Entry>> = (0..3)
+        .map(|i| Box::new(entry(i, "192.0.2.1", "a.test", Kind::Recursive)))
+        .collect();
+    let first = store::insert(&mut c, &batch).unwrap();
+    let second = store::insert(&mut c, &batch).unwrap();
+    assert_eq!(first.len(), 3);
+    assert!(first.windows(2).all(|w| w[0] < w[1]));
+    assert!(second[0] > first[2]);
+}
+
+#[test]
+fn matcher_agrees_with_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let names = [
+        "www.example.com",
+        "WWW.Example.org",
+        "ads.test",
+        "100%_sure.test",
+        "a_b.test",
+        "mail.google.com",
+        "x.y.z.local",
+    ];
+    let kinds = [
+        Kind::Recursive,
+        Kind::Cached,
+        Kind::Blocked,
+        Kind::Rewritten,
+        Kind::Refused,
+        Kind::Authoritative,
+        Kind::Dropped,
+    ];
+    for i in 0..30usize {
+        let mut e = entry(
+            1_000 + i as i64,
+            ["192.0.2.1", "192.0.2.22", "2001:db8::5"][i % 3],
+            names[i % names.len()],
+            kinds[i % kinds.len()],
+        );
+        e.client_name = [None, Some("Laptop"), Some("kid_phone")][i % 3].map(Into::into);
+        e.group = [None, Some("Kids"), Some("lab-1"), Some("100%")][i % 4].map(Into::into);
+        e.qtype = ["A", "AAAA", "MX"][i % 3].into();
+        e.protocol = ["udp", "tcp", "tls", "https"][i % 4].into();
+        e.upstream = [None, Some("9.9.9.9"), Some("dns.google")][i % 3].map(Into::into);
+        e.dnssec = [None, Some(true), Some(false)][i % 3];
+        if i % 5 == 0 {
+            e.reason = Some("allow_list".into());
+        }
+        s.record(e);
+    }
+    s.flush();
+    let all = s.search(&Search::default()).unwrap().entries;
+    assert_eq!(all.len(), 30);
+    fn set(k: &str, v: &str) -> Search {
+        let v = Some(v.to_string());
+        let mut s = Search::default();
+        match k {
+            "client" => s.client = v,
+            "group" => s.group = v,
+            "name" => s.name = v,
+            "qtype" => s.qtype = v,
+            "rcode" => s.rcode = v,
+            "kind" => s.kind = v,
+            "protocol" => s.protocol = v,
+            "upstream" => s.upstream = v,
+            "dnssec" => s.dnssec = v,
+            _ => unreachable!(),
+        }
+        s
+    }
+    let table = [
+        ("client", "192.0.2.1"),
+        ("client", "192.0.2.*"),
+        ("client", "192.0.2.?"),
+        ("client", "laptop"),
+        ("client", "Laptop"),
+        ("client", "*top"),
+        ("client", "kid_*"),
+        ("client", " 2001:db8::5 "),
+        ("group", "kids"),
+        ("group", "KIDS"),
+        ("group", "lab-*"),
+        ("group", "1%"),
+        ("group", "100%"),
+        ("name", "example"),
+        ("name", "EXAMPLE.COM."),
+        ("name", "*.google.com"),
+        ("name", "%"),
+        ("name", "a_b"),
+        ("name", "?.y.*"),
+        ("qtype", "aaaa"),
+        ("rcode", "refused"),
+        ("protocol", "TLS"),
+        ("upstream", "google"),
+        ("upstream", "9.9.9.?"),
+        ("dnssec", "validated"),
+        ("dnssec", "unvalidated"),
+        ("kind", "filtered"),
+        ("kind", "allowed"),
+        ("kind", "cached"),
+        ("kind", ""),
+        ("client", ""),
+    ];
+    for (k, v) in table {
+        let q = set(k, v);
+        let want: Vec<i64> = s.search(&q).unwrap().entries.iter().map(|e| e.id).collect();
+        let m = q.matcher().unwrap();
+        let got: Vec<i64> = all.iter().filter(|r| m.matches(r)).map(|r| r.id).collect();
+        assert_eq!(got, want, "{k}={v:?}");
+    }
+    let mixed = Search {
+        client: Some("192.0.2.*".into()),
+        kind: Some("filtered".into()),
+        qtype: Some("a".into()),
+        before: Some(5),
+        limit: Some(1),
+        ..Search::default()
+    };
+    let m = mixed.matcher().unwrap();
+    let unpaged = Search {
+        before: None,
+        limit: Some(1000),
+        ..mixed
+    };
+    let want: Vec<i64> = s
+        .search(&unpaged)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    let got: Vec<i64> = all.iter().filter(|r| m.matches(r)).map(|r| r.id).collect();
+    assert_eq!(got, want);
+    assert!(!want.is_empty());
+    assert!(set("kind", "bogus").matcher().is_err());
+    assert!(set("dnssec", "bogus").matcher().is_err());
+}
+
+#[derive(Default)]
+struct TestSink {
+    wanted: std::sync::atomic::AtomicBool,
+    rows: Mutex<Vec<LogRow>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl LiveSink for TestSink {
+    fn wanted(&self) -> bool {
+        self.wanted.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn publish(&self, rows: Vec<LogRow>) {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.rows.lock().unwrap().extend(rows);
+    }
+    fn cleared(&self) {}
+}
+
+fn sink_setup(settings: Settings) -> (tempfile::TempDir, Arc<Stats>, Arc<TestSink>) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), settings).unwrap();
+    let sink = Arc::new(TestSink::default());
+    sink.wanted.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.set_live_sink(sink.clone());
+    (dir, s, sink)
+}
+
+#[test]
+fn the_sink_gets_the_stored_rows() {
+    let mut settings = Settings::default();
+    settings.query_log.anonymize_client_ip = true;
+    settings.query_log.ignored = vec!["secret.test".into()];
+    let (_d, s, sink) = sink_setup(settings);
+    s.record(entry(1, "192.0.2.77", "a.test", Kind::Recursive));
+    s.record(entry(2, "192.0.2.78", "secret.test", Kind::Recursive));
+    s.record(Entry {
+        log: false,
+        ..entry(3, "192.0.2.79", "private.test", Kind::Recursive)
+    });
+    s.record(entry(4, "192.0.2.80", "b.test", Kind::Blocked));
+    s.flush();
+    let stored = s.search(&Search::default()).unwrap().entries;
+    let mut want = stored.clone();
+    want.reverse();
+    let got = sink.rows.lock().unwrap().clone();
+    assert_eq!(got, want);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].client, "192.0.2.0");
+}
+
+#[test]
+fn the_sink_is_silent_when_unwanted_or_the_log_is_off() {
+    let (_d, s, sink) = sink_setup(Settings::default());
+    sink.wanted
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    s.record(entry(1, "192.0.2.1", "a.test", Kind::Recursive));
+    s.flush();
+    assert_eq!(sink.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let mut off = Settings::default();
+    off.query_log.enabled = false;
+    let (_d, s, sink) = sink_setup(off);
+    s.record(entry(1, "192.0.2.1", "a.test", Kind::Recursive));
+    s.flush();
+    assert_eq!(sink.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn like_follows_sqlite() {
+    use store::like as l;
+    assert!(l("a%c", "ABC"));
+    assert!(l("a_c", "abc"));
+    assert!(!l("a_c", "ac"));
+    assert!(l("%", ""));
+    assert!(l("100\\%", "100%"));
+    assert!(!l("100\\%", "1000"));
+    assert!(l("%b%b", "abcb"));
+    assert!(!l("%b%b", "abc"));
+    assert!(l("é_", "éx"));
+}
+
+#[test]
+fn ids_continue_above_the_old_ones_after_a_clear_and_a_restart() {
+    use std::sync::Mutex as M;
+    #[derive(Default)]
+    struct Spy(M<Vec<String>>);
+    impl LiveSink for Spy {
+        fn wanted(&self) -> bool {
+            true
+        }
+        fn publish(&self, rows: Vec<LogRow>) {
+            let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
+            self.0.lock().unwrap().push(ids.join(","));
+        }
+        fn cleared(&self) {
+            self.0.lock().unwrap().push("cleared".into());
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let spy = Arc::new(Spy::default());
+    s.set_live_sink(spy.clone());
+    let now = now_ms();
+    for i in 0..3 {
+        s.record(entry(now - i, "192.0.2.1", "a.test", Kind::Recursive));
+    }
+    s.flush();
+    let old_max = s.search(&Search::default()).unwrap().entries[0].id;
+    assert_eq!(old_max, 3);
+
+    s.clear_log();
+    s.record(entry(now, "192.0.2.1", "b.test", Kind::Recursive));
+    s.flush();
+    let rows = s.search(&Search::default()).unwrap().entries;
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].id > old_max,
+        "ids go on above {old_max}: {}",
+        rows[0].id
+    );
+    assert_eq!(rows[0].id, 4);
+    assert_eq!(*spy.0.lock().unwrap(), ["1,2,3", "cleared", "4"]);
+
+    // Also when the log is empty at a restart.
+    s.clear_log();
+    s.shutdown();
+    drop(s);
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    s.record(entry(now, "192.0.2.1", "c.test", Kind::Recursive));
+    s.flush();
+    assert_eq!(s.search(&Search::default()).unwrap().entries[0].id, 5);
 }

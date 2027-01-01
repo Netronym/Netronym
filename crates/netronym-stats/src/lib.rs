@@ -35,13 +35,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 pub use counts::{Counts, ListCount, Top, UpstreamTop};
-pub use store::{ClientActivity, LogRow, Page, Search};
+pub use store::{ClientActivity, LogMatcher, LogRow, Page, Search};
 
 /// The queries each filter list decided over a window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -366,10 +366,20 @@ impl Live {
     }
 }
 
+/// Receives the rows the writer stored, as stored (ids, anonymized), in id order.
+pub trait LiveSink: Send + Sync {
+    /// Whether anyone listens (rows are only built then).
+    fn wanted(&self) -> bool;
+    fn publish(&self, rows: Vec<LogRow>);
+    /// The query log was cleared: what a listener showed is gone (new ids continue above the old).
+    fn cleared(&self);
+}
+
 /// The statistics and query log service.
 pub struct Stats {
     tx: SyncSender<Msg>,
     live: Arc<Mutex<Live>>,
+    sink: Arc<OnceLock<Arc<dyn LiveSink>>>,
     reader: Mutex<rusqlite::Connection>,
     settings: Mutex<Settings>,
     dropped: std::sync::atomic::AtomicU64,
@@ -419,6 +429,30 @@ pub fn snapshot(dir: &Path, out: &Path, queries: bool) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Raises the id floor of the query log copy at `staged` to the newest id `current` ever
+/// stored, so that restoring an older log never lowers the next id: a reader that remembers
+/// an id would otherwise miss the new rows. Without a `current` database there is nothing to do.
+pub fn carry_id_floor(current: &Path, staged: &Path) -> Result<(), String> {
+    if !current.exists() {
+        return Ok(());
+    }
+    let newest = store::newest_id(&store::open_read_only(current)?)?;
+    let copy = rusqlite::Connection::open(staged).map_err(|e| e.to_string())?;
+    copy.execute_batch(
+        "CREATE TABLE IF NOT EXISTS stats_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)",
+    )
+    .map_err(|e| e.to_string())?;
+    let kept = store::newest_id(&copy)?;
+    if newest > kept {
+        copy.execute(
+            "INSERT OR REPLACE INTO stats_meta (key, value) VALUES ('last_id', ?1)",
+            [newest],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 impl Stats {
     /// Opens (or creates) `<dir>/querylog.db` and starts the writer.
     pub fn open(dir: &Path, settings: Settings) -> Result<Arc<Stats>, String> {
@@ -432,23 +466,31 @@ impl Stats {
             live.lock().unwrap_or_else(|e| e.into_inner()).hour = Some((h, c));
         }
         let (tx, rx) = sync_channel(QUEUE);
+        let sink: Arc<OnceLock<Arc<dyn LiveSink>>> = Arc::default();
         let thread = {
             let live = live.clone();
+            let sink = sink.clone();
             let settings = settings.clone();
             std::thread::Builder::new()
                 .name("netronym-stats".into())
-                .spawn(move || writer_loop(writer, rx, live, settings))
+                .spawn(move || writer_loop(writer, rx, live, sink, settings))
                 .map_err(|e| e.to_string())?
         };
         Ok(Arc::new(Stats {
             tx,
             live,
+            sink,
             reader: Mutex::new(reader),
             settings: Mutex::new(settings),
             dropped: Default::default(),
             path,
             thread: Mutex::new(Some(thread)),
         }))
+    }
+
+    /// Hands the stored rows to `s` from now on; the first call wins.
+    pub fn set_live_sink(&self, s: Arc<dyn LiveSink>) {
+        let _ = self.sink.set(s);
     }
 
     /// The database file.
@@ -765,6 +807,7 @@ fn writer_loop(
     mut conn: rusqlite::Connection,
     rx: Receiver<Msg>,
     live: Arc<Mutex<Live>>,
+    sink: Arc<OnceLock<Arc<dyn LiveSink>>>,
     mut settings: Settings,
 ) {
     let mut batch: Vec<Box<Entry>> = Vec::new();
@@ -840,8 +883,13 @@ fn writer_loop(
             }
             Ok(Msg::ClearLog(done)) => {
                 batch.clear();
-                if let Err(e) = store::clear_log(&conn) {
-                    tracing::warn!(error = %e, "query log not cleared");
+                match store::clear_log(&conn) {
+                    Ok(()) => {
+                        if let Some(s) = sink.get() {
+                            s.cleared();
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "query log not cleared"),
                 }
                 ack = Some(done);
             }
@@ -873,8 +921,22 @@ fn writer_loop(
                 || batch.len() >= BATCH
                 || last_flush.elapsed() >= FLUSH_EVERY)
         {
-            if let Err(e) = store::insert(&mut conn, &batch) {
-                tracing::warn!(error = %e, lost = batch.len(), "query log entries not stored");
+            match store::insert(&mut conn, &batch) {
+                Ok(ids) => {
+                    if let Some(s) = sink.get()
+                        && s.wanted()
+                    {
+                        s.publish(
+                            ids.iter()
+                                .zip(&batch)
+                                .map(|(id, e)| LogRow::from_entry(*id, e))
+                                .collect(),
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, lost = batch.len(), "query log entries not stored");
+                }
             }
             batch.clear();
             last_flush = Instant::now();

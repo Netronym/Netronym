@@ -199,6 +199,7 @@ pub struct Pipeline {
     clients: Arc<crate::clients::ClientDirectory>,
     identifier: Arc<crate::identify::Identifier>,
     metrics: crate::metrics::Metrics,
+    events: Arc<crate::events::EventHub>,
 }
 
 /// The settings a configuration reload changes in a running pipeline.
@@ -260,6 +261,8 @@ impl Pipeline {
         let clients = Arc::new(crate::clients::ClientDirectory::new(
             settings.runtime_clients.clone(),
         ));
+        let events = Arc::new(crate::events::EventHub::new());
+        clients.set_events(events.clone());
         let identifier = Arc::new(crate::identify::Identifier::new(&settings.runtime_clients));
         let special = crate::special::SpecialZones::with_ddr(&settings.ddr);
         Pipeline {
@@ -283,7 +286,14 @@ impl Pipeline {
             clients,
             identifier,
             metrics: crate::metrics::Metrics::default(),
+            events,
         }
+    }
+
+    /// Where events (`GET /events`) and stored query log rows (`GET /querylog/stream`) are
+    /// published.
+    pub fn events(&self) -> &Arc<crate::events::EventHub> {
+        &self.events
     }
 
     /// Sets the cluster's secondaries (allowed to transfer and notified for the cluster's
@@ -572,6 +582,7 @@ impl Pipeline {
 
     /// Turns the query log and statistics on.
     pub fn set_stats(&self, stats: Arc<netronym_stats::Stats>) {
+        stats.set_live_sink(self.events.querylog_sink());
         let _ = self.stats.set(stats);
     }
 

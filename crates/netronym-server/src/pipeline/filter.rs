@@ -54,6 +54,7 @@ fn family_matches(qtype: Rtype, ip: &IpAddr) -> bool {
 impl Pipeline {
     /// Turns filtering on with `filters`.
     pub fn set_filters(&self, filters: Arc<crate::filterlists::FilterService>) {
+        filters.set_events(self.events.clone());
         let _ = self.filters.set(filters);
     }
 

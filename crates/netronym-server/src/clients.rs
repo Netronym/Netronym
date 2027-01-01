@@ -44,7 +44,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use netronym_filter::{Filtering, RuntimeSource};
@@ -293,6 +293,8 @@ pub struct ClientDirectory {
     /// Wakes the source task: the settings changed, or a read is wanted now.
     sources_wake: tokio::sync::Notify,
     mdns_status: Mutex<sources::MdnsStatus>,
+    /// Told when an address appears in `seen`.
+    events: OnceLock<Arc<crate::events::EventHub>>,
 }
 
 impl fmt::Debug for ClientDirectory {
@@ -535,6 +537,7 @@ impl ClientDirectory {
                 seen.remove(&oldest);
             }
         }
+        let inserted = !seen.contains_key(&ip);
         let s = seen.entry(ip).or_insert_with(|| {
             Arc::new(Seen {
                 first_ms: now,
@@ -544,6 +547,21 @@ impl ClientDirectory {
         });
         s.last_ms.store(now, Ordering::Relaxed);
         s.queries.fetch_add(1, Ordering::Relaxed);
+        drop(seen);
+        if inserted && let Some(hub) = self.events.get() {
+            hub.publish(crate::events::EventKind::Client(
+                crate::events::ClientEvent {
+                    action: crate::events::ClientAction::Appeared,
+                    ip: ip.to_string(),
+                    first_seen_ms: now,
+                },
+            ));
+        }
+    }
+
+    /// Lets `saw` announce addresses it sees for the first time.
+    pub fn set_events(&self, events: Arc<crate::events::EventHub>) {
+        let _ = self.events.set(events);
     }
 
     /// Every address that queried, or has a MAC address or a name, by address.
@@ -945,6 +963,28 @@ mod tests {
         assert_eq!(list[0].queries, 2);
         assert!(list[0].last_seen_ms >= list[0].first_seen_ms);
         assert!(list[0].mac.is_none() && list[0].name.is_none());
+    }
+
+    #[test]
+    fn a_new_address_is_announced_once() {
+        use crate::events::{EventHub, EventKind};
+        let dir = ClientDirectory::default();
+        let hub = Arc::new(EventHub::new());
+        dir.set_events(hub.clone());
+        let (mut rx, _) = hub.subscribe_events(None);
+        dir.saw("10.35.70.20".parse().unwrap());
+        dir.saw("10.35.70.20".parse().unwrap());
+        let EventKind::Client(c) = &rx.try_recv().unwrap().kind else {
+            panic!("a client event")
+        };
+        assert_eq!(c.ip, "10.35.70.20");
+        assert!(c.first_seen_ms > 1_600_000_000_000);
+        assert!(rx.try_recv().is_err());
+        dir.saw("::ffff:10.35.70.21".parse().unwrap());
+        let EventKind::Client(c) = &rx.try_recv().unwrap().kind else {
+            panic!("a second client event")
+        };
+        assert_eq!(c.ip, "10.35.70.21");
     }
 
     #[test]

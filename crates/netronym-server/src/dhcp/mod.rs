@@ -77,6 +77,7 @@ pub fn scope_interfaces(scopes: &[netronym_dhcp::config::ScopeConfig]) -> Vec<Sc
         .collect()
 }
 
+use crate::events::{DhcpLeaseEvent, EventKind, LeaseAction};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
@@ -184,6 +185,7 @@ pub struct DhcpService {
     lease_file: PathBuf,
     section: Mutex<DhcpSection>,
     notifier: std::sync::OnceLock<Arc<crate::notifications::Notifier>>,
+    events: std::sync::OnceLock<Arc<crate::events::EventHub>>,
     /// MAC addresses each scope has leased to (for `notify = "new_device"`).
     seen: Mutex<SeenMacs>,
 }
@@ -284,6 +286,7 @@ impl DhcpService {
             lease_file,
             section: Mutex::new(section.clone()),
             notifier: std::sync::OnceLock::new(),
+            events: std::sync::OnceLock::new(),
             seen: Mutex::new(seen),
         }))
     }
@@ -306,14 +309,25 @@ impl DhcpService {
         added
     }
 
+    /// Where `dhcp_lease` events are published.
+    pub fn set_events(&self, events: Arc<crate::events::EventHub>) {
+        let _ = self.events.set(events);
+    }
+
     /// Sends the notifications the scope asks for about its new leases; `prior`: the addresses
-    /// the client had before the request.
-    fn notify(&self, settings: &ScopeSettings, events: &[Event], prior: &[Ipv4Addr]) {
+    /// the client had before the request; `new_devices`: [`apply`](Self::apply)'s answer for
+    /// `events`.
+    fn notify(
+        &self,
+        settings: &ScopeSettings,
+        events: &[Event],
+        prior: &[Ipv4Addr],
+        new_devices: &[bool],
+    ) {
         use netronym_dhcp::config::LeaseNotify;
         let c = &settings.config;
-        for e in events {
+        for (e, &new_device) in events.iter().zip(new_devices) {
             let Event::Leased(l) = e else { continue };
-            let new_device = self.remember(&c.name, &l.mac);
             let wanted = !l.reserved
                 && match c.notify {
                     LeaseNotify::Off => false,
@@ -425,7 +439,7 @@ impl DhcpService {
         };
         match ended {
             Some((settings, e)) => {
-                self.apply(&settings, &[e]);
+                self.apply(&settings, &[e], &[]);
                 self.save();
                 true
             }
@@ -468,21 +482,29 @@ impl DhcpService {
             }
         }
         for (settings, e) in &ended {
-            self.apply(settings, std::slice::from_ref(e));
+            self.apply(settings, std::slice::from_ref(e), &[]);
         }
         *self.section.lock().unwrap_or_else(|e| e.into_inner()) = section.clone();
         self.save();
         Ok(true)
     }
 
-    /// Updates DNS for lease events.
-    fn apply(&self, settings: &ScopeSettings, events: &[Event]) {
+    /// Updates DNS for lease events and announces them: new leases (`prior`: the addresses the
+    /// client had before, so a renewal is not announced) and every ended one. For each event,
+    /// whether it is a lease to a device the scope never leased to before.
+    fn apply(&self, settings: &ScopeSettings, events: &[Event], prior: &[Ipv4Addr]) -> Vec<bool> {
+        let mut new_devices = Vec::with_capacity(events.len());
         for e in events {
+            let mut new_device = false;
             match e {
                 Event::Leased(l) => {
                     tracing::info!(scope = %settings.config.name, address = %l.address, mac = %l.hardware_address(), host = ?l.host_name, "DHCP lease");
                     if let Err(err) = self.register(settings, l) {
                         tracing::warn!(scope = %settings.config.name, host = ?l.host_name, error = %err, "DHCP lease not registered in DNS");
+                    }
+                    new_device = self.remember(&settings.config.name, &l.mac);
+                    if !prior.contains(&l.address) {
+                        self.announce(settings, l, LeaseAction::Leased, new_device);
                     }
                 }
                 Event::Released(l) => {
@@ -494,8 +516,27 @@ impl DhcpService {
                     if !keep && let Err(err) = self.unregister(settings, l) {
                         tracing::warn!(scope = %settings.config.name, error = %err, "DHCP lease records not removed");
                     }
+                    self.announce(settings, l, LeaseAction::Released, false);
                 }
             }
+            new_devices.push(new_device);
+        }
+        new_devices
+    }
+
+    fn announce(&self, settings: &ScopeSettings, l: &Lease, action: LeaseAction, new_device: bool) {
+        if let Some(hub) = self.events.get() {
+            hub.publish(EventKind::DhcpLease(DhcpLeaseEvent {
+                action,
+                scope: settings.config.name.clone(),
+                address: l.address.to_string(),
+                hardware_address: l.hardware_address(),
+                host_name: l.host_name.clone(),
+                obtained: l.obtained,
+                expires: l.expires,
+                reserved: l.reserved,
+                new_device,
+            }));
         }
     }
 
@@ -705,8 +746,8 @@ impl DhcpService {
                 continue;
             }
             if !processed.events.is_empty() {
-                self.apply(&settings, &processed.events);
-                self.notify(&settings, &processed.events, &prior);
+                let new_devices = self.apply(&settings, &processed.events, &prior);
+                self.notify(&settings, &processed.events, &prior, &new_devices);
                 self.save();
             }
             if processed
@@ -751,7 +792,7 @@ impl DhcpService {
             return;
         }
         for (settings, events) in &ended {
-            self.apply(settings, events);
+            self.apply(settings, events, &[]);
         }
         self.save();
     }

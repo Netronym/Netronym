@@ -80,15 +80,49 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     Ok(c)
 }
 
-pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<(), String> {
+/// The newest id ever stored: the larger of the newest row and the remembered `last_id`.
+pub fn newest_id(conn: &Connection) -> Result<i64, String> {
+    let rows = conn
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM queries", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(err)?;
+    let meta = conn
+        .query_row(
+            "SELECT value FROM stats_meta WHERE key = 'last_id'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(err)?
+        .unwrap_or(0);
+    Ok(rows.max(meta))
+}
+
+/// Stores `batch`; the ids of the new rows, in order. Ids only grow: they continue above the
+/// newest id ever stored (kept in `stats_meta`), also after the log was cleared or pruned empty,
+/// so a reader that remembers an id never sees a newer row under a lower one.
+pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<Vec<i64>, String> {
+    if batch.is_empty() {
+        return Ok(Vec::new());
+    }
     let tx = conn.transaction().map_err(err)?;
+    let mut ids = Vec::with_capacity(batch.len());
+    let mut next = tx
+        .query_row(
+            "SELECT MAX(COALESCE((SELECT MAX(id) FROM queries), 0),
+                        COALESCE((SELECT value FROM stats_meta WHERE key = 'last_id'), 0)) + 1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(err)?;
     {
         let mut st = tx
             .prepare_cached(
                 "INSERT INTO queries (time, client, client_name, grp, protocol, qname, qtype, rcode,
-                 kind, reason, rule, list, service, answer, elapsed_us, upstream, dnssec)
+                 kind, reason, rule, list, service, answer, elapsed_us, upstream, dnssec, id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17)",
+                 ?17, ?18)",
             )
             .map_err(err)?;
         for e in batch {
@@ -110,11 +144,22 @@ pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<(), String>
                 e.elapsed_us,
                 e.upstream,
                 e.dnssec,
+                next,
             ])
             .map_err(err)?;
+            ids.push(next);
+            next += 1;
         }
     }
-    tx.commit().map_err(err)
+    if let Some(last) = ids.last() {
+        tx.execute(
+            "INSERT OR REPLACE INTO stats_meta (key, value) VALUES ('last_id', ?1)",
+            [last],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    Ok(ids)
 }
 
 pub fn save_hour(conn: &Connection, hour: i64, counts: &Counts) -> Result<(), String> {
@@ -397,6 +442,33 @@ pub struct LogRow {
     pub node: Option<String>,
 }
 
+impl LogRow {
+    /// The row as `insert` stores `e` under `id`.
+    pub fn from_entry(id: i64, e: &Entry) -> LogRow {
+        LogRow {
+            id,
+            time_ms: e.time_ms,
+            client: e.client.to_string(),
+            client_name: e.client_name.clone(),
+            group: e.group.clone(),
+            protocol: e.protocol.clone(),
+            qname: e.qname.clone(),
+            qtype: e.qtype.clone(),
+            rcode: e.rcode.clone(),
+            kind: e.kind,
+            reason: e.reason.clone(),
+            rule: e.rule.clone(),
+            list: e.list,
+            service: e.service.clone(),
+            answer: e.answer.clone(),
+            elapsed_us: e.elapsed_us,
+            upstream: e.upstream.clone(),
+            dnssec: e.dnssec,
+            node: None,
+        }
+    }
+}
+
 /// What the query log knows about one client address.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -556,6 +628,217 @@ fn wildcard_like(s: &str) -> Option<String> {
             })
             .collect(),
     )
+}
+
+/// SQLite's `LIKE ... ESCAPE '\'`: `%` any run, `_` one character, `\` takes the next
+/// character literally; ASCII letters compare without case.
+pub(crate) fn like(pattern: &str, text: &str) -> bool {
+    enum Tok {
+        Any,
+        One,
+        Lit(char),
+    }
+    let mut toks = Vec::new();
+    let mut it = pattern.chars();
+    while let Some(c) = it.next() {
+        toks.push(match c {
+            '%' => Tok::Any,
+            '_' => Tok::One,
+            '\\' => Tok::Lit(it.next().unwrap_or('\\')),
+            c => Tok::Lit(c),
+        });
+    }
+    let text: Vec<char> = text.chars().collect();
+    let (mut t, mut p) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match toks.get(p) {
+            Some(Tok::Any) => {
+                star = Some((p, t));
+                p += 1;
+                continue;
+            }
+            Some(Tok::One) => {
+                t += 1;
+                p += 1;
+                continue;
+            }
+            Some(Tok::Lit(c)) if c.eq_ignore_ascii_case(&text[t]) => {
+                t += 1;
+                p += 1;
+                continue;
+            }
+            _ => {}
+        }
+        match star {
+            Some((sp, st)) => {
+                star = Some((sp, st + 1));
+                p = sp + 1;
+                t = st + 1;
+            }
+            None => return false,
+        }
+    }
+    while matches!(toks.get(p), Some(Tok::Any)) {
+        p += 1;
+    }
+    p == toks.len()
+}
+
+#[derive(Debug, Clone)]
+enum Term {
+    Like(String),
+    Exact(String),
+}
+
+impl Term {
+    fn matches(&self, v: &str) -> bool {
+        match self {
+            Term::Like(p) => like(p, v),
+            Term::Exact(e) => v == e,
+        }
+    }
+}
+
+/// A [`Search`]'s filters as a predicate over stored rows; it accepts what `search` returns
+/// (leaving out the paging and time bounds).
+#[derive(Debug, Clone)]
+pub struct LogMatcher {
+    client: Option<Term>,
+    group: Option<Term>,
+    name: Option<String>,
+    qtype: Option<String>,
+    rcode: Option<String>,
+    protocol: Option<String>,
+    upstream: Option<String>,
+    dnssec: Option<bool>,
+    kind: Option<KindFilter>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum KindFilter {
+    Filtered,
+    Allowed,
+    Is(Kind),
+}
+
+impl Search {
+    /// The filters as a matcher; errors as `search` does for an unknown `kind` or `dnssec`.
+    pub fn matcher(&self) -> Result<LogMatcher, String> {
+        let client = self
+            .client
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| match wildcard_like(c) {
+                Some(p) => Term::Like(p),
+                None => Term::Exact(c.to_string()),
+            });
+        let group = self
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(|g| match wildcard_like(g) {
+                Some(p) => Term::Like(p),
+                None => Term::Exact(g.to_string()),
+            });
+        let pattern = |v: &str| wildcard_like(v).unwrap_or_else(|| format!("%{}%", escape_like(v)));
+        let name = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| pattern(&n.trim_end_matches('.').to_ascii_lowercase()));
+        let upstream = self
+            .upstream
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(pattern);
+        let dnssec = match self.dnssec.as_deref().filter(|d| !d.is_empty()) {
+            None => None,
+            Some("validated") => Some(true),
+            Some("unvalidated") => Some(false),
+            Some(d) => return Err(format!("unknown dnssec filter {d:?}")),
+        };
+        let kind = match self.kind.as_deref().filter(|k| !k.is_empty()) {
+            None => None,
+            Some("filtered") => Some(KindFilter::Filtered),
+            Some("allowed") => Some(KindFilter::Allowed),
+            Some(k) => Some(KindFilter::Is(
+                Kind::parse(k).ok_or_else(|| format!("unknown kind {k:?}"))?,
+            )),
+        };
+        Ok(LogMatcher {
+            client,
+            group,
+            name,
+            qtype: self
+                .qtype
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .map(str::to_ascii_uppercase),
+            rcode: self
+                .rcode
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .map(str::to_ascii_uppercase),
+            protocol: self
+                .protocol
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(str::to_ascii_lowercase),
+            upstream,
+            dnssec,
+            kind,
+        })
+    }
+}
+
+impl LogMatcher {
+    /// Whether `search` with the same filters would return `r`.
+    pub fn matches(&self, r: &LogRow) -> bool {
+        if let Some(t) = &self.client
+            && !(t.matches(&r.client) || r.client_name.as_deref().is_some_and(|n| t.matches(n)))
+        {
+            return false;
+        }
+        if let Some(g) = &self.group {
+            let ok = r.group.as_deref().is_some_and(|v| match g {
+                Term::Like(p) => like(p, v),
+                Term::Exact(e) => v.eq_ignore_ascii_case(e),
+            });
+            if !ok {
+                return false;
+            }
+        }
+        if let Some(p) = &self.name
+            && !like(p, &r.qname)
+        {
+            return false;
+        }
+        if self.qtype.as_ref().is_some_and(|t| *t != r.qtype)
+            || self.rcode.as_ref().is_some_and(|c| *c != r.rcode)
+            || self.protocol.as_ref().is_some_and(|p| *p != r.protocol)
+        {
+            return false;
+        }
+        if let Some(p) = &self.upstream
+            && !r.upstream.as_deref().is_some_and(|u| like(p, u))
+        {
+            return false;
+        }
+        if self.dnssec.is_some_and(|d| r.dnssec != Some(d)) {
+            return false;
+        }
+        match self.kind {
+            None => true,
+            Some(KindFilter::Filtered) => matches!(r.kind, Kind::Blocked | Kind::Rewritten),
+            Some(KindFilter::Allowed) => r.reason.as_deref() == Some("allow_list"),
+            Some(KindFilter::Is(k)) => r.kind == k,
+        }
+    }
 }
 
 pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {

@@ -791,6 +791,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What happens on this node: protection and pauses, filtering changes, server messages, new
+         *     clients and DHCP leases. `Last-Event-ID` replays what a reconnecting client missed.
+         */
+        get: operations["stream_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filtering": {
         parameters: {
             query?: never;
@@ -1504,6 +1524,26 @@ export interface paths {
          *     or JSON Lines.
          */
         get: operations["export_query_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/querylog/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The query log as it is written: the rows the stats writer stores (every `/querylog`
+         *     filter applies), this node only. `after` or `Last-Event-ID` resumes from the stored log.
+         */
+        get: operations["stream_query_log"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3066,6 +3106,8 @@ export interface components {
             /** @description Trial lists that would block this name for this client; they never block. */
             trial_lists: components["schemas"]["RuleSource"][];
         };
+        /** @enum {string} */
+        ClientAction: "appeared";
         /** @description What the query log knows about one client address. */
         ClientActivity: {
             /** Format: int64 */
@@ -3110,6 +3152,16 @@ export interface components {
             readonly paused_until?: string | null;
             /** @description Tags for `$ctag` rules (besides the group's). */
             tags?: string[];
+        };
+        /** @description An address queried that this node had not seen recently. */
+        ClientEvent: {
+            action: components["schemas"]["ClientAction"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            first_seen_ms: number;
+            ip: string;
         };
         /** @description One address a source named. */
         ClientSourceEntry: {
@@ -3243,6 +3295,28 @@ export interface components {
             suggested_group?: string | null;
             /** @description A name for the device, for an address that is not a client yet. Only pre-fills an editor. */
             suggested_name?: string | null;
+        };
+        /** @description A DHCP lease was given to a new address, or ended. */
+        DhcpLeaseEvent: {
+            action: components["schemas"]["LeaseAction"];
+            address: string;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            expires: number;
+            /** @description `AA-BB-CC-DD-EE-FF`, as in `GET /dhcp/leases`. */
+            hardware_address: string;
+            host_name?: string | null;
+            /** @description Leased: the scope never leased to this device before. Released: false. */
+            new_device: boolean;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            obtained: number;
+            reserved: boolean;
+            scope: string;
         };
         /** @description DHCP settings and state. */
         DhcpStatus: {
@@ -3423,6 +3497,60 @@ export interface components {
             /** @description For people. */
             message: string;
         };
+        /** @description One kind of event, with its payload. */
+        EventKind: (components["schemas"]["ProtectionEvent"] & {
+            /** @enum {string} */
+            type: "protection";
+        }) | (components["schemas"]["PauseEvent"] & {
+            /** @enum {string} */
+            type: "pause";
+        }) | (components["schemas"]["FilteringEvent"] & {
+            /** @enum {string} */
+            type: "filtering";
+        }) | (components["schemas"]["MessageEvent"] & {
+            /** @enum {string} */
+            type: "message";
+        }) | (components["schemas"]["ClientEvent"] & {
+            /** @enum {string} */
+            type: "client";
+        }) | (components["schemas"]["DhcpLeaseEvent"] & {
+            /** @enum {string} */
+            type: "dhcp_lease";
+        });
+        /** @description The first frame of `GET /events`. */
+        EventsReady: {
+            /** @description This installation's id. */
+            instance_id: string;
+            /**
+             * Format: int64
+             * @description The newest event id so far; null before the first event.
+             */
+            last_event_id?: number | null;
+            /** @description This node's name in a cluster; null otherwise. */
+            node?: string | null;
+            /** @description `Last-Event-ID` was replayed: nothing was missed. */
+            resumed: boolean;
+            /**
+             * Format: int64
+             * @description `GET /filtering`'s `revision` now.
+             */
+            revision: number;
+            /** @description RFC 3339. */
+            time: string;
+            /** @description `ready`. */
+            type: string;
+            /** @description The types this stream carries. */
+            types: string[];
+        };
+        /** @description Tells the client to refetch what it caches. */
+        EventsResync: {
+            /** @description `lagged` (the client read too slowly) or `unknown_last_event_id`. */
+            reason: string;
+            /** @description RFC 3339. */
+            time: string;
+            /** @description `resync`. */
+            type: string;
+        };
         ExtendedErrorInfo: {
             /** Format: int32 */
             code: number;
@@ -3466,6 +3594,11 @@ export interface components {
             /** @description `http://`, `https://`, or a local path. */
             url: string;
         };
+        /** @description The filtering configuration changed: refetch groups, clients and global settings. */
+        FilteringEvent: {
+            /** Format: int64 */
+            revision: number;
+        };
         FilteringOptions: {
             block_firefox_doh?: boolean | null;
             block_icloud_private_relay?: boolean | null;
@@ -3506,6 +3639,11 @@ export interface components {
             paused_until?: string | null;
             /** @description The protection switch as configured. */
             protection: boolean;
+            /**
+             * Format: int64
+             * @description Changes whenever the filtering configuration or a pause changes on this node; compare for equality (it starts at a new value after a restart).
+             */
+            revision: number;
             /**
              * Format: int32
              * @description A downloaded list unchanged for this many days raises a message; 0: never.
@@ -3737,6 +3875,8 @@ export interface components {
          * @enum {string}
          */
         Kind: "primary" | "secondary" | "stub" | "forwarder" | "secondary_forwarder" | "catalog" | "secondary_catalog";
+        /** @enum {string} */
+        LeaseAction: "leased" | "released";
         /**
          * @description The format of a lease file.
          * @enum {string}
@@ -4051,6 +4191,17 @@ export interface components {
             kept: number;
             /** @description The lists merged into it and deleted; groups and clients that used them use `kept`. */
             removed: number[];
+        };
+        /** @enum {string} */
+        MessageAction: "raised" | "cleared";
+        /** @description A server message (`GET /messages`) appeared or went away. */
+        MessageEvent: {
+            action: components["schemas"]["MessageAction"];
+            code: string;
+            /** @description `error`, `warning` or `info`. */
+            level: string;
+            link?: string | null;
+            text: string;
         };
         NameCount: {
             /** Format: int64 */
@@ -4409,6 +4560,23 @@ export interface components {
         PasswordConfirm: {
             password: string;
         };
+        /**
+         * @description Why a pause event happened.
+         * @enum {string}
+         */
+        PauseCause: "pause" | "resume" | "expired";
+        /** @description The pause of a group or client started or ended. */
+        PauseEvent: {
+            cause: components["schemas"]["PauseCause"];
+            level: components["schemas"]["PauseLevel"];
+            name: string;
+            /** @description RFC 3339; null when the pause ended. */
+            paused_until?: string | null;
+            /** Format: int64 */
+            revision: number;
+        };
+        /** @enum {string} */
+        PauseLevel: "group" | "client";
         PauseRequest: {
             /**
              * Format: int32
@@ -4710,10 +4878,77 @@ export interface components {
             unsigned_zones: string[];
         };
         /**
+         * @description Why a protection event happened.
+         * @enum {string}
+         */
+        ProtectionCause: "switch" | "pause" | "resume" | "expired";
+        /** @description The global protection switch or the pause for everyone changed. */
+        ProtectionEvent: {
+            /** @description Whether blocking applies now (on and not paused). */
+            active: boolean;
+            cause: components["schemas"]["ProtectionCause"];
+            /** @description RFC 3339; null when not paused. */
+            paused_until?: string | null;
+            /** @description The switch as configured. */
+            protection: boolean;
+            /**
+             * Format: int64
+             * @description `GET /filtering`'s `revision` after the change.
+             */
+            revision: number;
+        };
+        /**
          * @description How a query was answered.
          * @enum {string}
          */
         QueryKind: "authoritative" | "recursive" | "cached" | "blocked" | "rewritten" | "refused" | "dropped";
+        /** @description A `queries` frame: stored rows that match the filters, oldest first. */
+        QueryStreamBatch: {
+            entries: components["schemas"]["LogRow"][];
+            /**
+             * @description Older matching rows were not sent: the rate cap dropped some, or a resume or catch-up is
+             *     cut at 1000. Browse `GET /querylog` for them.
+             */
+            gap: boolean;
+            /**
+             * Format: int64
+             * @description Rows the rate cap dropped since the last frame (the older ones of a live batch).
+             */
+            skipped: number;
+            /** @description RFC 3339. */
+            time: string;
+            /** @description `queries`. */
+            type: string;
+        };
+        /**
+         * @description The `cleared` frame: the query log was cleared, so rows shown so far are gone; ids continue
+         *     above the old ones.
+         */
+        QueryStreamCleared: {
+            /** @description RFC 3339. */
+            time: string;
+            /** @description `cleared`. */
+            type: string;
+        };
+        /** @description The first frame of `GET /querylog/stream`. */
+        QueryStreamReady: {
+            /**
+             * Format: int64
+             * @description The id the stream resumes after.
+             */
+            after?: number | null;
+            /** @description `[query_log] enabled`: nothing is stored, so nothing is sent, when it is off. */
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @description Rows per second at most.
+             */
+            rate: number;
+            /** @description RFC 3339. */
+            time: string;
+            /** @description `ready`. */
+            type: string;
+        };
         QuickRule: {
             /** @description `block` or `unblock`. */
             action: string;
@@ -5465,6 +5700,15 @@ export interface components {
             name: string;
             /** @description This node's role. */
             role: components["schemas"]["NodeRole"];
+        };
+        /** @description The last frame: the server closes the stream. */
+        StreamEnd: {
+            /** @description `unauthorized`, `forbidden` or `shutdown`. */
+            reason: string;
+            /** @description RFC 3339. */
+            time: string;
+            /** @description `end`. */
+            type: string;
         };
         /** @description Counters over a span, with a series and the top lists. */
         Summary: {
@@ -8829,6 +9073,72 @@ export interface operations {
             };
         };
     };
+    stream_events: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Comma-separated: protection, pause, filtering, message, client, dhcp_lease. Default:
+                 *     every type you may see.
+                 */
+                types?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-sent events: `ready` (EventsReady), `resync` (EventsResync), `end` (StreamEnd) and the types of EventKind; see CONFIGURATION.md */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_filtering: {
         parameters: {
             query?: never;
@@ -11511,6 +11821,103 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    stream_query_log: {
+        parameters: {
+            query?: {
+                /** @description Entries older than this id (the previous page's `next`). */
+                before?: number;
+                /** @description Entries newer than this id (for following the log; still newest first). */
+                after?: number;
+                /** @description At most this many (default 100, at most 1000). */
+                limit?: number;
+                /** @description From this time (Unix milliseconds). */
+                since?: number;
+                /** @description Up to this time (Unix milliseconds). */
+                until?: number;
+                /**
+                 * @description The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
+                 *     (one character): `10.35.80.*`, `*laptop*`.
+                 */
+                client?: string;
+                /** @description The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`. */
+                group?: string;
+                /** @description Part of the name asked for, or a whole-name pattern with `*` and `?`: `*.google.com`. */
+                name?: string;
+                qtype?: string;
+                rcode?: string;
+                /** @description `blocked`, `cached`, ...; `filtered`: blocked or rewritten; `allowed`: an allow rule. */
+                kind?: string;
+                /** @description `udp`, `tcp`, `tls`, `https`, `quic`. */
+                protocol?: string;
+                /** @description Part of the upstream server's name or address, or a pattern with `*` and `?`. */
+                upstream?: string;
+                /** @description `validated`: DNSSEC-validated answers; `unvalidated`: resolved answers without AD. */
+                dnssec?: string;
+                /**
+                 * @description Rows per second at most (1-1000, default 100), for live rows (not for the rows sent when
+                 *     resuming); the oldest of a frame that goes over it are counted in `skipped`.
+                 */
+                rate?: number;
+                /** @description Only this node's name: the stream is per node. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-sent events: `ready` (QueryStreamReady), `queries` (QueryStreamBatch), `cleared` (QueryStreamCleared) and `end` (StreamEnd); see CONFIGURATION.md */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

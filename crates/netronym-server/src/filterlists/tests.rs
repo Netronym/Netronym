@@ -747,3 +747,158 @@ async fn an_async_rebuild_leaves_the_runtime_free() {
         .expect("the rebuild finishes")
         .unwrap();
 }
+
+use crate::events::{EventHub, EventKind, PauseCause, ProtectionCause};
+
+fn with_hub(service: FilterService) -> (Arc<FilterService>, Arc<EventHub>) {
+    let hub = Arc::new(EventHub::new());
+    service.set_events(hub.clone());
+    (Arc::new(service), hub)
+}
+
+#[test]
+fn the_revision_changes_with_configuration_and_pauses_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, hub) = with_hub(plain_service(dir.path()));
+    let (mut rx, _) = hub.subscribe_events(None);
+    let r0 = service.revision();
+    assert!(r0 > 1_600_000_000_000, "the startup time in milliseconds");
+
+    let same = service.section();
+    assert!(!service.reconfigure(same).unwrap());
+    assert_eq!(service.revision(), r0);
+    assert!(rx.try_recv().is_err());
+
+    let mut changed = service.section();
+    changed.config.global.rules = vec!["||x.example^".into()];
+    assert!(service.reconfigure(changed).unwrap());
+    let r1 = service.revision();
+    assert_eq!(r1, r0 + 1);
+    let EventKind::Filtering(f) = &rx.try_recv().unwrap().kind else {
+        panic!("a filtering event")
+    };
+    assert_eq!(f.revision, r1);
+    assert!(rx.try_recv().is_err(), "the switch did not move");
+
+    let mut thresholds = service.section();
+    thresholds.stale_after_days = 3;
+    assert!(service.reconfigure(thresholds).unwrap());
+    assert_eq!(service.revision(), r1 + 1);
+    assert!(matches!(
+        rx.try_recv().unwrap().kind,
+        EventKind::Filtering(_)
+    ));
+
+    let r2 = service.revision();
+    let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    service
+        .set_pause(PauseTarget::Client("Tablet"), Some(until))
+        .unwrap();
+    assert_eq!(service.revision(), r2 + 1);
+    let EventKind::Pause(p) = &rx.try_recv().unwrap().kind else {
+        panic!("a pause event")
+    };
+    assert_eq!((p.name.as_str(), p.cause), ("Tablet", PauseCause::Pause));
+    assert!(p.paused_until.is_some());
+    assert_eq!(p.revision, r2 + 1);
+
+    service
+        .set_pause(PauseTarget::Client("Tablet"), Some(until))
+        .unwrap();
+    assert_eq!(service.revision(), r2 + 1, "a no-op pause changes nothing");
+    assert!(rx.try_recv().is_err());
+
+    service.set_pause(PauseTarget::Global, Some(until)).unwrap();
+    let EventKind::Protection(p) = &rx.try_recv().unwrap().kind else {
+        panic!("a protection event")
+    };
+    assert!(p.protection && !p.active && p.cause == ProtectionCause::Pause);
+    assert_eq!(p.revision, service.revision());
+}
+
+#[test]
+fn a_no_op_pause_edit_does_not_bump_for_an_ended_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, hub) = with_hub(plain_service(dir.path()));
+    let mut ended = Pauses::default();
+    ended.set(
+        PauseTarget::Client("Old"),
+        Some(jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1)),
+    );
+    assert!(service.replace_pauses(ended).unwrap());
+    let (mut rx, _) = hub.subscribe_events(None);
+    let rev = service.revision();
+
+    // Resuming a client that is not paused changes nothing; the ended pause is not "a change".
+    service
+        .set_pause(PauseTarget::Client("Tablet"), None)
+        .unwrap();
+    assert_eq!(service.revision(), rev);
+    assert!(rx.try_recv().is_err());
+    assert!(
+        service.pauses().clients.contains_key("Old"),
+        "left for the expiry watcher"
+    );
+
+    // A real edit still drops the ended pause with it.
+    let until = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    service
+        .set_pause(PauseTarget::Client("Tablet"), Some(until))
+        .unwrap();
+    assert_eq!(service.revision(), rev + 1);
+    assert!(!service.pauses().clients.contains_key("Old"));
+}
+
+#[test]
+fn a_protection_switch_is_announced_before_the_configuration_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, hub) = with_hub(plain_service(dir.path()));
+    let (mut rx, _) = hub.subscribe_events(None);
+    let mut off = service.section();
+    off.config.protection = false;
+    assert!(service.reconfigure(off).unwrap());
+    let EventKind::Protection(p) = &rx.try_recv().unwrap().kind else {
+        panic!("protection first")
+    };
+    assert!(!p.protection && !p.active && p.cause == ProtectionCause::Switch);
+    assert_eq!(p.revision, service.revision());
+    assert!(matches!(
+        rx.try_recv().unwrap().kind,
+        EventKind::Filtering(_)
+    ));
+}
+
+#[tokio::test]
+async fn an_ended_pause_is_announced_as_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, hub) = with_hub(plain_service(dir.path()));
+    let (mut rx, _) = hub.subscribe_events(None);
+    let _watch = service.spawn_pause_expiry();
+    let before = service.revision();
+    let now = jiff::Timestamp::now().as_second();
+    let until = jiff::Timestamp::from_second(now + 2).unwrap();
+    service
+        .set_pause(PauseTarget::Client("Tablet"), Some(until))
+        .unwrap();
+    let EventKind::Pause(p) = &rx.try_recv().unwrap().kind else {
+        panic!("the pause starting")
+    };
+    assert_eq!(p.cause, PauseCause::Pause);
+    let ev = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let ev = rx.recv().await.unwrap();
+            if matches!(&ev.kind, EventKind::Pause(p) if p.cause == PauseCause::Expired) {
+                return ev;
+            }
+        }
+    })
+    .await
+    .expect("an expiry event");
+    let EventKind::Pause(p) = &ev.kind else {
+        unreachable!()
+    };
+    assert_eq!(p.name, "Tablet");
+    assert!(p.paused_until.is_none());
+    assert!(service.revision() > before + 1);
+    assert_eq!(p.revision, service.revision());
+}

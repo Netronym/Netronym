@@ -1,13 +1,14 @@
 // The query log: newest first, filtered on the server, paged with "Load more".
 import { ActionIcon, Autocomplete, Badge, Button, Card, Code, Group, Menu, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
-import { IconDownload, IconRefresh, IconShieldCheck, IconTrash } from "@tabler/icons-react";
+import { IconDownload, IconPlayerPause, IconPlayerPlay, IconRefresh, IconShieldCheck, IconTrash } from "@tabler/icons-react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router";
 import { api, unwrap, type Schemas } from "../api/client";
 import { useAuth } from "../auth";
+import { dedupeById, useLiveQueryLog } from "../components/live";
 import { NodeSelect } from "../components/NodeSelect";
 import { PageHeader } from "../components/PageHeader";
 import { QuickRuleMenu } from "../components/QuickRuleMenu";
@@ -53,6 +54,10 @@ export function QueryLogPage() {
   const dnssec = params.get("dnssec");
   const node = params.get("node") ?? "";
   const [live, setLive] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  // This node's log is followed by the stream; another node's and the cluster's are polled.
+  const localLive = live && !node;
   const [debouncedName] = useDebouncedValue(name, 300);
   const [debouncedClient] = useDebouncedValue(client, 300);
   const [debouncedGroup] = useDebouncedValue(group, 300);
@@ -83,8 +88,20 @@ export function QueryLogPage() {
       ),
     initialPageParam: null as number | string | null,
     getNextPageParam: (last) => last.cursor ?? last.next ?? undefined,
-    refetchInterval: live ? 2000 : false,
+    refetchInterval: live && node ? 2000 : false,
   });
+  // The stream continues after the newest row of the first page, taken once per view and filters.
+  const seedKey = `${localLive}|${JSON.stringify(filters)}`;
+  const seed = useRef<{ key: string; after: number } | null>(null);
+  if (!localLive) seed.current = null;
+  else if (log.isSuccess && seed.current?.key !== seedKey) seed.current = { key: seedKey, after: log.data.pages[0]?.entries[0]?.id ?? 0 };
+  const stream = useLiveQueryLog({ enabled: localLive && seed.current?.key === seedKey, paused, filters, after: seed.current?.after ?? null });
+  useEffect(() => {
+    if (stream.error) {
+      setLiveError(stream.error);
+      setLive(false);
+    }
+  }, [stream.error]);
   const clients = useQuery({
     queryKey: ["clients"],
     queryFn: () => unwrap(api.GET("/filtering/clients")),
@@ -108,10 +125,14 @@ export function QueryLogPage() {
   };
   const clear = useMutation({
     mutationFn: () => unwrap(api.DELETE("/querylog")),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["querylog"] }),
+    onSuccess: () => {
+      stream.reset();
+      void qc.invalidateQueries({ queryKey: ["querylog"] });
+    },
     onError: showError,
   });
-  const rows: Row[] = (log.data?.pages ?? []).flatMap((p) => p.entries);
+  const pageRows: Row[] = (log.data?.pages ?? []).flatMap((p) => p.entries);
+  const rows: Row[] = localLive ? dedupeById([...stream.rows, ...pageRows]) : pageRows;
   const setParam = (k: string, v: string | null) => {
     const next = new URLSearchParams(params);
     if (v) next.set(k, v);
@@ -127,7 +148,26 @@ export function QueryLogPage() {
         actions={
           <Group gap="xs">
             <NodeSelect value={node} onChange={(v) => setParam("node", v || null)} />
-            <Switch label={t("Live")} checked={live} onChange={(e) => setLive(e.currentTarget.checked)} />
+            <Tooltip label={t("Other nodes and the cluster view refresh every 2 seconds")} disabled={!node}>
+              <div>
+                <Switch
+                  label={t("Live")}
+                  checked={live}
+                  onChange={(e) => {
+                    setLive(e.currentTarget.checked);
+                    setPaused(false);
+                    setLiveError(null);
+                  }}
+                />
+              </div>
+            </Tooltip>
+            {localLive && (
+              <Tooltip label={paused ? t("Resume live view") : t("Pause live view")}>
+                <ActionIcon variant="default" size="lg" aria-label={paused ? t("Resume live view") : t("Pause live view")} onClick={() => setPaused(!paused)}>
+                  {paused ? <IconPlayerPlay size={18} /> : <IconPlayerPause size={18} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
             <Menu position="bottom-end">
               <Menu.Target>
                 <Button variant="default" leftSection={<IconDownload size={16} />}>
@@ -152,6 +192,26 @@ export function QueryLogPage() {
           </Group>
         }
       />
+      {localLive && stream.skipped > 0 && (
+        <Text c="dimmed" size="xs" mb="xs">
+          {t("{{n}} queries were not shown live to keep up; turn Live off to browse them", { n: stream.skipped })}
+        </Text>
+      )}
+      {localLive && stream.gap && (
+        <Text c="dimmed" size="xs" mb="xs">
+          {t("Some queries are missing from the live view; turn Live off to browse them all")}
+        </Text>
+      )}
+      {localLive && stream.enabledOnServer === false && (
+        <Text c="dimmed" size="xs" mb="xs">
+          {t("The query log is turned off")}
+        </Text>
+      )}
+      {liveError && (
+        <Text c="red" size="xs" mb="xs">
+          {t("The live view ended ({{reason}}); turn Live on to try again", { reason: liveError })}
+        </Text>
+      )}
       <Card withBorder mb="md">
         <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }} verticalSpacing="xs">
           <TextInput

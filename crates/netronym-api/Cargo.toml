@@ -34,6 +34,7 @@ jiff = { version = "0.2", features = ["serde"] }
 tracing = "0.1"
 socket2 = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync", "fs"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tar = "0.4"
 maxminddb = "0.34.1"
 flate2 = "1"

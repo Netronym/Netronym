@@ -1031,6 +1031,29 @@ impl AuthStore {
         })
     }
 
+    /// The permissions of the user of session `id` now; `None` when the session is gone or
+    /// expired, or its user is gone or disabled. Counts as activity, so a stream that is
+    /// watched keeps a login session alive.
+    pub fn session_permissions(&self, id: &str) -> Option<Permissions> {
+        let now = Timestamp::now();
+        let mut g = self.lock();
+        let data = &mut *g;
+        let pos = data.sessions.iter().position(|s| s.id == id)?;
+        if data.sessions[pos].expired(&data.users, now) {
+            data.sessions.remove(pos);
+            self.dirty.store(true, Ordering::Release);
+            return None;
+        }
+        let session = &mut data.sessions[pos];
+        let user = data
+            .users
+            .iter()
+            .find(|u| u.username == session.username && !u.disabled)?;
+        session.last_seen = now;
+        self.dirty.store(true, Ordering::Release);
+        Some(permissions_of(&data.groups, user))
+    }
+
     /// Ends a session of `username`.
     pub fn delete_session(&self, username: &str, id: &str) -> Result<(), AuthError> {
         let mut g = self.lock();
@@ -1936,6 +1959,50 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(s.authenticate(&token, ip(), None).is_none());
         assert!(s.delete_session("admin", &session.id).is_err());
+    }
+
+    #[test]
+    fn session_permissions_follow_the_session_and_its_user() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let s = AuthStore::open(&dir.path().join("auth.json")).unwrap_or_else(|e| panic!("{e}"));
+        s.create_first_admin("admin", None, "long enough")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (_, session) = s
+            .create_session(SessionKind::Login, "admin", None, None, ip(), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let perms = s.session_permissions(&session.id).expect("a live session");
+        assert!(permissions::allows(&perms, Section::Logs, Access::View));
+        assert!(s.session_permissions("nosuch").is_none());
+
+        // Watching counts as activity.
+        s.lock().users[0].session_timeout_secs = 60;
+        s.lock().sessions[0].last_seen = Timestamp::now() - jiff::SignedDuration::from_secs(30);
+        assert!(s.session_permissions(&session.id).is_some());
+        assert!(
+            s.lock().sessions[0].last_seen > Timestamp::now() - jiff::SignedDuration::from_secs(5)
+        );
+        s.lock().sessions[0].last_seen = Timestamp::now() - jiff::SignedDuration::from_secs(61);
+        assert!(
+            s.session_permissions(&session.id).is_none(),
+            "idle too long"
+        );
+        assert!(s.lock().sessions.is_empty(), "and removed");
+
+        let (_, session) = s
+            .create_session(SessionKind::Login, "admin", None, None, ip(), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.lock().users[0].disabled = true;
+        assert!(
+            s.session_permissions(&session.id).is_none(),
+            "disabled user"
+        );
+        s.lock().users[0].disabled = false;
+        s.delete_session("admin", &session.id)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            s.session_permissions(&session.id).is_none(),
+            "deleted session"
+        );
     }
 
     #[test]

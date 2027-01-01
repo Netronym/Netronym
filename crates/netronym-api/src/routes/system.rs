@@ -593,6 +593,15 @@ pub enum Level {
     Info,
 }
 
+/// The level as the notification events and the event stream spell it.
+pub(crate) fn level_name(l: Level) -> &'static str {
+    match l {
+        Level::Error => "error",
+        Level::Warning => "warning",
+        Level::Info => "info",
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct ServerMessage {
     pub(crate) level: Level,
@@ -600,7 +609,7 @@ pub struct ServerMessage {
     pub(crate) code: String,
     pub(crate) text: String,
     /// The web UI page about it.
-    link: Option<String>,
+    pub(crate) link: Option<String>,
 }
 
 const LOW_DISK_BYTES: u64 = 512 << 20;

@@ -478,6 +478,7 @@ fn main() -> ExitCode {
         let _filter_lists = filters.spawn_updater(
             pipeline.recursor().http_settings(filters.store().max_size()),
         );
+        let _pause_expiry = filters.spawn_pause_expiry();
         let _anchors = (config.root_trust_anchor_updates
             && config.dnssec_validation
             && config.recursion.mode != netronym_server::recursion::RecursionMode::Deny)
@@ -616,6 +617,8 @@ fn main() -> ExitCode {
         pipeline.identifier().set_vendor_lookup(netronym_api::oui::vendor);
         // Server messages that appear send notifications (when [notifications.events] asks).
         let _message_notifications = netronym_api::notifywatch::spawn(api_server.clone());
+        // ... and, while anyone listens to /events, become `message` events.
+        let _message_events = netronym_api::streams::messages::spawn(api_server.clone());
         let running = match netronym_server::start(
             pipeline.clone(),
             &config.listen,
@@ -727,6 +730,7 @@ fn main() -> ExitCode {
             d.shutdown();
         }
         if let Some((web, state, saver, cert_watcher)) = web {
+            state.close_streams();
             web.shutdown().await;
             saver.abort();
             if let Some(w) = cert_watcher {

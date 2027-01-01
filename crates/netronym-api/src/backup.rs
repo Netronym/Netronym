@@ -742,6 +742,11 @@ pub fn apply_pending(config_path: &Path, data_dir: &Path) -> Result<bool, String
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(io)?;
             }
+            if name == QUERY_LOG
+                && let Err(e) = netronym_stats::carry_id_floor(&target, &staged)
+            {
+                tracing::warn!(error = %e, "the query log ids of the restore may repeat earlier ones");
+            }
             aside(&target)?;
             if name == QUERY_LOG {
                 // The replaced database's journal must not be applied to the restored one.
@@ -794,6 +799,74 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(out["http"]["listen"][0].as_str(), Some("0.0.0.0:8053"));
+    }
+
+    #[test]
+    fn restoring_an_older_query_log_keeps_the_ids_growing() {
+        let src = tempfile::tempdir().unwrap();
+        let data = src.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let cfg = src.path().join("netronym.toml");
+        std::fs::write(&cfg, "data_dir = \"x\"\n").unwrap();
+        let record = |dir: &Path, n: usize| {
+            let stats =
+                netronym_stats::Stats::open(dir, netronym_stats::Settings::default()).unwrap();
+            for _ in 0..n {
+                stats.record(netronym_stats::Entry {
+                    time_ms: netronym_stats::now_ms() - 1000,
+                    client: "192.0.2.1".parse().unwrap(),
+                    client_name: None,
+                    group: None,
+                    protocol: "udp".into(),
+                    qname: "a.test".into(),
+                    qtype: "A".into(),
+                    rcode: "NOERROR".into(),
+                    kind: netronym_stats::Kind::Recursive,
+                    reason: None,
+                    rule: None,
+                    list: None,
+                    also_lists: Vec::new(),
+                    service: None,
+                    answer: None,
+                    elapsed_us: 1,
+                    upstream: None,
+                    dnssec: None,
+                    log: true,
+                    count: true,
+                });
+            }
+            stats.flush();
+        };
+        record(&data, 1);
+        let archive = create(
+            &cfg,
+            &data,
+            BackupOptions {
+                query_log: true,
+                ..BackupOptions::default()
+            },
+        )
+        .unwrap();
+        record(&data, 4);
+        stage(&archive, &cfg, &data, Some(&[Part::History]), false).unwrap();
+        assert!(apply_pending(&cfg, &data).unwrap());
+        let search = netronym_stats::Search::default();
+        let rows = netronym_stats::LogReader::open(&data)
+            .unwrap()
+            .search(&search)
+            .unwrap()
+            .entries;
+        assert_eq!(rows.len(), 1, "the older log is back");
+        record(&data, 1);
+        let rows = netronym_stats::LogReader::open(&data)
+            .unwrap()
+            .search(&search)
+            .unwrap()
+            .entries;
+        assert_eq!(
+            rows[0].id, 6,
+            "the ids continue above the replaced log's (5 rows)"
+        );
     }
 
     #[test]

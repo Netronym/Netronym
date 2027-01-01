@@ -18,6 +18,12 @@ test("the UI works under a base path", async ({ page }) => {
   await page.getByLabel("Repeat the password").fill(PASSWORD);
   await page.getByRole("button", { name: "Create the administrator" }).click();
   await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  // The live query log (an EventSource) also stays under the base path.
+  await page.getByRole("link", { name: "Query log" }).click();
+  await page.getByRole("switch", { name: "Live" }).check({ force: true });
+  const asked = await page.request.post(`${BASE}/netronym/api/v1/tools/dns-query`, { data: { server: "this", name: "live.bp.test" } });
+  expect(asked.status()).toBe(200);
+  await expect(page.getByTestId("querylog-row").filter({ hasText: "live.bp.test" })).toHaveCount(1, { timeout: 5000 });
   await page.getByRole("link", { name: "Zones" }).click();
   await expect(page).toHaveURL(/\/netronym\/zones$/);
   await page.reload();

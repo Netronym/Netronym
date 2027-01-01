@@ -34,7 +34,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
@@ -45,6 +45,11 @@ use netronym_filter::{
     PauseTarget, Pauses, PreviewList, PreviewSource,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::events::{
+    EventHub, EventKind, FilteringEvent, PauseCause, PauseEvent, ProtectionCause, ProtectionEvent,
+    pause_events, pause_events_at,
+};
 
 /// The `[filtering]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -805,6 +810,14 @@ impl std::ops::Deref for StoreRef {
 
 const PAUSES_FILE: &str = "pauses.json";
 
+fn with_revision(k: EventKind, revision: u64) -> EventKind {
+    match k {
+        EventKind::Protection(p) => EventKind::Protection(ProtectionEvent { revision, ..p }),
+        EventKind::Pause(p) => EventKind::Pause(PauseEvent { revision, ..p }),
+        other => other,
+    }
+}
+
 /// What the compiled lists depend on: the section without the staleness thresholds.
 fn build_inputs(s: &FilteringSection) -> FilteringSection {
     let mut s = s.clone();
@@ -834,6 +847,11 @@ pub struct FilterService {
     trial: Arc<crate::trial::TrialTracker>,
     /// The preview that is running (one at a time).
     preview: Arc<PreviewState>,
+    /// Changes on every filtering change of this node; see [`FilterService::revision`].
+    revision: AtomicU64,
+    events: OnceLock<Arc<EventHub>>,
+    /// Wakes the pause expiry watcher when a pause changed.
+    pause_changed: Arc<tokio::sync::Notify>,
 }
 
 /// Whether a preview runs, and the cancel flag of the one that does.
@@ -891,7 +909,34 @@ impl FilterService {
             wake: tokio::sync::Notify::new(),
             trial: Arc::new(crate::trial::TrialTracker::new(netronym_stats::now_ms())),
             preview: Arc::new(PreviewState::default()),
+            revision: AtomicU64::new(netronym_stats::now_ms() as u64),
+            events: OnceLock::new(),
+            pause_changed: Arc::new(tokio::sync::Notify::new()),
         })
+    }
+
+    /// Where filtering changes are announced.
+    pub fn set_events(&self, events: Arc<EventHub>) {
+        let _ = self.events.set(events);
+    }
+
+    /// Changes whenever the filtering configuration or a pause changes on this node (it
+    /// starts at the startup time in milliseconds, so it differs after a restart); clients
+    /// compare it for equality. List content refreshes do not change it.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    fn bump(&self) -> u64 {
+        self.revision.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn publish(&self, kinds: Vec<EventKind>) {
+        if let Some(hub) = self.events.get() {
+            for k in kinds {
+                hub.publish(k);
+            }
+        }
     }
 
     /// The slot for a preview, or `None` while another one runs.
@@ -992,24 +1037,45 @@ impl FilterService {
         if self.pauses.get() == new {
             return Ok(false);
         }
+        let old = self.pauses.get();
         save_pauses(&self.data_dir, &new)?;
-        self.pauses.replace(new);
+        self.pauses.replace(new.clone());
+        self.pauses_changed(&old, &new);
         Ok(true)
     }
 
-    /// Edits a copy of the pauses, drops the ended ones and, when that changed anything, saves
-    /// it before the shared table takes it.
+    /// Bumps the revision and announces the pauses that started or ended.
+    fn pauses_changed(&self, old: &Pauses, new: &Pauses) {
+        let rev = self.bump();
+        self.publish(pause_events(
+            old,
+            new,
+            Timestamp::now(),
+            self.section().config.protection,
+            rev,
+            None,
+        ));
+        self.pause_changed.notify_one();
+    }
+
+    /// Edits a copy of the pauses, drops the ended ones and, when the edit changed anything
+    /// (against the old pauses without their ended ones), saves it before the shared table takes
+    /// it. An edit that changes nothing leaves an ended pause for the expiry watcher to announce.
     fn change_pauses(&self, f: impl FnOnce(&mut Pauses)) -> Result<(), String> {
         let _w = self.pause_write.lock().unwrap_or_else(|e| e.into_inner());
         let old = self.pauses.get();
+        let now = Timestamp::now();
+        let mut live_old = old.clone();
+        live_old.prune(now);
         let mut new = old.clone();
         f(&mut new);
-        new.prune(Timestamp::now());
-        if new == old {
+        new.prune(now);
+        if new == live_old {
             return Ok(());
         }
         save_pauses(&self.data_dir, &new)?;
-        self.pauses.replace(new);
+        self.pauses.replace(new.clone());
+        self.pauses_changed(&old, &new);
         Ok(())
     }
 
@@ -1040,12 +1106,15 @@ impl FilterService {
         if old.0 == section {
             return Ok(false);
         }
+        let was_on = old.0.config.protection;
         if build_inputs(&old.0) == build_inputs(&section) {
             // Only the staleness thresholds changed: the compiled lists stay.
             let _one = self.rebuilding.lock().unwrap_or_else(|e| e.into_inner());
             let store = ListStore::new(&self.data_dir, &section)?;
             let mut config = self.config.write().unwrap_or_else(|e| e.into_inner());
             *config = Arc::new((section, store));
+            drop(config);
+            self.announce_change(was_on);
             return Ok(true);
         }
         let store = ListStore::new(&self.data_dir, &section)?;
@@ -1078,7 +1147,28 @@ impl FilterService {
             f();
         }
         self.wake.notify_one();
+        self.announce_change(was_on);
         Ok(true)
+    }
+
+    /// After a configuration change: bumps the revision and tells about it (and about the
+    /// protection switch when it moved).
+    fn announce_change(&self, was_on: bool) {
+        let rev = self.bump();
+        let (section, f) = self.serving();
+        let mut kinds = Vec::new();
+        if section.config.protection != was_on {
+            let now = Timestamp::now();
+            kinds.push(EventKind::Protection(ProtectionEvent {
+                protection: section.config.protection,
+                active: f.protection_at(now),
+                paused_until: f.paused_until().filter(|t| *t > now).map(|t| t.to_string()),
+                revision: rev,
+                cause: ProtectionCause::Switch,
+            }));
+        }
+        kinds.push(EventKind::Filtering(FilteringEvent { revision: rev }));
+        self.publish(kinds);
     }
 
     /// Refreshes the lists that are due and rebuilds the state if anything changed (the pauses
@@ -1138,6 +1228,63 @@ impl FilterService {
             }
             Err(e) => tracing::warn!(error = %e, "filtering not reloaded"),
         }
+    }
+
+    /// Announces pauses as they end: sleeps until the earliest running pause ends (or a pause
+    /// changes), then publishes `expired` events and bumps the revision.
+    pub fn spawn_pause_expiry(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let this = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(svc) = Weak::upgrade(&this) else {
+                    return;
+                };
+                let (snap, t0) = (svc.pauses(), Timestamp::now());
+                let end = snap
+                    .global
+                    .iter()
+                    .chain(snap.groups.values())
+                    .chain(snap.clients.values())
+                    .filter(|u| **u > t0)
+                    .min()
+                    .copied();
+                let wait = end.map(|u| {
+                    Duration::from_millis((u.as_millisecond() - t0.as_millisecond()).max(0) as u64)
+                });
+                // Not holding the service while asleep lets it be dropped.
+                let changed = svc.pause_changed.clone();
+                drop(svc);
+                let changed = match wait {
+                    Some(w) => tokio::select! {
+                        _ = tokio::time::sleep(w) => false,
+                        _ = changed.notified() => true,
+                    },
+                    None => {
+                        changed.notified().await;
+                        true
+                    }
+                };
+                if changed {
+                    continue;
+                }
+                let Some(svc) = Weak::upgrade(&this) else {
+                    return;
+                };
+                let kinds = pause_events_at(
+                    &snap,
+                    t0,
+                    &snap,
+                    Timestamp::now(),
+                    svc.section().config.protection,
+                    0,
+                    Some(PauseCause::Expired),
+                );
+                if !kinds.is_empty() {
+                    let rev = svc.bump();
+                    svc.publish(kinds.into_iter().map(|k| with_revision(k, rev)).collect());
+                }
+            }
+        })
     }
 
     /// Refreshes on the configured interval (checking every 10 minutes which lists are due, and
