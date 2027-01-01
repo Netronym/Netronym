@@ -1399,7 +1399,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -1562,7 +1562,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -3033,7 +3033,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           }
@@ -6328,7 +6328,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -6584,7 +6584,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           }
@@ -6643,7 +6643,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           }
@@ -6732,7 +6732,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           }
@@ -6797,7 +6797,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -6808,7 +6808,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -8312,7 +8312,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -8550,7 +8550,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           }
@@ -8645,7 +8645,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -8766,6 +8766,11 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "application/jsonl": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -8845,7 +8850,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -8955,7 +8960,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -9065,7 +9070,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -10049,7 +10054,7 @@
                   "type": "array",
                   "items": {
                     "type": "integer",
-                    "format": "int32",
+                    "format": "u-int8",
                     "minimum": 0
                   }
                 }
@@ -10101,7 +10106,7 @@
                 "type": "array",
                 "items": {
                   "type": "integer",
-                  "format": "int32",
+                  "format": "u-int8",
                   "minimum": 0
                 }
               }
@@ -10422,7 +10427,7 @@
                 "type": "array",
                 "items": {
                   "type": "integer",
-                  "format": "int32",
+                  "format": "u-int8",
                   "minimum": 0
                 }
               }
@@ -10620,7 +10625,7 @@
                 "type": "array",
                 "items": {
                   "type": "integer",
-                  "format": "int32",
+                  "format": "u-int8",
                   "minimum": 0
                 }
               }
@@ -10822,7 +10827,7 @@
                 "type": "array",
                 "items": {
                   "type": "integer",
-                  "format": "int32",
+                  "format": "u-int8",
                   "minimum": 0
                 }
               }
@@ -11519,7 +11524,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             }
           },
@@ -12072,7 +12077,7 @@
                   "type": "array",
                   "items": {
                     "type": "integer",
-                    "format": "int32",
+                    "format": "u-int8",
                     "minimum": 0
                   }
                 }
@@ -13920,7 +13925,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int16",
               "minimum": 0
             }
           }
@@ -14009,7 +14014,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int16",
               "minimum": 0
             }
           }
@@ -14108,7 +14113,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int16",
               "minimum": 0
             }
           },
@@ -15236,7 +15241,7 @@
           },
           "count": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "How many times it happened while it was open.",
             "minimum": 0
           },
@@ -15338,7 +15343,7 @@
           },
           "window_secs": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           }
         }
@@ -15379,7 +15384,7 @@
           },
           "dropped": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries not observed because the queue was full.",
             "minimum": 0
           },
@@ -15388,7 +15393,7 @@
           },
           "evicted": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Devices forgotten to stay within `max_devices`.",
             "minimum": 0
           },
@@ -15406,7 +15411,7 @@
           },
           "learning_days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "mutes": {
@@ -15417,7 +15422,7 @@
           },
           "notifications_suppressed": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Notifications not sent because of the hourly limit.",
             "minimum": 0
           },
@@ -15575,7 +15580,7 @@
           },
           "ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "type": {
@@ -15813,7 +15818,7 @@
           },
           "total_entries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Entries in every cache.",
             "minimum": 0
           },
@@ -15845,12 +15850,12 @@
           },
           "entries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "evictions": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Entries evicted to stay under `maximum_entries` since start.",
             "minimum": 0
           },
@@ -15861,24 +15866,24 @@
           },
           "hits": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Lookups answered from the cache.",
             "minimum": 0
           },
           "lookups": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Client lookups counted since start.",
             "minimum": 0
           },
           "maximum_entries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "peak_entries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The most entries held at once since start.",
             "minimum": 0
           },
@@ -15893,7 +15898,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "verdict": {
@@ -15914,7 +15919,7 @@
         "properties": {
           "entries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "`maximum_entries` at that size.",
             "minimum": 0
           },
@@ -15925,13 +15930,13 @@
           },
           "extra_hits": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Estimated extra lookups answered from memory since start.",
             "minimum": 0
           },
           "size_percent": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "125, 150 or 200.",
             "minimum": 0
           }
@@ -15955,7 +15960,7 @@
           },
           "ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Seconds left.",
             "minimum": 0
           },
@@ -16410,7 +16415,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int16",
             "description": "smtp: default 587 (465 with `tls`, 25 with `none`).",
             "minimum": 0
           },
@@ -16419,7 +16424,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int8",
             "description": "gotify: 0-10 (default 5); ntfy: 1-5 (default 3).",
             "minimum": 0
           },
@@ -16627,7 +16632,7 @@
         "properties": {
           "blocked": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "client": {
@@ -16651,7 +16656,7 @@
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -16659,7 +16664,7 @@
       "ClientConfig": {
         "allOf": [
           {
-            "$ref": "#/components/schemas/Policy",
+            "$ref": "#/components/schemas/PolicyFlattened",
             "description": "The client's own settings, over its group's."
           },
           {
@@ -16749,7 +16754,7 @@
           },
           "first_seen_ms": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix milliseconds.",
             "minimum": 0
           },
@@ -16891,7 +16896,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "domain": {
@@ -16905,7 +16910,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "initialized": {
@@ -16949,7 +16954,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "How often secondaries contact the primary, seconds (5 to 3600); on the primary.",
             "minimum": 0
           },
@@ -17035,7 +17040,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix seconds.",
             "minimum": 0
           },
@@ -17044,7 +17049,7 @@
           },
           "size": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -17200,7 +17205,7 @@
           },
           "expires": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix seconds.",
             "minimum": 0
           },
@@ -17220,7 +17225,7 @@
           },
           "obtained": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix seconds.",
             "minimum": 0
           },
@@ -17565,7 +17570,7 @@
         "properties": {
           "blocked_response_ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "blocked_services": {
@@ -17608,7 +17613,7 @@
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             },
             "description": "The filter lists that apply."
@@ -17655,7 +17660,7 @@
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             },
             "description": "The trial lists that count for this level (they never block)."
@@ -17920,7 +17925,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "The newest event id so far; null before the first event.",
             "minimum": 0
           },
@@ -17937,7 +17942,7 @@
           },
           "revision": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "`GET /filtering`'s `revision` now.",
             "minimum": 0
           },
@@ -17989,7 +17994,7 @@
         "properties": {
           "code": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int16",
             "minimum": 0
           },
           "text": {
@@ -18025,7 +18030,7 @@
           },
           "ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "TTL of the empty answer (and its SOA minimum), seconds. Default 30.",
             "minimum": 0
           }
@@ -18052,7 +18057,7 @@
           },
           "id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "kind": {
@@ -18073,7 +18078,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Overrides `[filtering] stale_after_days` for this list; 0: never.",
             "minimum": 0
           },
@@ -18081,8 +18086,7 @@
             "type": "string",
             "description": "`http://`, `https://`, or a local path."
           }
-        },
-        "additionalProperties": false
+        }
       },
       "FilteringEvent": {
         "type": "object",
@@ -18093,7 +18097,7 @@
         "properties": {
           "revision": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -18128,7 +18132,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "protection": {
@@ -18143,7 +18147,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Days of unchanged content after which a downloaded list raises a message (at most 3650);\n0: never.",
             "minimum": 0
           },
@@ -18152,7 +18156,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           }
         },
@@ -18207,7 +18211,7 @@
           },
           "max_list_size_mb": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "paused_until": {
@@ -18224,19 +18228,19 @@
           },
           "revision": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Changes whenever the filtering configuration or a pause changes on this node; compare for equality (it starts at a new value after a restart).",
             "minimum": 0
           },
           "stale_after_days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "A downloaded list unchanged for this many days raises a message; 0: never.",
             "minimum": 0
           },
           "update_interval_hours": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "How often lists are refreshed; 0: only on request.",
             "minimum": 0
           }
@@ -18252,7 +18256,7 @@
         "properties": {
           "count": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The queries.",
             "minimum": 0
           },
@@ -18307,7 +18311,7 @@
           },
           "other": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The queries not in `flows`: the tuples beyond the 2000, and queries counted before flows\nwere.",
             "minimum": 0
           },
@@ -18317,7 +18321,7 @@
           },
           "total": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "All counted queries.",
             "minimum": 0
           },
@@ -18338,7 +18342,7 @@
         "properties": {
           "removed": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The entries removed.",
             "minimum": 0
           }
@@ -18353,7 +18357,7 @@
         "properties": {
           "code": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int8",
             "minimum": 0
           },
           "hex": {
@@ -18403,7 +18407,7 @@
       "GroupConfig": {
         "allOf": [
           {
-            "$ref": "#/components/schemas/Policy",
+            "$ref": "#/components/schemas/PolicyFlattened",
             "description": "The group's settings, over the global ones."
           },
           {
@@ -18531,7 +18535,7 @@
                 "integer",
                 "null"
               ],
-              "format": "int64",
+              "format": "u-int64",
               "minimum": 0
             },
             "description": "The blocked queries per hour, like `queries`."
@@ -18542,7 +18546,7 @@
           },
           "hours": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "The number of hours (days × 24).",
             "minimum": 0
           },
@@ -18560,7 +18564,7 @@
                 "integer",
                 "null"
               ],
-              "format": "int64",
+              "format": "u-int64",
               "minimum": 0
             },
             "description": "Queries per hour, oldest first; null when unknown (the hour's stored list was cut before\nthe key) or nothing was recorded."
@@ -18604,7 +18608,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Free and total space where `data_dir` is.",
             "minimum": 0
           },
@@ -18613,7 +18617,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "host_uptime_secs": {
@@ -18621,7 +18625,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "hostname": {
@@ -18646,7 +18650,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "memory_total_bytes": {
@@ -18654,7 +18658,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "os": {
@@ -18665,7 +18669,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "The server's resident memory.",
             "minimum": 0
           }
@@ -18699,7 +18703,7 @@
           },
           "took_ms": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "How long the pass took, milliseconds.",
             "minimum": 0
           }
@@ -18740,7 +18744,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int16",
             "minimum": 0
           },
           "type": {
@@ -18932,7 +18936,7 @@
           },
           "node_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "The joining node's id.",
             "minimum": 0
           },
@@ -18981,7 +18985,7 @@
         "properties": {
           "algorithm": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int8",
             "description": "DNSSEC algorithm number.",
             "minimum": 0
           },
@@ -18990,7 +18994,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Seconds until the next state change.",
             "minimum": 0
           },
@@ -18999,7 +19003,7 @@
           },
           "rollover_days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int16",
             "description": "Automatic rollover period; 0 never.",
             "minimum": 0
           },
@@ -19009,7 +19013,7 @@
           },
           "tag": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int16",
             "minimum": 0
           },
           "type": {
@@ -19078,7 +19082,7 @@
         "properties": {
           "blocked": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Of which blocked.",
             "minimum": 0
           },
@@ -19091,7 +19095,7 @@
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries counted in the range.",
             "minimum": 0
           }
@@ -19188,12 +19192,12 @@
         "properties": {
           "list_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "percent": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The percent of the list's rules that this list holds (rounded down).",
             "minimum": 0
           }
@@ -19227,7 +19231,7 @@
           },
           "hits": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries decided by a rule this list holds, in the window (every holder is credited).",
             "minimum": 0
           },
@@ -19237,7 +19241,7 @@
           },
           "list_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "loaded": {
@@ -19261,19 +19265,19 @@
           },
           "rules": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Distinct rules the list holds.",
             "minimum": 0
           },
           "sole_hits": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The hits where this was the only list of the client holding the rule.",
             "minimum": 0
           },
           "stale_after_days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Days of unchanged content before the list is stale (0: not checked).",
             "minimum": 0
           },
@@ -19287,7 +19291,7 @@
           },
           "unique_rules": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Rules no other enforced list holds (a custom rule counts as another list; a trial list\ndoes not).",
             "minimum": 0
           }
@@ -19370,12 +19374,12 @@
         "properties": {
           "list_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "rules": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Rules both lists hold.",
             "minimum": 0
           }
@@ -19393,12 +19397,12 @@
         "properties": {
           "days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "list_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "query_log": {
@@ -19453,7 +19457,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Overrides the default days of unchanged content before a downloaded list raises a\nmessage (at most 3650); 0: never.",
             "minimum": 0
           },
@@ -19485,12 +19489,12 @@
           },
           "failures_in_row": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "failures_total": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "last_checked": {
@@ -19498,7 +19502,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix seconds of the last probe.",
             "minimum": 0
           },
@@ -19507,7 +19511,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix seconds of the last success.",
             "minimum": 0
           },
@@ -19552,7 +19556,7 @@
           },
           "interval_secs": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "last_round": {
@@ -19560,7 +19564,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix seconds of the last round.",
             "minimum": 0
           },
@@ -19648,7 +19652,7 @@
           },
           "days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "The window in days.",
             "minimum": 0
           },
@@ -19666,7 +19670,7 @@
           },
           "stale_after_days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "`[filtering] stale_after_days`.",
             "minimum": 0
           },
@@ -19699,7 +19703,7 @@
           },
           "size": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -19765,7 +19769,7 @@
           },
           "elapsed_us": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "group": {
@@ -19786,7 +19790,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "node": {
@@ -19897,7 +19901,7 @@
           },
           "list_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "source": {
@@ -19949,7 +19953,7 @@
         "properties": {
           "kept": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "The list kept.",
             "minimum": 0
           },
@@ -19957,7 +19961,7 @@
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             },
             "description": "The lists merged into it and deleted; groups and clients that used them use `kept`."
@@ -20011,7 +20015,7 @@
         "properties": {
           "count": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "name": {
@@ -20081,7 +20085,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int16",
             "minimum": 0
           },
           "size": {
@@ -20089,7 +20093,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "RSA key size in bits.",
             "minimum": 0
           },
@@ -20120,7 +20124,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Chosen by the server when absent.",
             "minimum": 0
           },
@@ -20142,7 +20146,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Overrides the default days of unchanged content before a downloaded list raises a\nmessage (at most 3650); 0: never.",
             "minimum": 0
           },
@@ -20220,7 +20224,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Default: 1800.",
             "minimum": 0
           },
@@ -20283,7 +20287,7 @@
         "properties": {
           "node_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           }
         },
@@ -20324,7 +20328,7 @@
         "properties": {
           "node_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           }
         },
@@ -20354,7 +20358,7 @@
           },
           "node_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "url": {
@@ -20394,7 +20398,7 @@
           },
           "id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "is_self": {
@@ -20406,7 +20410,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "When it was last heard from (Unix seconds).",
             "minimum": 0
           },
@@ -20474,7 +20478,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int16",
             "description": "NSEC3 only (RFC 9276 recommends 0).",
             "minimum": 0
           },
@@ -20487,7 +20491,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int8",
             "description": "NSEC3 only (RFC 9276 recommends 0).",
             "minimum": 0
           }
@@ -20511,7 +20515,7 @@
           },
           "ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "TTL of the addresses given, seconds. Default 300.",
             "minimum": 0
           }
@@ -20549,32 +20553,18 @@
         "properties": {
           "added": {
             "type": "array",
-            "items": {
-              "type": "object"
-            },
+            "items": {},
             "description": "Items an array of plain values gained."
           },
-          "new": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "old": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
+          "new": {},
+          "old": {},
           "path": {
             "type": "string",
             "description": "`forwarding.upstreams`, `filtering.client[laptop].groups`, `users.alice.password`."
           },
           "removed": {
             "type": "array",
-            "items": {
-              "type": "object"
-            },
+            "items": {},
             "description": "Items an array of plain values lost."
           },
           "reordered": {
@@ -20599,7 +20589,7 @@
         "properties": {
           "cert_warn_days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Certificates closer to expiry than this many days raise a message (`[probes]\ncert_warn_days`).",
             "minimum": 0
           },
@@ -20785,7 +20775,7 @@
         "properties": {
           "allowed_after_block": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Times a device got it answered within 10 minutes of a block.",
             "minimum": 0
           },
@@ -20797,7 +20787,7 @@
           },
           "devices": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Distinct devices (at most 64 are counted).",
             "minimum": 0
           },
@@ -20816,7 +20806,7 @@
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int32",
+              "format": "u-int32",
               "minimum": 0
             },
             "description": "The filter lists that blocked it."
@@ -20826,7 +20816,7 @@
           },
           "retry_bursts": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Times a device asked 10 or more times within a minute.",
             "minimum": 0
           }
@@ -20899,7 +20889,7 @@
         "properties": {
           "built_in_at": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix time of the built-in copy.",
             "minimum": 0
           },
@@ -20908,7 +20898,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix time of the last download attempt since the server started.",
             "minimum": 0
           },
@@ -20941,7 +20931,7 @@
           },
           "updated_at": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix time of the copy on top (built into the binary or downloaded).",
             "minimum": 0
           },
@@ -21023,7 +21013,7 @@
           },
           "revision": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -21043,7 +21033,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Minutes to pause blocking for; absent or 0 resumes it.",
             "minimum": 0
           }
@@ -21077,47 +21067,47 @@
         "properties": {
           "authoritative": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "blocked": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "cached": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "dropped": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "nx_domain": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "recursive": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "refused": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "rewritten": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "server_failure": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "time_ms": {
@@ -21127,7 +21117,7 @@
           },
           "total": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -21141,7 +21131,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "TTL of blocked answers, seconds. Default 10 (AdGuard Home's).",
             "minimum": 0
           },
@@ -21293,6 +21283,167 @@
           }
         },
         "additionalProperties": false
+      },
+      "PolicyFlattened": {
+        "type": "object",
+        "description": "Settings at one level.",
+        "properties": {
+          "blocked_response_ttl": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "TTL of blocked answers, seconds. Default 10 (AdGuard Home's).",
+            "minimum": 0
+          },
+          "blocked_services": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BlockedServices",
+                "description": "Blocked services."
+              }
+            ]
+          },
+          "blocking_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BlockingMode",
+                "description": "How blocked queries are answered. Default [`BlockingMode::Default`]."
+              }
+            ]
+          },
+          "blocking_report": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether blocked answers say why: a TXT query gets the reason as a TXT record, and the\nExtended DNS Error carries it as extra text. Default yes."
+          },
+          "dns64": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Dns64Config",
+                "description": "DNS64 for IPv6-only clients. Default off."
+              }
+            ]
+          },
+          "extended_error": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether blocked answers carry the Extended DNS Error \"Blocked\" (RFC 8914). Default yes."
+          },
+          "filter_aaaa": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FilterAaaaConfig",
+                "description": "AAAA filtering. Default off."
+              }
+            ]
+          },
+          "filtering": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Rule filtering (lists, custom rules, rewrites, hosts files) on or off. Default on."
+          },
+          "lists": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/u32"
+            },
+            "description": "The filter lists (allow and block) that apply, by id. Default: every enabled list."
+          },
+          "nxdomain_override": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NxdomainOverrideConfig",
+                "description": "NXDOMAIN override. Default off."
+              }
+            ]
+          },
+          "query_log": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether queries are written to the query log. Default yes."
+          },
+          "rebinding_protection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RebindingConfig",
+                "description": "DNS rebinding protection. Default off."
+              }
+            ]
+          },
+          "rewrites": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rewrite"
+            },
+            "description": "DNS rewrites, added to the inherited ones."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Custom rules, added to the inherited ones."
+          },
+          "safe_search": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SafeSearch",
+                "description": "Safe search."
+              }
+            ]
+          },
+          "statistics": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether queries count in the statistics. Default yes."
+          },
+          "upstreams": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Upstream servers used instead of the server's own resolution."
+          }
+        }
       },
       "PreviewChange": {
         "oneOf": [
@@ -21484,7 +21635,7 @@
               },
               "id": {
                 "type": "integer",
-                "format": "int32",
+                "format": "u-int32",
                 "minimum": 0
               },
               "op": {
@@ -21505,7 +21656,7 @@
             "properties": {
               "id": {
                 "type": "integer",
-                "format": "int32",
+                "format": "u-int32",
                 "minimum": 0
               },
               "op": {
@@ -21703,7 +21854,7 @@
         "properties": {
           "clients": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Distinct clients (at most 4 096 are counted).",
             "minimum": 0
           },
@@ -21712,7 +21863,7 @@
           },
           "names": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Distinct names (at most 20 000 are counted).",
             "minimum": 0
           },
@@ -21721,7 +21872,7 @@
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "samples": {
@@ -21766,7 +21917,7 @@
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -21792,7 +21943,7 @@
           },
           "clients": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Distinct clients (at most 16 are told apart).",
             "minimum": 0
           },
@@ -21801,7 +21952,7 @@
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -21829,13 +21980,13 @@
           },
           "decided": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Distinct questions decided (client, logged client, name, type, schedule states).",
             "minimum": 0
           },
           "elapsed_ms": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "newly_allowed": {
@@ -21868,7 +22019,7 @@
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Logged queries read (resolved, cached, blocked or rewritten ones).",
             "minimum": 0
           },
@@ -21878,13 +22029,13 @@
           },
           "skipped": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Rows with an address or type that can't be read.",
             "minimum": 0
           },
           "unchanged": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries decided alike.",
             "minimum": 0
           },
@@ -21909,7 +22060,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Hours of the query log to replay (default 24, 1 to 168).",
             "minimum": 0
           },
@@ -21918,7 +22069,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "At most this many logged queries, newest first (default 500000, 1000 to 2000000).",
             "minimum": 0
           },
@@ -21927,7 +22078,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Seconds the replay may take (default 20, 1 to 60); what was read by then is reported.",
             "minimum": 0
           }
@@ -22008,7 +22159,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "How long a login lasts without activity, seconds.",
             "minimum": 0
           }
@@ -22091,7 +22242,7 @@
           },
           "revision": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "`GET /filtering`'s `revision` after the change.",
             "minimum": 0
           }
@@ -22133,7 +22284,7 @@
           },
           "skipped": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Rows the rate cap dropped since the last frame (the older ones of a live batch).",
             "minimum": 0
           },
@@ -22189,7 +22340,7 @@
           },
           "rate": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Rows per second at most.",
             "minimum": 0
           },
@@ -22284,7 +22435,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "For a domain: the queries in the last 24 hours.",
             "minimum": 0
           },
@@ -22355,7 +22506,7 @@
           },
           "expiry_ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Delete the record this many seconds after it is added; 0 never.",
             "minimum": 0
           },
@@ -22383,7 +22534,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Default: the server's `default_record_ttl`.",
             "minimum": 0
           },
@@ -22505,7 +22656,7 @@
           },
           "expiry_ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Deleted this many seconds after the last change; 0 never.",
             "minimum": 0
           },
@@ -22528,7 +22679,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "When an answer last used it (Unix seconds); absent: not since the server started.",
             "minimum": 0
           },
@@ -22542,7 +22693,7 @@
           },
           "ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "type": {
@@ -22660,7 +22811,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Only this list; absent: every enabled list.",
             "minimum": 0
           }
@@ -22681,7 +22832,7 @@
           },
           "id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "outcome": {
@@ -22729,19 +22880,19 @@
         "properties": {
           "daily": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "The daily new-domain baseline (0 or 1).",
             "minimum": 0
           },
           "domains": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Domain volume baselines (at most 16).",
             "minimum": 0
           },
           "hours": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Hour-of-day rate baselines (at most 24).",
             "minimum": 0
           }
@@ -22775,7 +22926,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "This client's lease time instead of the scope's, hours (Pi-hole's per-host lease time).",
             "minimum": 0
           },
@@ -22960,7 +23111,7 @@
         "properties": {
           "days": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int16",
             "description": "0: never.",
             "minimum": 0
           }
@@ -22976,7 +23127,7 @@
         "properties": {
           "count": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "rule": {
@@ -22993,7 +23144,7 @@
         "properties": {
           "list_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "source": {
@@ -23076,7 +23227,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "When it first queried, in the same period.",
             "minimum": 0
           },
@@ -23102,7 +23253,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "When it last queried (Unix milliseconds): since the start, else from the query log of\nthe last 7 days.",
             "minimum": 0
           },
@@ -23122,7 +23273,7 @@
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Its queries in the same period.",
             "minimum": 0
           },
@@ -23314,7 +23465,7 @@
           },
           "dns_ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "dns_updates": {
@@ -23352,13 +23503,13 @@
           },
           "lease_hours": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Lease time in hours (fractions allowed through `lease_minutes`).",
             "minimum": 0
           },
           "lease_minutes": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "name": {
@@ -23391,7 +23542,7 @@
           },
           "offer_delay_ms": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Milliseconds to wait before offering (lets another server answer first).",
             "minimum": 0
           },
@@ -23408,12 +23559,12 @@
           },
           "ping_retries": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "ping_timeout_ms": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "range": {
@@ -23527,7 +23678,7 @@
           },
           "expires": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "hardware_address": {
@@ -23541,7 +23692,7 @@
           },
           "obtained": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix seconds.",
             "minimum": 0
           },
@@ -23691,7 +23842,7 @@
           },
           "session_timeout_secs": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "How long a login lasts without activity, seconds (0: until logout).",
             "minimum": 0
           },
@@ -23857,7 +24008,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "hash": {
@@ -23872,7 +24023,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int16",
             "minimum": 0
           },
           "keys": {
@@ -23887,7 +24038,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int16",
             "minimum": 0
           },
           "ksk_size": {
@@ -23895,7 +24046,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "nx_proof": {
@@ -23910,7 +24061,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int8",
             "minimum": 0
           },
           "zsk_rollover_days": {
@@ -23918,7 +24069,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int16",
             "minimum": 0
           },
           "zsk_size": {
@@ -23926,7 +24077,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           }
         },
@@ -24018,7 +24169,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Seconds between reads (default 300, at least 30).",
             "minimum": 0
           },
@@ -24123,7 +24274,7 @@
           },
           "failures": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Failed reads in a row.",
             "minimum": 0
           },
@@ -24132,7 +24283,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "The last read, good or not (Unix milliseconds).",
             "minimum": 0
           },
@@ -24141,7 +24292,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "The last good read (Unix milliseconds).",
             "minimum": 0
           },
@@ -24394,7 +24545,7 @@
           },
           "clients": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Distinct clients (as far as the top lists know them).",
             "minimum": 0
           },
@@ -24495,13 +24646,13 @@
         "properties": {
           "blocked_total": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Blocked queries since `counters_since` (`netronym_queries_total{outcome=\"blocked\"}`).",
             "minimum": 0
           },
           "cache_entries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "counters_since": {
@@ -24517,12 +24668,12 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "filter_lists_bytes": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "host": {
@@ -24533,19 +24684,19 @@
           },
           "queries_total": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries since `counters_since` (every outcome, whatever the statistics settings): only\ngrows while the server runs and is back to 0 after a restart. The sum of Prometheus'\n`netronym_queries_total`. Per node.",
             "minimum": 0
           },
           "query_log_bytes": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Sizes on disk.",
             "minimum": 0
           },
           "uptime_secs": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "version": {
@@ -24553,12 +24704,12 @@
           },
           "zone_store_bytes": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "zones": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -24590,7 +24741,7 @@
           },
           "bins": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "The number of bins.",
             "minimum": 0
           },
@@ -24638,7 +24789,7 @@
           },
           "slow_ms": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "The answer time (milliseconds) from which a query counts as slow.",
             "minimum": 0
           },
@@ -24672,7 +24823,7 @@
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int64",
+              "format": "u-int64",
               "minimum": 0
             },
             "description": "The blocked queries per bin."
@@ -24685,7 +24836,7 @@
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int64",
+              "format": "u-int64",
               "minimum": 0
             },
             "description": "Queries per bin, oldest first."
@@ -24694,14 +24845,14 @@
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int64",
+              "format": "u-int64",
               "minimum": 0
             },
             "description": "The queries that took 500 ms or more, per bin."
           },
           "total": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries over all bins.",
             "minimum": 0
           }
@@ -24772,7 +24923,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Days until it stops working; none: until deleted.",
             "minimum": 0
           },
@@ -24792,7 +24943,7 @@
         "properties": {
           "count": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "name": {
@@ -24849,7 +25000,7 @@
           },
           "list_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "source": {
@@ -24907,13 +25058,13 @@
         "properties": {
           "blocked": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries that were blocked.",
             "minimum": 0
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries.",
             "minimum": 0
           }
@@ -24934,7 +25085,7 @@
         "properties": {
           "blocked": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "All blocked queries.",
             "minimum": 0
           },
@@ -24963,7 +25114,7 @@
           },
           "total": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "All counted queries.",
             "minimum": 0
           },
@@ -24988,7 +25139,7 @@
         "properties": {
           "blocked": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries that were blocked.",
             "minimum": 0
           },
@@ -25009,7 +25160,7 @@
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries.",
             "minimum": 0
           }
@@ -25029,7 +25180,7 @@
         "properties": {
           "devices": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Distinct devices (networks when client addresses are anonymized) behind them.",
             "minimum": 0
           },
@@ -25046,12 +25197,12 @@
           },
           "list_id": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "queries": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Queries it would have blocked.",
             "minimum": 0
           },
@@ -25116,7 +25267,7 @@
         "properties": {
           "ttl": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           }
         }
@@ -25144,7 +25295,7 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix time of the last check.",
             "minimum": 0
           },
@@ -25205,49 +25356,49 @@
         "properties": {
           "different_addresses": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Both had addresses and none in common (CDNs answer per resolver): informational.",
             "minimum": 0
           },
           "different_rcode": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Different response codes, neither side filtering.",
             "minimum": 0
           },
           "filtered": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "This upstream gave no real address where the other did.",
             "minimum": 0
           },
           "recent": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Answered checks among the last 64.",
             "minimum": 0
           },
           "recent_significant": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Of those, `filtered` or `different_rcode`.",
             "minimum": 0
           },
           "reference_filtered": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The other upstream gave no real address where this one did.",
             "minimum": 0
           },
           "same": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Both answers agree (an address or CNAME target in common, or the same response code).",
             "minimum": 0
           },
           "unanswered": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The other side timed out, failed or gave an unusable response code.",
             "minimum": 0
           }
@@ -25287,13 +25438,13 @@
           },
           "sample_every": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "One forwarded question in this many is checked.",
             "minimum": 0
           },
           "skipped": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Checks skipped for lack of another upstream or of a free slot (8 run at once), or because\nthe answer was not one upstream's alone (a CNAME chain across servers or the cache).",
             "minimum": 0
           }
@@ -25363,22 +25514,22 @@
         "properties": {
           "bogus": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "indeterminate": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "insecure": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "secure": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           }
         }
@@ -25394,12 +25545,12 @@
         "properties": {
           "code": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int16",
             "minimum": 0
           },
           "count": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Answers carrying it.",
             "minimum": 0
           },
@@ -25445,7 +25596,7 @@
           },
           "consecutive_failures": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "dnssec": {
@@ -25523,7 +25674,7 @@
           },
           "requests": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "roles": {
@@ -25545,7 +25696,7 @@
           },
           "weight": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           }
         }
@@ -25574,7 +25725,7 @@
           },
           "window_seconds": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "The longest time the figures cover.",
             "minimum": 0
           }
@@ -25647,7 +25798,7 @@
           },
           "count": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "name": {
@@ -25698,7 +25849,7 @@
           },
           "session_timeout_secs": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "description": "Idle seconds before a login session ends; 0 never.",
             "minimum": 0
           },
@@ -25760,7 +25911,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "description": "Days until it expires; none: never.",
             "minimum": 0
           },
@@ -25812,7 +25963,7 @@
               "integer",
               "null"
             ],
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "username": {
@@ -25870,7 +26021,7 @@
         "properties": {
           "age_secs": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Seconds since it last passed.",
             "minimum": 0
           },
@@ -25901,7 +26052,7 @@
           },
           "cap_reached_total": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "description": "Stalls of this run that found the restart limit used up.",
             "minimum": 0
           },
@@ -25926,23 +26077,23 @@
               "integer",
               "null"
             ],
-            "format": "int64",
+            "format": "u-int64",
             "description": "Unix seconds of the last restart the watchdog made.",
             "minimum": 0
           },
           "max_restarts_per_hour": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "restarts_last_hour": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "stall_secs": {
             "type": "integer",
-            "format": "int64",
+            "format": "u-int64",
             "minimum": 0
           },
           "stalled": {
@@ -26063,7 +26214,7 @@
                   "integer",
                   "null"
                 ],
-                "format": "int32",
+                "format": "u-int32",
                 "description": "The DNSKEY TTL of a signed zone.",
                 "minimum": 0
               },
@@ -26314,7 +26465,7 @@
           },
           "serial": {
             "type": "integer",
-            "format": "int32",
+            "format": "u-int32",
             "minimum": 0
           },
           "source": {
@@ -26371,7 +26522,7 @@
       },
       "u32": {
         "type": "integer",
-        "format": "int32",
+        "format": "u-int32",
         "minimum": 0
       }
     },

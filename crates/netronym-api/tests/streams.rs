@@ -280,22 +280,43 @@ async fn a_stream_resumes_from_the_stored_log() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }
 
+/// Live rows reach a stream a batch at a time, and the writer publishes a batch as soon as 500 ms
+/// have passed since its last one. The rate cap works on a batch, so a burst is judged as one only
+/// when it lands in one: each attempt first resets that clock with a stored row, and a burst that
+/// was split anyway (a stall of half a second) is tried again once the bucket has refilled.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_rate_cap_keeps_the_newest_live_rows_and_marks_the_gap() {
     let e = Env::new(CONFIG).await;
-    let mut r = open(&e, "/querylog/stream?rate=1", &[]).await;
-    let (_, ready) = expect(&mut r, "ready").await;
-    assert_eq!(ready["rate"], 1);
-    for i in 0..5 {
-        e.query(&format!("c{i}.test."), Rtype::A, "192.0.2.5").await;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+        e.query(&format!("p{attempt}.test."), Rtype::A, "192.0.2.5")
+            .await;
+        flush(&e).await;
+        let mut r = open(&e, "/querylog/stream?rate=1", &[]).await;
+        let (_, ready) = expect(&mut r, "ready").await;
+        assert_eq!(ready["rate"], 1);
+        for i in 0..5 {
+            e.query(&format!("c{attempt}{i}.test."), Rtype::A, "192.0.2.5")
+                .await;
+        }
+        flush(&e).await;
+        let (_, q) = expect(&mut r, "queries").await;
+        if q["skipped"] != 4 {
+            continue;
+        }
+        let entries = q["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{q}");
+        assert_eq!(
+            entries[0]["qname"],
+            format!("c{attempt}4.test"),
+            "the newest is kept"
+        );
+        assert_eq!(q["gap"], true, "older rows are missing before it");
+        return;
     }
-    flush(&e).await;
-    let (_, q) = expect(&mut r, "queries").await;
-    let entries = q["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1, "{q}");
-    assert_eq!(entries[0]["qname"], "c4.test", "the newest is kept");
-    assert_eq!(q["skipped"], 4);
-    assert_eq!(q["gap"], true, "older rows are missing before it");
+    panic!("the burst was split into several batches in every attempt");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -324,9 +345,15 @@ async fn a_cleared_log_is_announced_and_the_stream_goes_on() {
         e.query(n, Rtype::A, "192.0.2.5").await;
     }
     flush(&e).await;
-    let (id, q) = expect(&mut r, "queries").await;
-    assert_eq!(q["entries"].as_array().unwrap().len(), 3);
-    let old_max: i64 = id.unwrap().parse().unwrap();
+    // The rows may come in more than one frame; the last frame's id is the newest row.
+    let (mut seen, mut last) = (0, None);
+    while seen < 3 {
+        let (id, q) = expect(&mut r, "queries").await;
+        seen += q["entries"].as_array().unwrap().len();
+        last = id;
+    }
+    assert_eq!(seen, 3);
+    let old_max: i64 = last.unwrap().parse().unwrap();
 
     let (s, _) = e.call("DELETE", "/querylog", None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);

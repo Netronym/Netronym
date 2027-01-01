@@ -139,6 +139,7 @@ async fn tls_https_quic() {
     for url in [
         format!("https://localhost:{}/dns-query (127.0.0.1)", doh.port()),
         format!("https://localhost:{}/dns-query (127.0.0.1)", doh1.port()),
+        format!("h3://localhost:{}/dns-query (127.0.0.1)", doh.port()),
     ] {
         let c = client(&[&url], settings(Some(&cert)));
         let r = c.resolve(q("b.example.")).await.unwrap();

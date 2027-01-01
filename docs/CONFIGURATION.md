@@ -17,7 +17,8 @@ Types: *address* is `IP:port` (`"0.0.0.0:53"`, `"[::]:53"`); *network* is an add
 network (`"192.168.0.0/16"`); an *ACL* is a list of networks where a leading `!` denies
 (`["192.168.0.0/16", "!192.168.1.1"]`, first match wins); *name server address* is any of
 `"1.1.1.1"`, `"[2606:4700::1111]:53"`, `"dns.example (192.0.2.1)"`, `"tcp://..."`,
-`"tls://..."`, `"https://..."`, `"quic://..."`.
+`"tls://..."`, `"https://..."`, `"quic://..."`, `"h3://..."` (sent as DNS-over-HTTPS over
+HTTP/2; outgoing HTTP/3 is not supported).
 
 ## Top level: listeners and server
 

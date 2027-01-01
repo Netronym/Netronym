@@ -154,11 +154,16 @@ volume. With a local Rust toolchain, plain `cargo` works too. Interoperability t
 real BIND, Technitium DNS Server, AdGuard Home, Pi-hole, OpenLDAP and an OpenID Connect
 provider are in `scripts/*-interop.sh`; end-to-end UI tests are in `scripts/ui-e2e.sh`.
 
+The API tests check every JSON response against the OpenAPI document (unknown properties fail).
+After changing an API type, regenerate the document with
+`UPDATE_OPENAPI=1 scripts/cargo.sh test -p netronym-api --test session openapi` and
+`scripts/web.sh api`.
+
 [ROADMAP.md](ROADMAP.md) lists what may come next.
 
 ## AI Assistance & Governance
 
-Netronym uses AI assistance (Qwen4, multiple Gemini models, and Sonnet 5.x) to accelerate implementation, tests, and docs against the repo spec. Human oversight remains final: the maintainer owns roadmap decisions, code review, and release sign-off.
+Netronym uses AI assistance (Qwen4, multiple Gemini models, and multiple Anthropic models) to accelerate implementation, tests, and docs against the repo spec. Human oversight remains final: the maintainer owns roadmap decisions, code review, and release sign-off.
 
 It's very early days—the project just went public with a single maintainer—and community contributions are 100% welcome, whether human-written or AI-assisted.
 

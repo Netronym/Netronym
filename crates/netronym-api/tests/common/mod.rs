@@ -14,6 +14,8 @@ use netronym_api::ApiState;
 use serde_json::Value;
 use tower::ServiceExt;
 
+pub mod openapi;
+
 pub struct Client {
     pub app: Router,
     pub dir: tempfile::TempDir,
@@ -93,6 +95,7 @@ impl Client {
         let status = resp.status();
         let headers = resp.headers().clone();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        openapi::check_response(method, path, status, &headers, &bytes);
         let body = if bytes.is_empty() {
             Value::Null
         } else {
@@ -141,6 +144,7 @@ impl Client {
             .unwrap()
             .to_bytes()
             .to_vec();
+        openapi::check_response(method, path, status, &headers, &bytes);
         (status, headers, bytes)
     }
 
@@ -204,6 +208,8 @@ impl Env {
         use netronym_server::filterlists::FilterService;
         use netronym_server::reload::Reloader;
         use netronym_server::{Config, Pipeline, PipelineSettings};
+        // Before the stats writer starts: its flush clock must not run over a lazy first build.
+        openapi::warm();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("netronym.toml");
         std::fs::write(&path, config_text).unwrap();
@@ -500,10 +506,30 @@ impl Client {
             .oneshot(req.body(Body::empty()).unwrap())
             .await
             .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let json = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|m| m.trim() == "application/json")
+            });
+        // A JSON answer (an error, for a stream) is complete: check it against the document. The
+        // body of an event stream is open-ended, so only its status and headers are checked.
+        let body = if json {
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            openapi::check_response("GET", path, status, &headers, &bytes);
+            Body::from(bytes)
+        } else {
+            openapi::check_response("GET", path, status, &headers, b"");
+            resp.into_body()
+        };
         SseReader {
-            status: resp.status(),
-            headers: resp.headers().clone(),
-            body: resp.into_body(),
+            status,
+            headers,
+            body,
             buf: String::new(),
             comments: 0,
             retry: None,

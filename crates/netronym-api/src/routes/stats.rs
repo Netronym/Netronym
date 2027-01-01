@@ -118,7 +118,7 @@ fn to_csv(rows: &[LogRow]) -> String {
 /// Downloads the query log entries matching the filters (newest first, at most 100,000) as CSV
 /// or JSON Lines.
 #[utoipa::path(get, path = "/querylog/export", tag = "stats", params(Search, ExportQuery),
-    responses((status = 200, content_type = "text/csv", body = String),
+    responses((status = 200, content((String = "text/csv"), (String = "application/jsonl"))),
         (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]

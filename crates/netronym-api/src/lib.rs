@@ -576,7 +576,74 @@ fn api_router() -> OpenApiRouter<Arc<ApiState>> {
 pub fn openapi() -> utoipa::openapi::OpenApi {
     let (_, mut doc) = api_router().split_for_parts();
     doc.servers = Some(vec![utoipa::openapi::Server::new("/api/v1")]);
+    relax_flattened(&mut doc);
     doc
+}
+
+/// utoipa turns `#[serde(deny_unknown_fields)]` into `additionalProperties: false`, and
+/// `#[serde(flatten)]` into an `allOf` member. Together they say that the flattened struct's
+/// fields are the only ones allowed, which rejects the fields of the struct it is flattened into.
+/// The `allOf` members therefore lose the `false`; the server still refuses unknown fields in
+/// request bodies. A struct that is also used on its own keeps its strict schema: the `allOf`
+/// then points at a relaxed copy named `<Name>Flattened`.
+fn relax_flattened(doc: &mut utoipa::openapi::OpenApi) {
+    use std::collections::BTreeMap;
+    use utoipa::openapi::schema::AdditionalProperties;
+    use utoipa::openapi::{RefOr, Schema};
+
+    const PREFIX: &str = "#/components/schemas/";
+    let text = serde_json::to_string(doc).unwrap_or_default();
+    let Some(components) = doc.components.as_mut() else {
+        return;
+    };
+    let mut members: BTreeMap<String, usize> = BTreeMap::new();
+    for s in components.schemas.values() {
+        if let RefOr::T(Schema::AllOf(all)) = s {
+            for m in &all.items {
+                if let RefOr::Ref(r) = m
+                    && let Some(name) = r.ref_location.strip_prefix(PREFIX)
+                {
+                    *members.entry(name.to_string()).or_default() += 1;
+                }
+            }
+        }
+    }
+    let strict = |o: &utoipa::openapi::schema::Object| {
+        matches!(
+            o.additional_properties.as_deref(),
+            Some(AdditionalProperties::FreeForm(false))
+        )
+    };
+    for (name, in_all_of) in members {
+        let Some(RefOr::T(Schema::Object(o))) = components.schemas.get_mut(&name) else {
+            continue;
+        };
+        if !strict(o) {
+            continue;
+        }
+        let uses = text.matches(&format!("\"{PREFIX}{name}\"")).count();
+        if uses <= in_all_of {
+            o.additional_properties = None;
+            continue;
+        }
+        let mut relaxed = o.clone();
+        relaxed.additional_properties = None;
+        let copy = format!("{name}Flattened");
+        components
+            .schemas
+            .insert(copy.clone(), RefOr::T(Schema::Object(relaxed)));
+        for s in components.schemas.values_mut() {
+            if let RefOr::T(Schema::AllOf(all)) = s {
+                for m in &mut all.items {
+                    if let RefOr::Ref(r) = m
+                        && r.ref_location.strip_prefix(PREFIX) == Some(name.as_str())
+                    {
+                        r.ref_location = format!("{PREFIX}{copy}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn not_found() -> ApiError {

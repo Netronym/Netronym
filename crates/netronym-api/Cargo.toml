@@ -23,7 +23,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 data-encoding.workspace = true
 axum = "0.8"
-utoipa = "5"
+utoipa = { version = "5", features = ["non_strict_integers"] }
 utoipa-axum = "0.2"
 argon2 = "0.5"
 bcrypt = "0.19"

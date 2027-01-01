@@ -758,6 +758,7 @@ mod tests {
         assert_eq!(ns.ip_endpoint(), Some("1.1.1.1:443".parse().unwrap()));
         assert_eq!(ns.to_string(), "https://1.1.1.1/dns-query");
         assert_eq!(p("h3://dns.example/dns-query").port(), 443);
+        assert_eq!(p("h3://dns.example/dns-query").protocol(), Protocol::Https);
         assert_eq!(p("http://127.0.0.1:8053/dns-query").port(), 8053);
     }
 

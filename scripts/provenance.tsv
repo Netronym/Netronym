@@ -59,9 +59,11 @@ crates/netronym-api/tests/cache.rs	original
 crates/netronym-api/tests/catalog.rs	original
 crates/netronym-api/tests/cluster.rs	original
 crates/netronym-api/tests/common/mod.rs	original
+crates/netronym-api/tests/common/openapi.rs	original
 crates/netronym-api/tests/dhcp.rs	original
 crates/netronym-api/tests/filtering.rs	original
 crates/netronym-api/tests/mcp.rs	original
+crates/netronym-api/tests/openapi_responses.rs	original
 crates/netronym-api/tests/record_kinds.rs	original
 crates/netronym-api/tests/session.rs	original
 crates/netronym-api/tests/settings.rs	original

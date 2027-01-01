@@ -7,10 +7,13 @@
 //! Queries are `POST`ed as `application/dns-message`. `https://` URLs negotiate
 //! HTTP/2 or HTTP/1.1 by ALPN; `http://` URLs use HTTP/1.1 over
 //! plain TCP (for a local TLS-terminating proxy). One connection per (server, proxy) is kept:
-//! HTTP/2 multiplexes queries over it, HTTP/1.1 sends them one at a time. `h3://` (HTTP/3) is
-//! parsed but not implemented yet.
+//! HTTP/2 multiplexes queries over it, HTTP/1.1 sends them one at a time.
+//! `h3://` URLs are sent the same way as `https://` ones (HTTP/2 or HTTP/1.1 over TLS, to the same
+//! host, port and path): DoH servers that offer HTTP/3 serve HTTP/2 on the same URL, and outbound
+//! HTTP/3 is not implemented. The first connection to each such server logs a warning.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -60,6 +63,29 @@ fn http_err(e: impl std::fmt::Display) -> ClientError {
     ClientError::Http(e.to_string())
 }
 
+/// Logs the HTTP/3 fallback once per server, not on every reconnect.
+fn warn_h3_once(server: &NameServerAddress) {
+    static WARNED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    let first = WARNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(server.to_string());
+    if first {
+        tracing::warn!(
+            "{server}: DNS-over-HTTP/3 is not supported for outgoing queries; using HTTP/2 over TLS"
+        );
+    }
+}
+
+/// The scheme sent on the wire: `h3://` upstreams are queried as `https://`.
+fn wire_scheme(url: &url::Url) -> &str {
+    if url.scheme().eq_ignore_ascii_case("h3") {
+        "https"
+    } else {
+        url.scheme()
+    }
+}
+
 impl HttpsConnection {
     pub(crate) fn new(
         server: NameServerAddress,
@@ -87,8 +113,11 @@ impl HttpsConnection {
 
     async fn connect(&self) -> Result<Sender, ClientError> {
         let url = self.url()?;
+        if url.scheme().eq_ignore_ascii_case("h3") {
+            warn_h3_once(&self.server);
+        }
         match url.scheme() {
-            "https" => {}
+            "https" | "h3" => {}
             "http" => {
                 let tcp = open_tcp(&self.server, self.proxy.as_ref(), &self.ctx).await?;
                 let (send, conn) = http1::handshake(TokioIo::new(tcp))
@@ -98,9 +127,7 @@ impl HttpsConnection {
                 return Ok(Sender::H1(send));
             }
             other => {
-                return Err(ClientError::Unsupported(format!(
-                    "DoH over {other}:// (HTTP/3)"
-                )));
+                return Err(ClientError::Unsupported(format!("DoH over {other}://")));
             }
         }
         let tcp = open_tcp(&self.server, self.proxy.as_ref(), &self.ctx).await?;
@@ -137,7 +164,7 @@ impl HttpsConnection {
             None => url.path().to_string(),
         };
         let uri: Uri = if absolute {
-            format!("{}://{authority}{path}", url.scheme())
+            format!("{}://{authority}{path}", wire_scheme(url))
                 .parse()
                 .map_err(http_err)?
         } else {

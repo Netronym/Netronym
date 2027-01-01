@@ -152,7 +152,8 @@ don't join Technitium clusters.
   type apps become settings sections (see above).
 - DHCP: scopes keep every option; current dynamic leases are not imported (clients renew
   them). An address reserved for two MAC addresses keeps its first reservation.
-- Not carried over: outgoing source addresses, the UDP socket pool, update checks, the
+- Not carried over: outgoing source addresses beyond the first single host of each IP family
+  (`[recursion] source_ipv4`/`source_ipv6`), the UDP socket pool, update checks, the
   server-wide outgoing proxy, Unix-socket listeners, HTTP/3 for the web service. DoT/DoH/DoQ
   listeners and the web service certificate need a PEM certificate (Technitium uses PFX), so
   the report says how to finish them. The system's hosts file is not answered from, as in

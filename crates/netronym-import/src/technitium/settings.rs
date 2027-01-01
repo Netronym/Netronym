@@ -117,12 +117,7 @@ pub fn map_dns(c: &DnsConfig, t: &mut Table, r: &mut Report) {
     if !listen.is_empty() {
         set(t, "listen", strings(listen));
     }
-    if !c.ipv4_source_addresses.is_empty() || !c.ipv6_source_addresses.is_empty() {
-        r.skipped(
-            AREA,
-            "outgoing source addresses: Netronym lets the operating system choose",
-        );
-    }
+    outgoing_source(t, r, c);
     set(
         t,
         "authoritative.default_record_ttl",
@@ -668,5 +663,49 @@ pub fn map_block_lists(c: &BlockListConfig, t: &mut Table, r: &mut Report) {
         }
         push_array(t, "filtering", "filter_list", e);
         r.mapped(AREA, format!("{kind} list {url}"));
+    }
+}
+
+/// Technitium picks an outgoing address from a list of networks; Netronym has one host address
+/// per family (`[recursion] source_ipv4`/`source_ipv6`). The first entry of each family maps when
+/// it is a single host and an address of this host.
+fn outgoing_source(t: &mut Table, r: &mut Report, c: &DnsConfig) {
+    for (key, list) in [
+        ("recursion.source_ipv4", &c.ipv4_source_addresses),
+        ("recursion.source_ipv6", &c.ipv6_source_addresses),
+    ] {
+        let Some(first) = list.first() else { continue };
+        let full = if first.address.is_ipv4() { 32 } else { 128 };
+        if first.prefix == full {
+            // Binding is what `[recursion]` does at startup; an address that is not on this host
+            // would fail the whole configuration check.
+            if std::net::UdpSocket::bind((first.address, 0)).is_ok() {
+                set(t, key, first.address.to_string());
+                r.mapped(AREA, format!("outgoing source address {first}"));
+            } else {
+                r.skipped(
+                    AREA,
+                    format!(
+                        "outgoing source address {first}: not an address of this host; set {key} to one of this host's own addresses"
+                    ),
+                );
+            }
+        } else {
+            r.skipped(
+                AREA,
+                format!(
+                    "outgoing source network {first}: Netronym sends from one address; set {key} to an address of this host"
+                ),
+            );
+        }
+        if list.len() > 1 {
+            r.skipped(
+                AREA,
+                format!(
+                    "outgoing source addresses after the first ({} more): Netronym uses one address per IP family",
+                    list.len() - 1
+                ),
+            );
+        }
     }
 }

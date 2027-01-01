@@ -2840,7 +2840,7 @@ export interface components {
             /** @description The configured client. */
             client?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description How many times it happened while it was open.
              */
             count: number;
@@ -2888,7 +2888,7 @@ export interface components {
              * @description What is usual for this device.
              */
             usual: number;
-            /** Format: int32 */
+            /** Format: u-int32 */
             window_secs: number;
         };
         /**
@@ -2901,13 +2901,13 @@ export interface components {
             /** @description Devices with state. */
             devices: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries not observed because the queue was full.
              */
             dropped: number;
             enabled: boolean;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Devices forgotten to stay within `max_devices`.
              */
             evicted: number;
@@ -2915,11 +2915,11 @@ export interface components {
             findings: components["schemas"]["AnomalyFinding"][];
             /** @description Devices still in their learning period. */
             learning: number;
-            /** Format: int32 */
+            /** Format: u-int32 */
             learning_days: number;
             mutes: components["schemas"]["AnomalyMuteInfo"][];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Notifications not sent because of the hourly limit.
              */
             notifications_suppressed: number;
@@ -2966,7 +2966,7 @@ export interface components {
             name: string;
             /** @description The data in zone file form. */
             rdata: string;
-            /** Format: int32 */
+            /** Format: u-int32 */
             ttl: number;
             type: string;
         };
@@ -3030,7 +3030,7 @@ export interface components {
             records: components["schemas"]["CachedRecord"][];
             sizing?: null | components["schemas"]["CacheSizing"];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Entries in every cache.
              */
             total_entries: number;
@@ -3041,10 +3041,10 @@ export interface components {
         CacheSizing: {
             /** @description The advice, one or two sentences. */
             advice: string;
-            /** Format: int64 */
+            /** Format: u-int64 */
             entries: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Entries evicted to stay under `maximum_entries` since start.
              */
             evictions: number;
@@ -3054,24 +3054,24 @@ export interface components {
              */
             hit_percent: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Lookups answered from the cache.
              */
             hits: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Client lookups counted since start.
              */
             lookups: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             maximum_entries: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The most entries held at once since start.
              */
             peak_entries: number;
             steps: components["schemas"]["CacheSizingStep"][];
-            /** Format: int64 */
+            /** Format: u-int64 */
             suggested_maximum_entries?: number | null;
             /** @description `learning`, `grow`, `ok`, `shrink` or `unlimited`. */
             verdict: string;
@@ -3079,7 +3079,7 @@ export interface components {
         /** @description What a larger cache would have gained. */
         CacheSizingStep: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description `maximum_entries` at that size.
              */
             entries: number;
@@ -3089,12 +3089,12 @@ export interface components {
              */
             extra_hit_percent: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Estimated extra lookups answered from memory since start.
              */
             extra_hits: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description 125, 150 or 200.
              */
             size_percent: number;
@@ -3104,7 +3104,7 @@ export interface components {
             /** @description The data in zone file form. */
             rdata: string;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Seconds left.
              */
             ttl: number;
@@ -3231,12 +3231,12 @@ export interface components {
             /** @description smtp, ntfy (secret). */
             password?: string | null;
             /**
-             * Format: int32
+             * Format: u-int16
              * @description smtp: default 587 (465 with `tls`, 25 with `none`).
              */
             port?: number | null;
             /**
-             * Format: int32
+             * Format: u-int8
              * @description gotify: 0-10 (default 5); ntfy: 1-5 (default 3).
              */
             priority?: number | null;
@@ -3304,7 +3304,7 @@ export interface components {
         ClientAction: "appeared";
         /** @description What the query log knows about one client address. */
         ClientActivity: {
-            /** Format: int64 */
+            /** Format: u-int64 */
             blocked: number;
             client: string;
             /** @description The name of its latest query. */
@@ -3316,11 +3316,11 @@ export interface components {
             first_ms: number;
             /** Format: int64 */
             last_ms: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             queries: number;
         };
         /** @description A persistent client as configured. */
-        ClientConfig: components["schemas"]["Policy"] & {
+        ClientConfig: components["schemas"]["PolicyFlattened"] & {
             /** @description A note for people. */
             comment?: string | null;
             /** @description A disabled client is ignored: its devices get their network's group or the defaults. */
@@ -3356,7 +3356,7 @@ export interface components {
         ClientEvent: {
             action: components["schemas"]["ClientAction"];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix milliseconds.
              */
             first_seen_ms: number;
@@ -3397,10 +3397,10 @@ export interface components {
         ClusterStatus: {
             /** @description The catalog zone listing the zones the cluster shares (a zone name, with the final dot). */
             catalog_zone?: string | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             config_interval_secs?: number | null;
             domain?: string | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             heartbeat_interval_secs?: number | null;
             /** @description Whether this node is in a cluster. */
             initialized: boolean;
@@ -3411,7 +3411,7 @@ export interface components {
             /** @description This node's new addresses (for zone transfers and NOTIFY). */
             addresses?: string[] | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description How often secondaries contact the primary, seconds (5 to 3600); on the primary.
              */
             heartbeat_interval_secs?: number | null;
@@ -3446,12 +3446,12 @@ export interface components {
         /** @description A file in one of the data folders. */
         DataFile: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix seconds.
              */
             modified?: number | null;
             name: string;
-            /** Format: int64 */
+            /** Format: u-int64 */
             size: number;
         };
         DeletedLogs: {
@@ -3500,7 +3500,7 @@ export interface components {
             action: components["schemas"]["LeaseAction"];
             address: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix seconds.
              */
             expires: number;
@@ -3510,7 +3510,7 @@ export interface components {
             /** @description Leased: the scope never leased to this device before. Released: false. */
             new_device: boolean;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix seconds.
              */
             obtained: number;
@@ -3629,7 +3629,7 @@ export interface components {
         };
         /** @description The settings a level ends up with after inheritance. */
         EffectiveSettings: {
-            /** Format: int32 */
+            /** Format: u-int32 */
             blocked_response_ttl: number;
             blocked_services: string[];
             blocking_mode: components["schemas"]["BlockingMode"];
@@ -3721,7 +3721,7 @@ export interface components {
             /** @description This installation's id. */
             instance_id: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The newest event id so far; null before the first event.
              */
             last_event_id?: number | null;
@@ -3730,7 +3730,7 @@ export interface components {
             /** @description `Last-Event-ID` was replayed: nothing was missed. */
             resumed: boolean;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description `GET /filtering`'s `revision` now.
              */
             revision: number;
@@ -3751,7 +3751,7 @@ export interface components {
             type: string;
         };
         ExtendedErrorInfo: {
-            /** Format: int32 */
+            /** Format: u-int16 */
             code: number;
             text?: string;
         };
@@ -3769,7 +3769,7 @@ export interface components {
             /** @description When not empty, only these domains (with subdomains) are filtered. */
             filter_domains?: string[];
             /**
-             * Format: int32
+             * Format: u-int32
              * @description TTL of the empty answer (and its SOA minimum), seconds. Default 30.
              */
             ttl?: number;
@@ -3779,14 +3779,14 @@ export interface components {
             /** @description A note for people. */
             comment?: string | null;
             enabled?: boolean;
-            /** Format: int32 */
+            /** Format: u-int32 */
             id: number;
             kind?: components["schemas"]["ListKind"];
             /** @description A trial list never blocks: it counts what it would have blocked. */
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Overrides `[filtering] stale_after_days` for this list; 0: never.
              */
             stale_after_days?: number | null;
@@ -3795,7 +3795,7 @@ export interface components {
         };
         /** @description The filtering configuration changed: refetch groups, clients and global settings. */
         FilteringEvent: {
-            /** Format: int64 */
+            /** Format: u-int64 */
             revision: number;
         };
         FilteringOptions: {
@@ -3803,17 +3803,17 @@ export interface components {
             block_icloud_private_relay?: boolean | null;
             /** @description Replaces the hosts files; `[]`: none. */
             hosts_files?: string[] | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             max_list_size_mb?: number | null;
             /** @description The global protection switch. */
             protection?: boolean | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Days of unchanged content after which a downloaded list raises a message (at most 3650);
              *     0: never.
              */
             stale_after_days?: number | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             update_interval_hours?: number | null;
         };
         FilteringStatus: {
@@ -3829,7 +3829,7 @@ export interface components {
             block_rules: number;
             /** @description Hosts files answered by the filter; absent: the system's. */
             hosts_files?: string[] | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             max_list_size_mb: number;
             /**
              * Format: date-time
@@ -3839,17 +3839,17 @@ export interface components {
             /** @description The protection switch as configured. */
             protection: boolean;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Changes whenever the filtering configuration or a pause changes on this node; compare for equality (it starts at a new value after a restart).
              */
             revision: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description A downloaded list unchanged for this many days raises a message; 0: never.
              */
             stale_after_days: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description How often lists are refreshed; 0: only on request.
              */
             update_interval_hours: number;
@@ -3857,7 +3857,7 @@ export interface components {
         /** @description Queries of one group, kind, upstream and response code. */
         FlowCount: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The queries.
              */
             count: number;
@@ -3877,7 +3877,7 @@ export interface components {
             /** @description The tuples with the most queries first, at most 2000. */
             flows: components["schemas"]["FlowCount"][];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The queries not in `flows`: the tuples beyond the 2000, and queries counted before flows
              *     were.
              */
@@ -3885,7 +3885,7 @@ export interface components {
             /** @description The span. */
             span: components["schemas"]["Span"];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description All counted queries.
              */
             total: number;
@@ -3894,13 +3894,13 @@ export interface components {
         };
         Flushed: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The entries removed.
              */
             removed: number;
         };
         GenericOption: {
-            /** Format: int32 */
+            /** Format: u-int8 */
             code: number;
             /** @description The value in hex (`:` or spaces allowed between bytes). */
             hex: string;
@@ -3918,7 +3918,7 @@ export interface components {
             files: components["schemas"]["DataFile"][];
         };
         /** @description A group as configured. */
-        GroupConfig: components["schemas"]["Policy"] & {
+        GroupConfig: components["schemas"]["PolicyFlattened"] & {
             /** @description A note for people. */
             comment?: string | null;
             /** @description Device kinds this group is suggested for (a suggestion only; nothing is moved). */
@@ -3965,7 +3965,7 @@ export interface components {
             /** @description Whether statistics are on (off: nothing is counted). */
             enabled: boolean;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description The number of hours (days × 24).
              */
             hours: number;
@@ -3994,24 +3994,24 @@ export interface components {
             arch: string;
             cpus: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Free and total space where `data_dir` is.
              */
             disk_free_bytes?: number | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             disk_total_bytes?: number | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             host_uptime_secs?: number | null;
             hostname?: string | null;
             /** @description 1, 5 and 15 minute load averages. */
             load?: number[] | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             memory_available_bytes?: number | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             memory_total_bytes?: number | null;
             os: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The server's resident memory.
              */
             process_memory_bytes?: number | null;
@@ -4028,7 +4028,7 @@ export interface components {
              */
             signatures_error?: string | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description How long the pass took, milliseconds.
              */
             took_ms: number;
@@ -4043,7 +4043,7 @@ export interface components {
              *     (`EC PRIVATE KEY`).
              */
             pem: string;
-            /** Format: int32 */
+            /** Format: u-int16 */
             rollover_days?: number | null;
             /** @description `ksk`, `zsk` or `csk`. */
             type: string;
@@ -4111,7 +4111,7 @@ export interface components {
              */
             cluster: Record<string, never>;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description The joining node's id.
              */
             node_id: number;
@@ -4128,24 +4128,24 @@ export interface components {
         };
         KeyInfo: {
             /**
-             * Format: int32
+             * Format: u-int8
              * @description DNSSEC algorithm number.
              */
             algorithm: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Seconds until the next state change.
              */
             next_state_in?: number | null;
             retiring: boolean;
             /**
-             * Format: int32
+             * Format: u-int16
              * @description Automatic rollover period; 0 never.
              */
             rollover_days: number;
             /** @description `generated`, `published`, `ready`, `active`, `retired`, `revoked`, `removed`. */
             state: string;
-            /** Format: int32 */
+            /** Format: u-int16 */
             tag: number;
             /** @description `ksk`, `zsk` or `csk`. */
             type: string;
@@ -4175,7 +4175,7 @@ export interface components {
         /** @description The queries of one client or group. */
         LevelCount: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Of which blocked.
              */
             blocked: number;
@@ -4183,7 +4183,7 @@ export interface components {
             id: string;
             name: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries counted in the range.
              */
             queries: number;
@@ -4216,10 +4216,10 @@ export interface components {
         };
         /** @description The list that holds most of another's rules. */
         ListCover: {
-            /** Format: int32 */
+            /** Format: u-int32 */
             list_id: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The percent of the list's rules that this list holds (rounded down).
              */
             percent: number;
@@ -4228,13 +4228,13 @@ export interface components {
         ListHealth: {
             covered_by?: null | components["schemas"]["ListCover"];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries decided by a rule this list holds, in the window (every holder is credited).
              */
             hits: number;
             /** @description Enforced, loaded and counted for the whole window, and no hits. */
             idle: boolean;
-            /** Format: int32 */
+            /** Format: u-int32 */
             list_id: number;
             /** @description Enabled, and its rules are in the serving engine. The numbers below are 0 otherwise. */
             loaded: boolean;
@@ -4246,17 +4246,17 @@ export interface components {
             /** @description Every other list sharing rules with this one, most shared first. */
             overlaps: components["schemas"]["ListOverlap"][];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Distinct rules the list holds.
              */
             rules: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The hits where this was the only list of the client holding the rule.
              */
             sole_hits: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Days of unchanged content before the list is stale (0: not checked).
              */
             stale_after_days: number;
@@ -4266,7 +4266,7 @@ export interface components {
              */
             stale_since?: string | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Rules no other enforced list holds (a custom rule counts as another list; a trial list
              *     does not).
              */
@@ -4303,19 +4303,19 @@ export interface components {
         ListMode: "enforce" | "trial";
         /** @description Rules two lists share. */
         ListOverlap: {
-            /** Format: int32 */
+            /** Format: u-int32 */
             list_id: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Rules both lists hold.
              */
             rules: number;
         };
         /** @description The rules that decided the most logged queries of a list. */
         ListTopRules: {
-            /** Format: int32 */
+            /** Format: u-int32 */
             days: number;
-            /** Format: int32 */
+            /** Format: u-int32 */
             list_id: number;
             /** @description Whether the query log is on (the rules are read from it). */
             query_log: boolean;
@@ -4331,7 +4331,7 @@ export interface components {
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Overrides the default days of unchanged content before a downloaded list raises a
              *     message (at most 3650); 0: never.
              */
@@ -4343,17 +4343,17 @@ export interface components {
             /** @description The address asked (a wildcard listener is asked on loopback). */
             address: string;
             error?: string | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             failures_in_row: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             failures_total: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix seconds of the last probe.
              */
             last_checked?: number | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix seconds of the last success.
              */
             last_success?: number | null;
@@ -4369,10 +4369,10 @@ export interface components {
         /** @description The probes at a glance. */
         ListenerProbeStatus: {
             enabled: boolean;
-            /** Format: int64 */
+            /** Format: u-int64 */
             interval_secs: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix seconds of the last round.
              */
             last_round?: number | null;
@@ -4395,7 +4395,7 @@ export interface components {
              */
             counted_since?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description The window in days.
              */
             days: number;
@@ -4407,7 +4407,7 @@ export interface components {
              */
             since: string;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description `[filtering] stale_after_days`.
              */
             stale_after_days: number;
@@ -4419,7 +4419,7 @@ export interface components {
             /** @description RFC 3339. */
             modified?: string | null;
             name: string;
-            /** Format: int64 */
+            /** Format: u-int64 */
             size: number;
         };
         /** @description The log files. */
@@ -4435,13 +4435,13 @@ export interface components {
             client: string;
             client_name?: string | null;
             dnssec?: boolean | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             elapsed_us: number;
             group?: string | null;
             /** Format: int64 */
             id: number;
             kind: components["schemas"]["QueryKind"];
-            /** Format: int32 */
+            /** Format: u-int32 */
             list?: number | null;
             /** @description For the whole cluster: the node that answered. */
             node?: string | null;
@@ -4478,7 +4478,7 @@ export interface components {
         MatchedRuleInfo: {
             /** @description The same rule in other lists that apply to this client. */
             also?: components["schemas"]["RuleSource"][];
-            /** Format: int32 */
+            /** Format: u-int32 */
             list_id: number;
             /** @description Where the rule comes from: `custom rules`, a list's name, `hosts files` ... */
             source: string;
@@ -4497,7 +4497,7 @@ export interface components {
         };
         MergedLists: {
             /**
-             * Format: int32
+             * Format: u-int32
              * @description The list kept.
              */
             kept: number;
@@ -4516,7 +4516,7 @@ export interface components {
             text: string;
         };
         NameCount: {
-            /** Format: int64 */
+            /** Format: u-int64 */
             count: number;
             name: string;
         };
@@ -4543,10 +4543,10 @@ export interface components {
             algorithm?: string | null;
             curve?: string | null;
             hash?: string | null;
-            /** Format: int32 */
+            /** Format: u-int16 */
             rollover_days?: number | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description RSA key size in bits.
              */
             size?: number | null;
@@ -4557,7 +4557,7 @@ export interface components {
             comment?: string | null;
             enabled?: boolean;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Chosen by the server when absent.
              */
             id?: number | null;
@@ -4566,7 +4566,7 @@ export interface components {
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Overrides the default days of unchanged content before a downloaded list raises a
              *     message (at most 3650); 0: never.
              */
@@ -4590,7 +4590,7 @@ export interface components {
             groups?: string[];
             password: string;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Default: 1800.
              */
             session_timeout_secs?: number | null;
@@ -4611,7 +4611,7 @@ export interface components {
             zone_file?: string | null;
         };
         NodeHeartbeat: {
-            /** Format: int32 */
+            /** Format: u-int32 */
             node_id: number;
         };
         NodeJoin: {
@@ -4622,14 +4622,14 @@ export interface components {
             username: string;
         };
         NodeLeave: {
-            /** Format: int32 */
+            /** Format: u-int32 */
             node_id: number;
         };
         /** @enum {string} */
         NodeRole: "primary" | "secondary";
         NodeUpdate: {
             addresses?: string[] | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             node_id: number;
             url?: string | null;
         };
@@ -4639,12 +4639,12 @@ export interface components {
             addresses: string[];
             /** @description SHA-256 of its web service certificate (hex), pinned by the other nodes. */
             certificate_sha256?: string | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             id: number;
             /** @description This node. */
             is_self: boolean;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description When it was last heard from (Unix seconds).
              */
             last_seen?: number | null;
@@ -4667,14 +4667,14 @@ export interface components {
         };
         NxProofRequest: {
             /**
-             * Format: int32
+             * Format: u-int16
              * @description NSEC3 only (RFC 9276 recommends 0).
              */
             iterations?: number | null;
             /** @description `nsec` or `nsec3`. */
             nx_proof: string;
             /**
-             * Format: int32
+             * Format: u-int8
              * @description NSEC3 only (RFC 9276 recommends 0).
              */
             salt_length?: number | null;
@@ -4686,7 +4686,7 @@ export interface components {
             /** @description Which names get which addresses. */
             rules?: components["schemas"]["NxdomainRule"][];
             /**
-             * Format: int32
+             * Format: u-int32
              * @description TTL of the addresses given, seconds. Default 300.
              */
             ttl?: number;
@@ -4704,13 +4704,13 @@ export interface components {
         /** @description One difference. */
         Op: {
             /** @description Items an array of plain values gained. */
-            added?: Record<string, never>[];
-            new?: Record<string, never> | null;
-            old?: Record<string, never> | null;
+            added?: unknown[];
+            new?: unknown;
+            old?: unknown;
             /** @description `forwarding.upstreams`, `filtering.client[laptop].groups`, `users.alice.password`. */
             path: string;
             /** @description Items an array of plain values lost. */
-            removed?: Record<string, never>[];
+            removed?: unknown[];
             /** @description The same items in another order. */
             reordered?: boolean;
             /** @description A secret changed (the values are `********`). */
@@ -4719,7 +4719,7 @@ export interface components {
         /** @description The listener probes, the certificates and the watchdog. */
         OperationsStatus: {
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Certificates closer to expiry than this many days raise a message (`[probes]
              *     cert_warn_days`).
              */
@@ -4790,13 +4790,13 @@ export interface components {
         /** @description A name that looks over-blocked on this node. */
         OverblockSuspect: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Times a device got it answered within 10 minutes of a block.
              */
             allowed_after_block: number;
             clients: string[];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Distinct devices (at most 64 are counted).
              */
             devices: number;
@@ -4808,7 +4808,7 @@ export interface components {
             lists: number[];
             name: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Times a device asked 10 or more times within a minute.
              */
             retry_bursts: number;
@@ -4834,12 +4834,12 @@ export interface components {
         /** @description The state of one catalog (lists or services). */
         PartStatus: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix time of the built-in copy.
              */
             built_in_at: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix time of the last download attempt since the server started.
              */
             checked_at?: number | null;
@@ -4853,7 +4853,7 @@ export interface components {
             /** @description The sources of the copy on top. */
             sources: components["schemas"]["SourceInfo"][];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix time of the copy on top (built into the binary or downloaded).
              */
             updated_at: number;
@@ -4884,14 +4884,14 @@ export interface components {
             name: string;
             /** @description RFC 3339; null when the pause ended. */
             paused_until?: string | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             revision: number;
         };
         /** @enum {string} */
         PauseLevel: "group" | "client";
         PauseRequest: {
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Minutes to pause blocking for; absent or 0 resumes it.
              */
             minutes?: number | null;
@@ -4903,36 +4903,72 @@ export interface components {
         PausedBy: "client" | "group" | "global";
         /** @description One point of a summary's series. */
         Point: {
-            /** Format: int64 */
+            /** Format: u-int64 */
             authoritative: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             blocked: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             cached: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             dropped: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             nx_domain: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             recursive: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             refused: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             rewritten: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             server_failure: number;
             /**
              * Format: int64
              * @description Start of the interval, Unix milliseconds.
              */
             time_ms: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             total: number;
         };
         /** @description Settings at one level. */
         Policy: {
             /**
-             * Format: int32
+             * Format: u-int32
+             * @description TTL of blocked answers, seconds. Default 10 (AdGuard Home's).
+             */
+            blocked_response_ttl?: number | null;
+            blocked_services?: null | components["schemas"]["BlockedServices"];
+            blocking_mode?: null | components["schemas"]["BlockingMode"];
+            /**
+             * @description Whether blocked answers say why: a TXT query gets the reason as a TXT record, and the
+             *     Extended DNS Error carries it as extra text. Default yes.
+             */
+            blocking_report?: boolean | null;
+            dns64?: null | components["schemas"]["Dns64Config"];
+            /** @description Whether blocked answers carry the Extended DNS Error "Blocked" (RFC 8914). Default yes. */
+            extended_error?: boolean | null;
+            filter_aaaa?: null | components["schemas"]["FilterAaaaConfig"];
+            /** @description Rule filtering (lists, custom rules, rewrites, hosts files) on or off. Default on. */
+            filtering?: boolean | null;
+            /** @description The filter lists (allow and block) that apply, by id. Default: every enabled list. */
+            lists?: components["schemas"]["u32"][] | null;
+            nxdomain_override?: null | components["schemas"]["NxdomainOverrideConfig"];
+            /** @description Whether queries are written to the query log. Default yes. */
+            query_log?: boolean | null;
+            rebinding_protection?: null | components["schemas"]["RebindingConfig"];
+            /** @description DNS rewrites, added to the inherited ones. */
+            rewrites?: components["schemas"]["Rewrite"][];
+            /** @description Custom rules, added to the inherited ones. */
+            rules?: string[];
+            safe_search?: null | components["schemas"]["SafeSearch"];
+            /** @description Whether queries count in the statistics. Default yes. */
+            statistics?: boolean | null;
+            /** @description Upstream servers used instead of the server's own resolution. */
+            upstreams?: string[] | null;
+        };
+        /** @description Settings at one level. */
+        PolicyFlattened: {
+            /**
+             * Format: u-int32
              * @description TTL of blocked answers, seconds. Default 10 (AdGuard Home's).
              */
             blocked_response_ttl?: number | null;
@@ -5004,12 +5040,12 @@ export interface components {
             op: "add_list";
         } | {
             body: components["schemas"]["ListUpdate"];
-            /** Format: int32 */
+            /** Format: u-int32 */
             id: number;
             /** @enum {string} */
             op: "put_list";
         } | {
-            /** Format: int32 */
+            /** Format: u-int32 */
             id: number;
             /** @enum {string} */
             op: "delete_list";
@@ -5053,18 +5089,18 @@ export interface components {
         /** @description The queries one kind of difference touches. */
         PreviewClass: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Distinct clients (at most 4 096 are counted).
              */
             clients: number;
             clients_capped: boolean;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Distinct names (at most 20 000 are counted).
              */
             names: number;
             names_capped: boolean;
-            /** Format: int64 */
+            /** Format: u-int64 */
             queries: number;
             /** @description The newest queries. */
             samples: components["schemas"]["PreviewSample"][];
@@ -5077,7 +5113,7 @@ export interface components {
             /** @description The address as logged. */
             client: string;
             client_name?: string | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             queries: number;
         };
         /** @description A name a change affects. */
@@ -5087,23 +5123,23 @@ export interface components {
             /** @description How the first affected query was decided now. */
             before: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Distinct clients (at most 16 are told apart).
              */
             clients: number;
             name: string;
-            /** Format: int64 */
+            /** Format: u-int64 */
             queries: number;
         };
         /** @description What a change would have done to the queries of a window. */
         PreviewReport: {
             changed_answer: components["schemas"]["PreviewClass"];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Distinct questions decided (client, logged client, name, type, schedule states).
              */
             decided: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             elapsed_ms: number;
             newly_allowed: components["schemas"]["PreviewClass"];
             newly_blocked: components["schemas"]["PreviewClass"];
@@ -5113,19 +5149,19 @@ export interface components {
             notes: string[];
             partial?: null | components["schemas"]["Partial"];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Logged queries read (resolved, cached, blocked or rewritten ones).
              */
             queries: number;
             /** Format: date-time */
             since: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Rows with an address or type that can't be read.
              */
             skipped: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries decided alike.
              */
             unchanged: number;
@@ -5136,17 +5172,17 @@ export interface components {
             /** @description The change, in the body its edit endpoint takes. */
             change: components["schemas"]["PreviewChange"];
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Hours of the query log to replay (default 24, 1 to 168).
              */
             hours?: number | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description At most this many logged queries, newest first (default 500000, 1000 to 2000000).
              */
             max_rows?: number | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Seconds the replay may take (default 20, 1 to 60); what was read by then is reported.
              */
             time_budget_secs?: number | null;
@@ -5174,7 +5210,7 @@ export interface components {
         ProfileUpdate: {
             display_name?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description How long a login lasts without activity, seconds.
              */
             session_timeout_secs?: number | null;
@@ -5204,7 +5240,7 @@ export interface components {
             /** @description The switch as configured. */
             protection: boolean;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description `GET /filtering`'s `revision` after the change.
              */
             revision: number;
@@ -5223,7 +5259,7 @@ export interface components {
              */
             gap: boolean;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Rows the rate cap dropped since the last frame (the older ones of a live batch).
              */
             skipped: number;
@@ -5252,7 +5288,7 @@ export interface components {
             /** @description `[query_log] enabled`: nothing is stored, so nothing is sent, when it is off. */
             enabled: boolean;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Rows per second at most.
              */
             rate: number;
@@ -5287,7 +5323,7 @@ export interface components {
              */
             points: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description For a domain: the queries in the last 24 hours.
              */
             queries?: number | null;
@@ -5323,7 +5359,7 @@ export interface components {
             create_ptr_zone?: boolean;
             disabled?: boolean;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Delete the record this many seconds after it is added; 0 never.
              */
             expiry_ttl?: number;
@@ -5339,7 +5375,7 @@ export interface components {
              */
             rdata: string;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Default: the server's `default_record_ttl`.
              */
             ttl?: number | null;
@@ -5381,7 +5417,7 @@ export interface components {
             data: Record<string, never>;
             disabled: boolean;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Deleted this many seconds after the last change; 0 never.
              */
             expiry_ttl: number;
@@ -5393,7 +5429,7 @@ export interface components {
              */
             kind?: string | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description When an answer last used it (Unix seconds); absent: not since the server started.
              */
             last_used?: number | null;
@@ -5401,7 +5437,7 @@ export interface components {
             name: string;
             /** @description The record data in zone file form (`10 mail.example.com.`). */
             rdata: string;
-            /** Format: int32 */
+            /** Format: u-int32 */
             ttl: number;
             type: string;
         };
@@ -5439,14 +5475,14 @@ export interface components {
             /** @description Download even if not due (default true). */
             force?: boolean;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Only this list; absent: every enabled list.
              */
             id?: number | null;
         };
         RefreshResult: {
             error?: string | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             id: number;
             /** @description `skipped` (not due), `unchanged`, `updated` or `failed`. */
             outcome: string;
@@ -5466,17 +5502,17 @@ export interface components {
         /** @description What a relearn reset. */
         RelearnResult: {
             /**
-             * Format: int32
+             * Format: u-int32
              * @description The daily new-domain baseline (0 or 1).
              */
             daily: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Domain volume baselines (at most 16).
              */
             domains: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Hour-of-day rate baselines (at most 24).
              */
             hours: number;
@@ -5487,7 +5523,7 @@ export interface components {
             /** @description Overrides the client's own name. */
             host_name?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description This client's lease time instead of the scope's, hours (Pi-hole's per-host lease time).
              */
             lease_hours?: number | null;
@@ -5557,19 +5593,19 @@ export interface components {
         };
         RolloverDays: {
             /**
-             * Format: int32
+             * Format: u-int16
              * @description 0: never.
              */
             days: number;
         };
         /** @description A rule and the logged queries it decided. */
         RuleCount: {
-            /** Format: int64 */
+            /** Format: u-int64 */
             count: number;
             rule: string;
         };
         RuleSource: {
-            /** Format: int32 */
+            /** Format: u-int32 */
             list_id: number;
             /** @description `custom rules`, a list's name or URL, `hosts files` ... */
             source: string;
@@ -5596,7 +5632,7 @@ export interface components {
             client_id?: string | null;
             device?: null | components["schemas"]["DeviceGuess"];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description When it first queried, in the same period.
              */
             first_seen_ms?: number | null;
@@ -5606,7 +5642,7 @@ export interface components {
             group_id?: string | null;
             ip: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description When it last queried (Unix milliseconds): since the start, else from the query log of
              *     the last 7 days.
              */
@@ -5616,7 +5652,7 @@ export interface components {
             /** @description The name from the most trusted source. */
             name?: string | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Its queries in the same period.
              */
             queries: number;
@@ -5677,7 +5713,7 @@ export interface components {
             dns_overwrite?: boolean;
             /** @description None: this server's address. `[]`: no DNS servers option. */
             dns_servers?: string[] | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             dns_ttl?: number;
             /** @description Add A and PTR records for leases to zones hosted here. Default yes. */
             dns_updates?: boolean;
@@ -5689,11 +5725,11 @@ export interface components {
             /** @description Identify clients by MAC only, not by option 61. */
             ignore_client_id?: boolean;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Lease time in hours (fractions allowed through `lease_minutes`).
              */
             lease_hours?: number;
-            /** Format: int32 */
+            /** Format: u-int32 */
             lease_minutes?: number;
             /** @description Unique; names the scope in the API and the lease file. */
             name: string;
@@ -5705,7 +5741,7 @@ export interface components {
             notify_channels?: string[];
             ntp_servers?: string[];
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Milliseconds to wait before offering (lets another server answer first).
              */
             offer_delay_ms?: number;
@@ -5713,9 +5749,9 @@ export interface components {
             options?: components["schemas"]["GenericOption"][];
             /** @description Ping an address before offering it (needs unprivileged ICMP or CAP_NET_RAW). */
             ping_check?: boolean;
-            /** Format: int32 */
+            /** Format: u-int32 */
             ping_retries?: number;
-            /** Format: int32 */
+            /** Format: u-int32 */
             ping_timeout_ms?: number;
             /** @description First and last address handed out. */
             range: string[];
@@ -5755,12 +5791,12 @@ export interface components {
             address: string;
             /** @description Hex. */
             client_id: string;
-            /** Format: int64 */
+            /** Format: u-int64 */
             expires: number;
             hardware_address: string;
             host_name?: string | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix seconds.
              */
             obtained: number;
@@ -5818,7 +5854,7 @@ export interface components {
             /** @description Session id. */
             session_id: string;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description How long a login lasts without activity, seconds (0: until logout).
              */
             session_timeout_secs: number;
@@ -5868,25 +5904,25 @@ export interface components {
             algorithm?: string | null;
             /** @description `p256` (default), `p384`, `ed25519`, `ed448`. */
             curve?: string | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             dnskey_ttl?: number | null;
             /** @description RSA: `sha256` (default), `sha512`, `sha1`. */
             hash?: string | null;
-            /** Format: int32 */
+            /** Format: u-int16 */
             iterations?: number | null;
             /** @description `ksk+zsk` (default) or `csk`. */
             keys?: string | null;
-            /** Format: int32 */
+            /** Format: u-int16 */
             ksk_rollover_days?: number | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             ksk_size?: number | null;
             /** @description `nsec` (default) or `nsec3`. */
             nx_proof?: string | null;
-            /** Format: int32 */
+            /** Format: u-int8 */
             salt_length?: number | null;
-            /** Format: int32 */
+            /** Format: u-int16 */
             zsk_rollover_days?: number | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             zsk_size?: number | null;
         };
         /**
@@ -5912,7 +5948,7 @@ export interface components {
             /** @description lease_file: the file (relative: to the configuration file's folder). */
             path?: string | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Seconds between reads (default 300, at least 30).
              */
             refresh_seconds?: number | null;
@@ -5948,17 +5984,17 @@ export interface components {
             /** @description Why the last read failed (none when it worked). */
             error?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Failed reads in a row.
              */
             failures: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The last read, good or not (Unix milliseconds).
              */
             last_attempt_ms?: number | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The last good read (Unix milliseconds).
              */
             last_success_ms?: number | null;
@@ -6041,7 +6077,7 @@ export interface components {
              */
             average_ms: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Distinct clients (as far as the top lists know them).
              */
             clients: number;
@@ -6065,11 +6101,11 @@ export interface components {
         };
         SystemStatus: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Blocked queries since `counters_since` (`netronym_queries_total{outcome="blocked"}`).
              */
             blocked_total: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             cache_entries: number;
             /**
              * Format: date-time
@@ -6077,30 +6113,30 @@ export interface components {
              */
             counters_since: string;
             dhcp_enabled: boolean;
-            /** Format: int64 */
+            /** Format: u-int64 */
             dhcp_leases?: number | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             filter_lists_bytes: number;
             host: components["schemas"]["HostInfo"];
             listeners: components["schemas"]["Listeners"];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries since `counters_since` (every outcome, whatever the statistics settings): only
              *     grows while the server runs and is back to 0 after a restart. The sum of Prometheus'
              *     `netronym_queries_total`. Per node.
              */
             queries_total: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Sizes on disk.
              */
             query_log_bytes: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             uptime_secs: number;
             version: string;
-            /** Format: int64 */
+            /** Format: u-int64 */
             zone_store_bytes: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             zones: number;
         };
         /** @description What one device asked for, per domain and time bin. */
@@ -6113,7 +6149,7 @@ export interface components {
              */
             bin_ms: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description The number of bins.
              */
             bins: number;
@@ -6135,7 +6171,7 @@ export interface components {
             oldest_ms?: number | null;
             other?: null | components["schemas"]["TimelineLane"];
             /**
-             * Format: int32
+             * Format: u-int32
              * @description The answer time (milliseconds) from which a query counts as slow.
              */
             slow_ms: number;
@@ -6163,7 +6199,7 @@ export interface components {
             /** @description The queries that took 500 ms or more, per bin. */
             slow: number[];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries over all bins.
              */
             total: number;
@@ -6186,7 +6222,7 @@ export interface components {
         };
         TokenRequest: {
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Days until it stops working; none: until deleted.
              */
             expires_in_days?: number | null;
@@ -6195,7 +6231,7 @@ export interface components {
         };
         /** @description One entry of a top list. */
         Top: {
-            /** Format: int64 */
+            /** Format: u-int64 */
             count: number;
             name: string;
         };
@@ -6214,7 +6250,7 @@ export interface components {
         TracedList: {
             /** @description Whether the client's settings use this list. */
             applies: boolean;
-            /** Format: int32 */
+            /** Format: u-int32 */
             list_id: number;
             /** @description `custom rules`, a list's name or URL ... */
             source: string;
@@ -6238,12 +6274,12 @@ export interface components {
         /** @description Queries not shown as a tile. */
         TrafficOther: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries that were blocked.
              */
             blocked: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries.
              */
             queries: number;
@@ -6251,7 +6287,7 @@ export interface components {
         /** @description What the network reached over a span. */
         TrafficReport: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description All blocked queries.
              */
             blocked: number;
@@ -6266,7 +6302,7 @@ export interface components {
             /** @description The tiles, the most queries first. */
             tiles: components["schemas"]["TrafficTile"][];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description All counted queries.
              */
             total: number;
@@ -6276,7 +6312,7 @@ export interface components {
         /** @description One tile of the traffic map. */
         TrafficTile: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries that were blocked.
              */
             blocked: number;
@@ -6287,7 +6323,7 @@ export interface components {
             /** @description What to show (the service's name for a service). */
             label: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries.
              */
             queries: number;
@@ -6295,7 +6331,7 @@ export interface components {
         /** @description What a trial list would have blocked on this node since it was counting. */
         TrialListStats: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Distinct devices (networks when client addresses are anonymized) behind them.
              */
             devices: number;
@@ -6303,10 +6339,10 @@ export interface components {
             devices_capped: boolean;
             /** Format: date-time */
             last_at?: string | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             list_id: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Queries it would have blocked.
              */
             queries: number;
@@ -6332,7 +6368,7 @@ export interface components {
             secret: string;
         };
         TtlRequest: {
-            /** Format: int32 */
+            /** Format: u-int32 */
             ttl: number;
         };
         UnsignRequest: {
@@ -6345,7 +6381,7 @@ export interface components {
         /** @description The update check's state (`[update_check]`). */
         UpdateInfo: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix time of the last check.
              */
             checked_at?: number | null;
@@ -6366,42 +6402,42 @@ export interface components {
         /** @description What asking another upstream the same question found, for answers this upstream gave. */
         UpstreamCheckCounts: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Both had addresses and none in common (CDNs answer per resolver): informational.
              */
             different_addresses: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Different response codes, neither side filtering.
              */
             different_rcode: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description This upstream gave no real address where the other did.
              */
             filtered: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Answered checks among the last 64.
              */
             recent: number;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Of those, `filtered` or `different_rcode`.
              */
             recent_significant: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The other upstream gave no real address where this one did.
              */
             reference_filtered: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Both answers agree (an address or CNAME target in common, or the same response code).
              */
             same: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The other side timed out, failed or gave an unusable response code.
              */
             unanswered: number;
@@ -6416,12 +6452,12 @@ export interface components {
             /** @description The upstream checked against; absent: another forwarder. */
             reference?: string | null;
             /**
-             * Format: int32
+             * Format: u-int32
              * @description One forwarded question in this many is checked.
              */
             sample_every: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Checks skipped for lack of another upstream or of a free slot (8 run at once), or because
              *     the answer was not one upstream's alone (a CNAME chain across servers or the cache).
              */
@@ -6447,21 +6483,21 @@ export interface components {
         };
         /** @description DNSSEC verdicts, counted per validated answer. */
         UpstreamDnssec: {
-            /** Format: int64 */
+            /** Format: u-int64 */
             bogus: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             indeterminate: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             insecure: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             secure: number;
         };
         /** @description One Extended DNS Error code (RFC 8914) an upstream has put in its answers. */
         UpstreamEde: {
-            /** Format: int32 */
+            /** Format: u-int16 */
             code: number;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Answers carrying it.
              */
             count: number;
@@ -6480,7 +6516,7 @@ export interface components {
             breaker: string;
             /** @description Second-opinion results for answers this upstream gave, since start. */
             checks: components["schemas"]["UpstreamCheckCounts"];
-            /** Format: int32 */
+            /** Format: u-int32 */
             consecutive_failures: number;
             /** @description DNSSEC verdicts of this upstream's validated answers since start (with validation on). */
             dnssec: components["schemas"]["UpstreamDnssec"];
@@ -6510,7 +6546,7 @@ export interface components {
             p95_ms?: number | null;
             /** Format: double */
             p99_ms?: number | null;
-            /** Format: int64 */
+            /** Format: u-int64 */
             requests: number;
             /** @description `forwarder`, `backup`, `fallback`, `private_ptr`, `group` or `conditional`. */
             roles: string[];
@@ -6524,7 +6560,7 @@ export interface components {
              * @description Timeouts over requests, 0 to 1.
              */
             timeout_rate: number;
-            /** Format: int32 */
+            /** Format: u-int32 */
             weight: number;
         };
         UpstreamHealthReport: {
@@ -6533,7 +6569,7 @@ export interface components {
             strategy: string;
             upstreams: components["schemas"]["UpstreamHealth"][];
             /**
-             * Format: int64
+             * Format: u-int64
              * @description The longest time the figures cover.
              */
             window_seconds: number;
@@ -6565,7 +6601,7 @@ export interface components {
              * @description Average time to answer the queries it answered, milliseconds.
              */
             average_ms: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             count: number;
             name: string;
         };
@@ -6578,7 +6614,7 @@ export interface components {
             groups: string[];
             last_login?: null | components["schemas"]["LoginRecord"];
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Idle seconds before a login session ends; 0 never.
              */
             session_timeout_secs: number;
@@ -6603,7 +6639,7 @@ export interface components {
         };
         UserTokenRequest: {
             /**
-             * Format: int32
+             * Format: u-int32
              * @description Days until it expires; none: never.
              */
             expires_in_days?: number | null;
@@ -6619,7 +6655,7 @@ export interface components {
             password?: string | null;
             /** @description `true` turns the user's two-factor authentication off (a lost authenticator). */
             reset_totp?: boolean;
-            /** Format: int32 */
+            /** Format: u-int32 */
             session_timeout_secs?: number | null;
             /** @description A new username; sessions, tokens and zone access entries follow. */
             username?: string | null;
@@ -6639,7 +6675,7 @@ export interface components {
         /** @description One check's age in [`WatchdogStatus`]. */
         WatchdogCheck: {
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Seconds since it last passed.
              */
             age_secs: number;
@@ -6651,7 +6687,7 @@ export interface components {
             /** @description `restart` or `log`. */
             action: string;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Stalls of this run that found the restart limit used up.
              */
             cap_reached_total: number;
@@ -6660,15 +6696,15 @@ export interface components {
             /** @description The newest dump's file name, in `<data_dir>/watchdog/`. */
             last_dump?: string | null;
             /**
-             * Format: int64
+             * Format: u-int64
              * @description Unix seconds of the last restart the watchdog made.
              */
             last_restart?: number | null;
-            /** Format: int32 */
+            /** Format: u-int32 */
             max_restarts_per_hour: number;
-            /** Format: int32 */
+            /** Format: u-int32 */
             restarts_last_hour: number;
-            /** Format: int64 */
+            /** Format: u-int64 */
             stall_secs: number;
             /** @description A check has not passed for `stall_secs` and the server was not restarted. */
             stalled: boolean;
@@ -6720,7 +6756,7 @@ export interface components {
             /** @description The kinds the zone can be converted to (`POST /zones/{zone}/convert`). */
             conversions: string[];
             /**
-             * Format: int32
+             * Format: u-int32
              * @description The DNSKEY TTL of a signed zone.
              */
             dnskey_ttl?: number | null;
@@ -6796,7 +6832,7 @@ export interface components {
             kind: string;
             name: string;
             records: number;
-            /** Format: int32 */
+            /** Format: u-int32 */
             serial: number;
             /** @description `store` (managed here) or `file` (a `[[zone]]` file in the configuration, read-only). */
             source: string;
@@ -6810,7 +6846,7 @@ export interface components {
             /** @description What the requesting user may do in this zone. */
             my_access: components["schemas"]["Access"][];
         };
-        /** Format: int32 */
+        /** Format: u-int32 */
         u32: number;
     };
     responses: never;
@@ -12530,6 +12566,7 @@ export interface operations {
                 };
                 content: {
                     "text/csv": string;
+                    "application/jsonl": string;
                 };
             };
             400: {

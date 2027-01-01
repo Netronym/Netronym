@@ -194,18 +194,17 @@ fn the_command_writes_the_config_and_report() {
     assert!(import(&Source::open(&empty).unwrap(), &path, None).is_err());
 }
 
-#[test]
-fn older_formats_and_bad_files() {
+/// A version 1 dns.config: no NS/SOA TTLs, IPv6 as a bool, no later protocol fields. The
+/// outgoing IPv4 source networks are `v4_sources`.
+fn v1_dns_config(v4_sources: &[(&str, u8)]) -> Vec<u8> {
     use binary::Writer;
-    // A version 1 dns.config: no NS/SOA TTLs, IPv6 as a bool, no later protocol fields.
     let mut w = Writer::default();
-    w.raw(b"DC")
-        .u8(1)
-        .short_string("old.lab")
-        .u8(0)
-        .u8(0)
-        .u8(0)
-        .u32(3600);
+    w.raw(b"DC").u8(1).short_string("old.lab").u8(0);
+    w.u8(u8::try_from(v4_sources.len()).unwrap());
+    for (a, p) in v4_sources {
+        w.network(a, *p);
+    }
+    w.u8(0).u32(3600);
     w.short_string("").bool(false).u32(300).u32(300).u8(0).u8(0);
     w.bool(true); // automatic app update
     w.bool(true); // prefer IPv6
@@ -246,7 +245,13 @@ fn older_formats_and_bad_files() {
     w.bool(true).bool(true).u8(0).u8(0).u8(0).u32(30);
     w.u8(0).u8(0).bool(true).i32(2).i32(2000).i32(2);
     w.bool(false).bool(false).bool(true).i32(365);
-    let c = dns_config::parse(&w.0).unwrap();
+    w.0
+}
+
+#[test]
+fn older_formats_and_bad_files() {
+    let data = v1_dns_config(&[]);
+    let c = dns_config::parse(&data).unwrap();
     assert_eq!(c.server_domain, "old.lab");
     assert_eq!(
         (c.default_ns_record_ttl, c.default_soa_record_ttl),
@@ -258,7 +263,7 @@ fn older_formats_and_bad_files() {
 
     assert!(dns_config::parse(b"DC\x08").is_err());
     assert!(dns_config::parse(b"XX\x07").is_err());
-    let truncated = &w.0[..w.0.len() - 3];
+    let truncated = &data[..data.len() - 3];
     assert!(dns_config::parse(truncated).is_err());
 }
 
@@ -852,4 +857,45 @@ fn the_apps_permission_has_no_equivalent() {
     write(&mut out, &path).unwrap();
     let auth = std::fs::read_to_string(dir.path().join("data/auth.json")).unwrap();
     assert!(!auth.contains("\"apps\""), "{auth}");
+}
+
+#[test]
+fn outgoing_source_addresses_map_to_the_recursion_source() {
+    let net = |address: &str, prefix| binary::Network {
+        address: address.parse().unwrap(),
+        prefix,
+    };
+    let c = dns_config::DnsConfig {
+        ipv4_source_addresses: vec![net("127.0.0.1", 32), net("127.0.0.2", 32)],
+        ipv6_source_addresses: vec![net("2001:db8::", 64)],
+        ..Default::default()
+    };
+    let (mut t, mut r) = (Table::new(), Report::default());
+    settings::map_dns(&c, &mut t, &mut r);
+    let rec = t["recursion"].as_table().unwrap();
+    assert_eq!(rec["source_ipv4"].as_str(), Some("127.0.0.1"));
+    assert!(!rec.contains_key("source_ipv6"));
+    assert!(r.has(Level::Skipped, "after the first (1 more)"));
+    assert!(r.has(Level::Skipped, "2001:db8::/64"));
+}
+
+#[test]
+fn an_outgoing_source_that_is_not_on_this_host_is_skipped_and_the_import_succeeds() {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(
+        "dns.config".to_string(),
+        v1_dns_config(&[("192.0.2.7", 32)]),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("netronym.toml");
+    let mut out = import(&Source::Zip(files), &path, Some(&dir.path().join("data"))).unwrap();
+    assert!(
+        out.report
+            .has(Level::Skipped, "192.0.2.7: not an address of this host"),
+        "{}",
+        out.report
+    );
+    assert!(!out.config.contains("source_ipv4"), "{}", out.config);
+    write(&mut out, &path).unwrap();
+    netronym_server::Config::from_file(&path).unwrap();
 }
