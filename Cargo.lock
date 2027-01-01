@@ -1708,7 +1708,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "netronym-api"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "axum",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-client"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-cluster"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-dhcp"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1817,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-dnssec"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "ed448-goldilocks-plus",
@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-filter"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "aho-corasick",
  "hashbrown",
@@ -1848,7 +1848,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-import"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "flate2",
@@ -1876,7 +1876,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-proto"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "hickory-proto",
@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-recordtypes"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.4",
  "jiff",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-resolver"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "fastrand",
  "netronym-client",
@@ -1925,7 +1925,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-server"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-stats"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "netronym-zone"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "fastrand",
@@ -2001,7 +2001,7 @@ dependencies = [
 
 [[package]]
 name = "netronymd"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "hickory-proto",
  "jiff",
