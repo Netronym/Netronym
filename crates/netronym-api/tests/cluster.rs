@@ -618,7 +618,41 @@ async fn dashboard_and_log_of_a_node_or_the_cluster() {
             .await;
         assert_eq!(status, StatusCode::OK, "{node}: {v}");
         assert_eq!(v["totals"]["total"], 1, "{node}");
+        for path in ["stats/flow", "stats/traffic"] {
+            let (status, v) = e.call("GET", &format!("/{path}?node={node}"), None).await;
+            assert_eq!(status, StatusCode::OK, "{path} {node}: {v}");
+            assert_eq!(v["total"], 1, "{path} {node}");
+        }
+        let (status, v) = e
+            .call("GET", &format!("/stats/heatmap?days=1&node={node}"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{node}: {v}");
+        // The last two hours: the query may have been counted across an hour boundary.
+        let recent: u64 = (22..24)
+            .map(|i| v["queries"][i].as_u64().unwrap_or(0))
+            .sum();
+        assert_eq!(recent, 1, "{node}");
     }
+    assert_eq!(
+        e.call(
+            "GET",
+            "/querylog/timeline?client=192.0.2.50&node=cluster",
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        e.call(
+            "GET",
+            "/querylog/timeline?client=192.0.2.50&node=dns1.cluster.example",
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     assert_eq!(
         e.call("GET", "/stats?node=dns9.cluster.example", None)
             .await

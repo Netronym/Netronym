@@ -28,6 +28,7 @@
 mod counts;
 pub mod merge;
 mod store;
+pub mod visuals;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -40,8 +41,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-pub use counts::{Counts, ListCount, Top, UpstreamTop};
-pub use store::{ClientActivity, LogMatcher, LogRow, Page, Search};
+pub use counts::{Counts, FLOW_SEP, ListCount, Top, UpstreamTop, parse_flow};
+pub use store::{ClientActivity, ClientBin, LogMatcher, LogRow, Page, Search};
+pub use visuals::{FlowCount, FlowReport, HeatScope, Heatmap, TimelineRows};
 
 /// The queries each filter list decided over a window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -333,6 +335,20 @@ const DAY_MS: i64 = 86_400_000;
 
 fn floor(t: i64, unit: i64) -> i64 {
     t - t.rem_euclid(unit)
+}
+
+/// The interval, first interval start, number of intervals and source (hours, else minutes) of
+/// `span`, up to now.
+pub(crate) fn span_range(span: Span) -> (i64, i64, i64, bool) {
+    let (unit, points, source_hours) = match span {
+        Span::Hour => (MINUTE_MS, 60, false),
+        Span::Day => (HOUR_MS, 24, true),
+        Span::Week => (HOUR_MS, 24 * 7, true),
+        Span::Month => (DAY_MS, 30, true),
+        Span::Year => (DAY_MS, 365, true),
+    };
+    let end = floor(now_ms(), unit);
+    (unit, end - (points - 1) * unit, points, source_hours)
 }
 
 pub fn now_ms() -> i64 {
@@ -702,16 +718,8 @@ impl Stats {
 
     /// A summary with `top` entries in each top list (at most [`TOP_MAX`]).
     pub fn summary_with(&self, span: Span, top: usize) -> Result<Summary, String> {
-        let now = now_ms();
-        let (unit, points, source_hours) = match span {
-            Span::Hour => (MINUTE_MS, 60, false),
-            Span::Day => (HOUR_MS, 24, true),
-            Span::Week => (HOUR_MS, 24 * 7, true),
-            Span::Month => (DAY_MS, 30, true),
-            Span::Year => (DAY_MS, 365, true),
-        };
-        let end = floor(now, unit);
-        self.summary_over(unit, end - (points - 1) * unit, points, source_hours, top)
+        let (unit, start, points, source_hours) = span_range(span);
+        self.summary_over(unit, start, points, source_hours, top)
     }
 
     /// A summary of the hours from `since` to `until` (Unix milliseconds, rounded out to whole
@@ -730,15 +738,15 @@ impl Stats {
         self.summary_over(unit, start, points, true, top)
     }
 
-    fn summary_over(
+    /// The counter sets of the intervals from `start` (`points` of `unit`): the stored hours and
+    /// the hour in progress, or the minutes held in memory.
+    fn buckets(
         &self,
         unit: i64,
         start: i64,
         points: i64,
         source_hours: bool,
-        top: usize,
-    ) -> Result<Summary, String> {
-        let top = top.clamp(1, TOP_MAX);
+    ) -> Result<Vec<(i64, Counts)>, String> {
         let end = start + (points - 1) * unit;
         let (minutes, hour) = {
             let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -760,6 +768,19 @@ impl Stats {
         } else {
             buckets.extend(minutes.into_iter().filter(|(m, _)| *m >= start));
         }
+        Ok(buckets)
+    }
+
+    fn summary_over(
+        &self,
+        unit: i64,
+        start: i64,
+        points: i64,
+        source_hours: bool,
+        top: usize,
+    ) -> Result<Summary, String> {
+        let top = top.clamp(1, TOP_MAX);
+        let buckets = self.buckets(unit, start, points, source_hours)?;
         let mut total = Counts::default();
         let mut series: Vec<Point> = (0..points)
             .map(|i| Point {

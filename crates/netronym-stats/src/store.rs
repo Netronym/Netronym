@@ -49,7 +49,7 @@ CREATE INDEX IF NOT EXISTS queries_listed ON queries(time) WHERE list IS NOT NUL
 ";
 
 /// Top-list entries kept per stored hour.
-const HOUR_KEEP: usize = 1_000;
+pub(crate) const HOUR_KEEP: usize = 1_000;
 
 fn err(e: rusqlite::Error) -> String {
     e.to_string()
@@ -548,6 +548,67 @@ pub fn client_names(
         })
         .map_err(err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+/// Answers at least this slow (microseconds) count as slow in the device timeline.
+pub(crate) const SLOW_US: i64 = 500_000;
+
+pub(crate) const CLIENT_BINS_SQL: &str = "SELECT qname, (time - ?2) / ?5 AS b, COUNT(*),
+        SUM(kind = 'blocked'), SUM(elapsed_us >= ?6), MIN(time)
+   FROM (SELECT qname, time, kind, elapsed_us FROM queries
+         WHERE client = ?1 AND id >= ?4 AND time >= ?2 ORDER BY id DESC LIMIT ?3)
+   GROUP BY qname, b";
+
+/// One (name, bin) of a device's timeline: the queries, the blocked and the slow ones.
+pub type ClientBin = (String, i64, u64, u64, u64);
+
+/// What `client` asked since `since` (Unix ms), per name and bin of `bin_ms` from `since`, from
+/// its `max_rows` latest logged queries; `min_id` is [`first_id_since`] for `since`. Returns the
+/// bins, the rows read, and when the read was cut short by `max_rows`, the time of the oldest
+/// row read.
+pub fn client_bins(
+    conn: &Connection,
+    client: &str,
+    since: i64,
+    min_id: i64,
+    max_rows: u32,
+    bin_ms: i64,
+) -> Result<(Vec<ClientBin>, u64, Option<i64>), String> {
+    let mut st = conn.prepare_cached(CLIENT_BINS_SQL).map_err(err)?;
+    let rows = st
+        .query_map(
+            params![client, since, max_rows, min_id, bin_ms, SLOW_US],
+            |r| {
+                Ok((
+                    (
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)? as u64,
+                        r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+                        r.get::<_, Option<i64>>(4)?.unwrap_or(0) as u64,
+                    ),
+                    r.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .map_err(err)?;
+    let mut bins = Vec::new();
+    let mut read = 0u64;
+    let mut oldest = i64::MAX;
+    for r in rows {
+        let (bin, first) = r.map_err(err)?;
+        read += bin.2;
+        oldest = oldest.min(first);
+        bins.push(bin);
+    }
+    let cut = (read >= u64::from(max_rows)).then_some(oldest);
+    Ok((bins, read, cut))
+}
+
+/// The time of the oldest logged query, if any.
+pub fn oldest_time(conn: &Connection) -> Result<Option<i64>, String> {
+    conn.query_row("SELECT MIN(time) FROM queries", [], |r| r.get(0))
+        .map_err(err)
 }
 
 /// The logged queries the filter decided, newest first; see [`crate::Stats::replay`].

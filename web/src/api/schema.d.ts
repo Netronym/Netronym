@@ -1552,6 +1552,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/querylog/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What one device asked for over the last one to seven days, per domain (twenty lanes and the
+         *     rest) and time bin: queries, blocked and slow ones. Read from the query log, of one node.
+         */
+        get: operations["timeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/record-kinds": {
         parameters: {
             query?: never;
@@ -2038,6 +2058,66 @@ export interface paths {
         post?: never;
         /** Deletes the statistics. */
         delete: operations["clear_stats"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/stats/flow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where queries went: client group, how they were answered, the upstream and the response
+         *     code, counted over a span.
+         */
+        get: operations["flow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/stats/heatmap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Queries per UTC hour over the last days, for the network, one client or one name, from the
+         *     statistics hours (the lists kept per hour are cut, so a key can be unknown for an hour).
+         */
+        get: operations["heatmap"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/stats/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the network reached: the busiest names, sites or services, with how much of each was
+         *     blocked, counted over the last hour or day.
+         */
+        get: operations["traffic"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3718,6 +3798,44 @@ export interface components {
              */
             update_interval_hours: number;
         };
+        /** @description Queries of one group, kind, upstream and response code. */
+        FlowCount: {
+            /**
+             * Format: int64
+             * @description The queries.
+             */
+            count: number;
+            /** @description The client group, none when the client has none. */
+            group?: string | null;
+            /** @description How the queries were answered. */
+            kind: components["schemas"]["QueryKind"];
+            /** @description The response code, none for dropped queries. */
+            rcode?: string | null;
+            /** @description The server that answered (recursive queries only); `*` for the servers cut from the list. */
+            upstream?: string | null;
+        };
+        /** @description Where queries went over a span. */
+        FlowReport: {
+            /** @description Whether statistics are on (off: nothing is counted). */
+            enabled: boolean;
+            /** @description The tuples with the most queries first, at most 2000. */
+            flows: components["schemas"]["FlowCount"][];
+            /**
+             * Format: int64
+             * @description The queries not in `flows`: the tuples beyond the 2000, and queries counted before flows
+             *     were.
+             */
+            other: number;
+            /** @description The span. */
+            span: components["schemas"]["Span"];
+            /**
+             * Format: int64
+             * @description All counted queries.
+             */
+            total: number;
+            /** @description For the whole cluster: the nodes that could not be asked. */
+            unreachable_nodes?: string[];
+        };
         Flushed: {
             /**
              * Format: int64
@@ -3772,6 +3890,44 @@ export interface components {
         };
         /** @enum {string} */
         HealthCheckType: "ping" | "tcp" | "http" | "https";
+        /**
+         * @description What a heatmap counts.
+         * @enum {string}
+         */
+        HeatScope: "network" | "client" | "name";
+        /** @description Queries per UTC hour over the last days. */
+        Heatmap: {
+            /** @description Whether `key` is the anonymized form of what was asked for. */
+            anonymized: boolean;
+            /** @description The blocked queries per hour, like `queries`. */
+            blocked: (number | null)[];
+            /** @description Whether statistics are on (off: nothing is counted). */
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @description The number of hours (days × 24).
+             */
+            hours: number;
+            /**
+             * @description The client or name counted (an address is anonymized when `[query_log]
+             *     anonymize_client_ip` is on); none for the network.
+             */
+            key?: string | null;
+            /**
+             * @description Queries per hour, oldest first; null when unknown (the hour's stored list was cut before
+             *     the key) or nothing was recorded.
+             */
+            queries: (number | null)[];
+            /** @description What is counted. */
+            scope: components["schemas"]["HeatScope"];
+            /**
+             * Format: int64
+             * @description The start of the first hour, Unix milliseconds.
+             */
+            start_ms: number;
+            /** @description For the whole cluster: the nodes that could not be asked. */
+            unreachable_nodes?: string[];
+        };
         /** @description The process and the host it runs on. */
         HostInfo: {
             arch: string;
@@ -5717,6 +5873,11 @@ export interface components {
             mdns: components["schemas"]["MdnsStatus"];
             sources: components["schemas"]["SourceStatus"][];
         };
+        /**
+         * @description The time span of a summary.
+         * @enum {string}
+         */
+        Span: "hour" | "day" | "week" | "month" | "year";
         /** @description What a staged restore contains. */
         Staged: {
             /** @description The sections the backup holds. */
@@ -5826,6 +5987,71 @@ export interface components {
             /** Format: int64 */
             zones: number;
         };
+        /** @description What one device asked for, per domain and time bin. */
+        Timeline: {
+            /** @description Whether `client` is the anonymized form of the address asked for. */
+            anonymized: boolean;
+            /**
+             * Format: int64
+             * @description The length of a bin, milliseconds.
+             */
+            bin_ms: number;
+            /**
+             * Format: int32
+             * @description The number of bins.
+             */
+            bins: number;
+            /** @description The address read (anonymized when `[query_log] anonymize_client_ip` is on). */
+            client: string;
+            /**
+             * Format: int64
+             * @description When `truncated`: the time (Unix ms) of the oldest query read.
+             */
+            covered_from_ms?: number | null;
+            /** @description The twenty domains with the most queries. */
+            lanes: components["schemas"]["TimelineLane"][];
+            /** @description Whether the query log is on (off: nothing to show). */
+            log_enabled: boolean;
+            /**
+             * Format: int64
+             * @description The time (Unix ms) of the oldest query in the log.
+             */
+            oldest_ms?: number | null;
+            other?: null | components["schemas"]["TimelineLane"];
+            /**
+             * Format: int32
+             * @description The answer time (milliseconds) from which a query counts as slow.
+             */
+            slow_ms: number;
+            /**
+             * Format: int64
+             * @description The start of the first bin, Unix milliseconds.
+             */
+            start_ms: number;
+            /** @description All domains together. */
+            totals: components["schemas"]["TimelineLane"];
+            /** @description Whether only the latest 200,000 queries were read. */
+            truncated: boolean;
+        };
+        /** @description One domain's queries per bin. */
+        TimelineLane: {
+            /** @description The blocked queries per bin. */
+            blocked: number[];
+            /**
+             * @description The registrable domain (the name itself for reverse lookups and single labels); empty for
+             *     the totals and the rest.
+             */
+            domain: string;
+            /** @description Queries per bin, oldest first. */
+            queries: number[];
+            /** @description The queries that took 500 ms or more, per bin. */
+            slow: number[];
+            /**
+             * Format: int64
+             * @description Queries over all bins.
+             */
+            total: number;
+        };
         /** @description A session or API token, without its secret. */
         TokenInfo: {
             /** Format: date-time */
@@ -5887,6 +6113,68 @@ export interface components {
             lists: components["schemas"]["TracedList"][];
             /** @description The rule as written. */
             text: string;
+        };
+        /**
+         * @description What the traffic map's tiles are.
+         * @enum {string}
+         */
+        TrafficBy: "name" | "site" | "service";
+        /** @description Queries not shown as a tile. */
+        TrafficOther: {
+            /**
+             * Format: int64
+             * @description Queries that were blocked.
+             */
+            blocked: number;
+            /**
+             * Format: int64
+             * @description Queries.
+             */
+            queries: number;
+        };
+        /** @description What the network reached over a span. */
+        TrafficReport: {
+            /**
+             * Format: int64
+             * @description All blocked queries.
+             */
+            blocked: number;
+            /** @description What the tiles are. */
+            by: components["schemas"]["TrafficBy"];
+            /** @description Whether statistics are on (off: nothing is counted). */
+            enabled: boolean;
+            /** @description What the tiles do not show. */
+            other: components["schemas"]["TrafficOther"];
+            /** @description The span. */
+            span: components["schemas"]["Span"];
+            /** @description The tiles, the most queries first. */
+            tiles: components["schemas"]["TrafficTile"][];
+            /**
+             * Format: int64
+             * @description All counted queries.
+             */
+            total: number;
+            /** @description For the whole cluster: the nodes that could not be asked. */
+            unreachable_nodes?: string[];
+        };
+        /** @description One tile of the traffic map. */
+        TrafficTile: {
+            /**
+             * Format: int64
+             * @description Queries that were blocked.
+             */
+            blocked: number;
+            /** @description A service's group (`video`, `social_network`, ...). */
+            group?: string | null;
+            /** @description The name, registrable domain or service id. */
+            key: string;
+            /** @description What to show (the service's name for a service). */
+            label: string;
+            /**
+             * Format: int64
+             * @description Queries.
+             */
+            queries: number;
         };
         /** @description What a trial list would have blocked on this node since it was counting. */
         TrialListStats: {
@@ -12102,6 +12390,56 @@ export interface operations {
             };
         };
     };
+    timeline: {
+        parameters: {
+            query?: {
+                /** @description The device's address. */
+                client?: string;
+                /** @description How many days, 1 to 7 (default 1): 15-minute bins for one day, else hourly. */
+                days?: number;
+                /** @description In a cluster: another node's name (the timeline is read from one node's query log). */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Timeline"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_record_kinds: {
         parameters: {
             query?: never;
@@ -13497,6 +13835,161 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    flow: {
+        parameters: {
+            query?: {
+                /** @description `hour` (the last 60 minutes), `day` (default) or `week`. */
+                span?: "hour" | "day" | "week" | "month" | "year";
+                /** @description In a cluster: another node's name, or `cluster` for every node added up. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlowReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    heatmap: {
+        parameters: {
+            query?: {
+                /** @description What to count: `network` (default), one `client` or one `name`. */
+                scope?: "network" | "client" | "name";
+                /**
+                 * @description The client (a persistent client's name or an address) or the name; required unless the
+                 *     scope is `network`.
+                 */
+                key?: string;
+                /** @description How many days, 1 to 31 (default 7). */
+                days?: number;
+                /** @description In a cluster: another node's name, or `cluster` for every node added up. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Heatmap"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    traffic: {
+        parameters: {
+            query?: {
+                /** @description `hour` (the last 60 minutes, default) or `day`. */
+                span?: "hour" | "day" | "week" | "month" | "year";
+                /** @description `name` (default), `site` or `service`. */
+                by?: "name" | "site" | "service";
+                /** @description At most this many tiles, 1 to 200 (default 40). */
+                limit?: number;
+                /** @description In a cluster: another node's name, or `cluster` for every node added up. */
+                node?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
             401: {
                 headers: {

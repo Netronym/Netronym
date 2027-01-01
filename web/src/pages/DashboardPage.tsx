@@ -1,6 +1,6 @@
 import { AreaChart } from "@mantine/charts";
 import { Alert, Badge, Button, Card, Group, Menu, Progress, SegmentedControl, SimpleGrid, Stack, Text, Title } from "@mantine/core";
-import { IconPlayerPause, IconPlayerPlay, IconShieldCheck, IconShieldOff } from "@tabler/icons-react";
+import { IconChartTreemap, IconDeviceTv, IconPlayerPause, IconPlayerPlay, IconShieldCheck, IconShieldOff } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -335,6 +335,12 @@ function StatsSection() {
         <Group gap="xs">
           <Title order={4}>{t("Statistics")}</Title>
           <NodeSelect value={node} onChange={setNode} />
+          <Button component={Link} to={node ? `/visuals?node=${encodeURIComponent(node)}` : "/visuals"} size="compact-xs" variant="light" leftSection={<IconChartTreemap size={14} />}>
+            {t("Visuals")}
+          </Button>
+          <Button component={Link} to={node ? `/wall?node=${encodeURIComponent(node)}` : "/wall"} size="compact-xs" variant="light" leftSection={<IconDeviceTv size={14} />}>
+            {t("Wall display")}
+          </Button>
         </Group>
         <SegmentedControl
           size="xs"

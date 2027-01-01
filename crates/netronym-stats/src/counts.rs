@@ -9,7 +9,7 @@ use crate::{Entry, Kind, Point, Tally};
 /// Above this many keys a top list is cut back to [`KEEP`] (the smallest counts go), so random
 /// names cannot exhaust memory. The lists are then approximate, like AdGuard Home's.
 const LIMIT: usize = 20_000;
-const KEEP: usize = 5_000;
+pub(crate) const KEEP: usize = 5_000;
 
 /// Queries a filter list decided.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +50,9 @@ pub struct Counts {
     pub upstreams: Tally,
     /// Their total time to answer, microseconds, by upstream server.
     pub upstream_us: Tally,
+    /// Queries by group, kind, upstream and response code: `group\tkind\tupstream\trcode`, each
+    /// empty for none (see [`parse_flow`]).
+    pub flows: Tally,
     /// Queries decided by each list's rules (every holder), and by that list alone; saved in
     /// `list_hours`, not in the JSON.
     #[serde(skip)]
@@ -88,6 +91,18 @@ pub struct Top {
     pub count: u64,
 }
 
+/// Separates the parts of a [`Counts::flows`] key.
+pub const FLOW_SEP: char = '\t';
+
+/// The upstream of a [`Counts::flows`] key that stands for every upstream cut from the list.
+pub const FLOW_OTHER: &str = "*";
+
+/// The group, kind, upstream and response code of a [`Counts::flows`] key (each empty for none).
+pub fn parse_flow(key: &str) -> Option<(&str, &str, &str, &str)> {
+    let mut p = key.splitn(4, FLOW_SEP);
+    Some((p.next()?, p.next()?, p.next()?, p.next()?))
+}
+
 fn bump(t: &mut Tally, key: &str, n: u64) {
     if let Some(v) = t.get_mut(key) {
         *v += n;
@@ -104,6 +119,37 @@ fn prune(t: &mut Tally, keep: usize) {
     v.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     v.truncate(keep);
     t.extend(v);
+}
+
+/// Like [`bump`] for [`Counts::flows`].
+fn bump_flow(t: &mut Tally, key: &str, n: u64) {
+    if let Some(v) = t.get_mut(key) {
+        *v += n;
+    } else {
+        t.insert(key.to_string(), n);
+        if t.len() > LIMIT {
+            prune_flows(t, KEEP);
+        }
+    }
+}
+
+/// Cut the flows to `keep`; the queries of the keys cut that name an upstream are counted on under
+/// the same group, kind and response code with [`FLOW_OTHER`] as the upstream, so the sum stays.
+/// Keys without an upstream stay as they are: they are bounded by group, kind and response code.
+fn prune_flows(t: &mut Tally, keep: usize) {
+    let mut v: Vec<(String, u64)> = std::mem::take(t).into_iter().collect();
+    v.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let cut = v.split_off(keep.min(v.len()));
+    t.extend(v);
+    for (k, n) in cut {
+        let folded = match parse_flow(&k) {
+            Some((g, kind, up, r)) if !up.is_empty() => {
+                format!("{g}{FLOW_SEP}{kind}{FLOW_SEP}{FLOW_OTHER}{FLOW_SEP}{r}")
+            }
+            _ => k,
+        };
+        *t.entry(folded).or_insert(0) += n;
+    }
 }
 
 /// The `n` largest entries, largest first (ties by name).
@@ -165,6 +211,38 @@ impl Counts {
             bump(&mut self.upstreams, u, 1);
             bump(&mut self.upstream_us, u, u64::from(e.elapsed_us));
         }
+        {
+            use std::io::Write;
+            let upstream = match e.upstream.as_deref() {
+                Some(u) if e.kind == Kind::Recursive => u,
+                _ => "",
+            };
+            let rcode = if e.kind == Kind::Dropped {
+                ""
+            } else {
+                e.rcode.as_str()
+            };
+            let group = e.group.as_deref().unwrap_or("");
+            let mut fbuf = [0u8; 256];
+            let mut c = std::io::Cursor::new(&mut fbuf[..]);
+            let fits = write!(
+                c,
+                "{group}{FLOW_SEP}{}{FLOW_SEP}{upstream}{FLOW_SEP}{rcode}",
+                e.kind.as_str()
+            )
+            .is_ok();
+            let len = c.position() as usize;
+            match std::str::from_utf8(&fbuf[..len]) {
+                Ok(key) if fits => bump_flow(&mut self.flows, key, 1),
+                _ => {
+                    let key = format!(
+                        "{group}{FLOW_SEP}{}{FLOW_SEP}{upstream}{FLOW_SEP}{rcode}",
+                        e.kind.as_str()
+                    );
+                    bump_flow(&mut self.flows, &key, 1);
+                }
+            }
+        }
         bump(&mut self.qtypes, &e.qtype, 1);
         bump(&mut self.protocols, &e.protocol, 1);
         if let Some(l) = e.list {
@@ -215,6 +293,9 @@ impl Counts {
                 bump(mine, k, *v);
             }
         }
+        for (k, v) in &o.flows {
+            bump_flow(&mut self.flows, k, *v);
+        }
     }
 
     pub fn add_to_point(&self, p: &mut Point) {
@@ -241,6 +322,9 @@ impl Counts {
             if t.len() > keep {
                 prune(t, keep);
             }
+        }
+        if self.flows.len() > keep {
+            prune_flows(&mut self.flows, keep);
         }
     }
 }

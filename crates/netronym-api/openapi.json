@@ -8825,6 +8825,96 @@
         ]
       }
     },
+    "/querylog/timeline": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "What one device asked for over the last one to seven days, per domain (twenty lanes and the\nrest) and time bin: queries, blocked and slow ones. Read from the query log, of one node.",
+        "operationId": "timeline",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "query",
+            "description": "The device's address.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "How many days, 1 to 7 (default 1): 15-minute bins for one day, else hourly.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name (the timeline is read from one node's query log).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Timeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/record-kinds": {
       "get": {
         "tags": [
@@ -10920,6 +11010,310 @@
         "responses": {
           "204": {
             "description": ""
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/stats/flow": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Where queries went: client group, how they were answered, the upstream and the response\ncode, counted over a span.",
+        "operationId": "flow",
+        "parameters": [
+          {
+            "name": "span",
+            "in": "query",
+            "description": "`hour` (the last 60 minutes), `day` (default) or `week`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "The time span of a summary.",
+              "enum": [
+                "hour",
+                "day",
+                "week",
+                "month",
+                "year"
+              ]
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name, or `cluster` for every node added up.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/stats/heatmap": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Queries per UTC hour over the last days, for the network, one client or one name, from the\nstatistics hours (the lists kept per hour are cut, so a key can be unknown for an hour).",
+        "operationId": "heatmap",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "What to count: `network` (default), one `client` or one `name`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a heatmap counts.",
+              "enum": [
+                "network",
+                "client",
+                "name"
+              ]
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "description": "The client (a persistent client's name or an address) or the name; required unless the\nscope is `network`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "How many days, 1 to 31 (default 7).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name, or `cluster` for every node added up.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Heatmap"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/stats/traffic": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "What the network reached: the busiest names, sites or services, with how much of each was\nblocked, counted over the last hour or day.",
+        "operationId": "traffic",
+        "parameters": [
+          {
+            "name": "span",
+            "in": "query",
+            "description": "`hour` (the last 60 minutes, default) or `day`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "The time span of a summary.",
+              "enum": [
+                "hour",
+                "day",
+                "week",
+                "month",
+                "year"
+              ]
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "description": "`name` (default), `site` or `service`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What the traffic map's tiles are.",
+              "enum": [
+                "name",
+                "site",
+                "service"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many tiles, 1 to 200 (default 40).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "In a cluster: another node's name, or `cluster` for every node added up.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrafficReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "401": {
             "description": "",
@@ -17349,6 +17743,94 @@
           }
         }
       },
+      "FlowCount": {
+        "type": "object",
+        "description": "Queries of one group, kind, upstream and response code.",
+        "required": [
+          "kind",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The queries.",
+            "minimum": 0
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client group, none when the client has none."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/QueryKind",
+            "description": "How the queries were answered."
+          },
+          "rcode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The response code, none for dropped queries."
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server that answered (recursive queries only); `*` for the servers cut from the list."
+          }
+        }
+      },
+      "FlowReport": {
+        "type": "object",
+        "description": "Where queries went over a span.",
+        "required": [
+          "span",
+          "enabled",
+          "total",
+          "flows",
+          "other"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether statistics are on (off: nothing is counted)."
+          },
+          "flows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlowCount"
+            },
+            "description": "The tuples with the most queries first, at most 2000."
+          },
+          "other": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The queries not in `flows`: the tuples beyond the 2000, and queries counted before flows\nwere.",
+            "minimum": 0
+          },
+          "span": {
+            "$ref": "#/components/schemas/Span",
+            "description": "The span."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All counted queries.",
+            "minimum": 0
+          },
+          "unreachable_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For the whole cluster: the nodes that could not be asked."
+          }
+        }
+      },
       "Flushed": {
         "type": "object",
         "required": [
@@ -17511,6 +17993,91 @@
           "http",
           "https"
         ]
+      },
+      "HeatScope": {
+        "type": "string",
+        "description": "What a heatmap counts.",
+        "enum": [
+          "network",
+          "client",
+          "name"
+        ]
+      },
+      "Heatmap": {
+        "type": "object",
+        "description": "Queries per UTC hour over the last days.",
+        "required": [
+          "scope",
+          "anonymized",
+          "enabled",
+          "start_ms",
+          "hours",
+          "queries",
+          "blocked"
+        ],
+        "properties": {
+          "anonymized": {
+            "type": "boolean",
+            "description": "Whether `key` is the anonymized form of what was asked for."
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "The blocked queries per hour, like `queries`."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether statistics are on (off: nothing is counted)."
+          },
+          "hours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The number of hours (days × 24).",
+            "minimum": 0
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client or name counted (an address is anonymized when `[query_log]\nanonymize_client_ip` is on); none for the network."
+          },
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "Queries per hour, oldest first; null when unknown (the hour's stored list was cut before\nthe key) or nothing was recorded."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/HeatScope",
+            "description": "What is counted."
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The start of the first hour, Unix milliseconds."
+          },
+          "unreachable_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For the whole cluster: the nodes that could not be asked."
+          }
+        }
       },
       "HostInfo": {
         "type": "object",
@@ -23018,6 +23585,17 @@
           }
         }
       },
+      "Span": {
+        "type": "string",
+        "description": "The time span of a summary.",
+        "enum": [
+          "hour",
+          "day",
+          "week",
+          "month",
+          "year"
+        ]
+      },
       "Staged": {
         "type": "object",
         "description": "What a staged restore contains.",
@@ -23367,6 +23945,150 @@
           }
         }
       },
+      "Timeline": {
+        "type": "object",
+        "description": "What one device asked for, per domain and time bin.",
+        "required": [
+          "client",
+          "anonymized",
+          "log_enabled",
+          "start_ms",
+          "bin_ms",
+          "bins",
+          "lanes",
+          "totals",
+          "slow_ms",
+          "truncated"
+        ],
+        "properties": {
+          "anonymized": {
+            "type": "boolean",
+            "description": "Whether `client` is the anonymized form of the address asked for."
+          },
+          "bin_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The length of a bin, milliseconds."
+          },
+          "bins": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The number of bins.",
+            "minimum": 0
+          },
+          "client": {
+            "type": "string",
+            "description": "The address read (anonymized when `[query_log] anonymize_client_ip` is on)."
+          },
+          "covered_from_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When `truncated`: the time (Unix ms) of the oldest query read."
+          },
+          "lanes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimelineLane"
+            },
+            "description": "The twenty domains with the most queries."
+          },
+          "log_enabled": {
+            "type": "boolean",
+            "description": "Whether the query log is on (off: nothing to show)."
+          },
+          "oldest_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The time (Unix ms) of the oldest query in the log."
+          },
+          "other": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TimelineLane",
+                "description": "The other domains together, when there are more than twenty."
+              }
+            ]
+          },
+          "slow_ms": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The answer time (milliseconds) from which a query counts as slow.",
+            "minimum": 0
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The start of the first bin, Unix milliseconds."
+          },
+          "totals": {
+            "$ref": "#/components/schemas/TimelineLane",
+            "description": "All domains together."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether only the latest 200,000 queries were read."
+          }
+        }
+      },
+      "TimelineLane": {
+        "type": "object",
+        "description": "One domain's queries per bin.",
+        "required": [
+          "domain",
+          "total",
+          "queries",
+          "blocked",
+          "slow"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "The blocked queries per bin."
+          },
+          "domain": {
+            "type": "string",
+            "description": "The registrable domain (the name itself for reverse lookups and single labels); empty for\nthe totals and the rest."
+          },
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "Queries per bin, oldest first."
+          },
+          "slow": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "The queries that took 500 ms or more, per bin."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries over all bins.",
+            "minimum": 0
+          }
+        }
+      },
       "TokenInfo": {
         "type": "object",
         "description": "A session or API token, without its secret.",
@@ -23545,6 +24267,133 @@
           "text": {
             "type": "string",
             "description": "The rule as written."
+          }
+        }
+      },
+      "TrafficBy": {
+        "type": "string",
+        "description": "What the traffic map's tiles are.",
+        "enum": [
+          "name",
+          "site",
+          "service"
+        ]
+      },
+      "TrafficOther": {
+        "type": "object",
+        "description": "Queries not shown as a tile.",
+        "required": [
+          "queries",
+          "blocked"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries that were blocked.",
+            "minimum": 0
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries.",
+            "minimum": 0
+          }
+        }
+      },
+      "TrafficReport": {
+        "type": "object",
+        "description": "What the network reached over a span.",
+        "required": [
+          "span",
+          "by",
+          "enabled",
+          "total",
+          "blocked",
+          "tiles",
+          "other"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All blocked queries.",
+            "minimum": 0
+          },
+          "by": {
+            "$ref": "#/components/schemas/TrafficBy",
+            "description": "What the tiles are."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether statistics are on (off: nothing is counted)."
+          },
+          "other": {
+            "$ref": "#/components/schemas/TrafficOther",
+            "description": "What the tiles do not show."
+          },
+          "span": {
+            "$ref": "#/components/schemas/Span",
+            "description": "The span."
+          },
+          "tiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficTile"
+            },
+            "description": "The tiles, the most queries first."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All counted queries.",
+            "minimum": 0
+          },
+          "unreachable_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For the whole cluster: the nodes that could not be asked."
+          }
+        }
+      },
+      "TrafficTile": {
+        "type": "object",
+        "description": "One tile of the traffic map.",
+        "required": [
+          "key",
+          "label",
+          "queries",
+          "blocked"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries that were blocked.",
+            "minimum": 0
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A service's group (`video`, `social_network`, ...)."
+          },
+          "key": {
+            "type": "string",
+            "description": "The name, registrable domain or service id."
+          },
+          "label": {
+            "type": "string",
+            "description": "What to show (the service's name for a service)."
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries.",
+            "minimum": 0
           }
         }
       },

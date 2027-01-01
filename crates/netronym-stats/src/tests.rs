@@ -1248,3 +1248,297 @@ fn ids_continue_above_the_old_ones_after_a_clear_and_a_restart() {
     s.flush();
     assert_eq!(s.search(&Search::default()).unwrap().entries[0].id, 5);
 }
+
+fn flow(c: &FlowReport, group: Option<&str>, kind: Kind) -> Vec<FlowCount> {
+    c.flows
+        .iter()
+        .filter(|f| f.group.as_deref() == group && f.kind == kind)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn flows_are_counted_and_survive_the_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    let earlier = floor(now, HOUR_MS) - HOUR_MS / 2;
+    s.record(Entry {
+        group: Some("kids".into()),
+        rcode: "NXDOMAIN".into(),
+        ..entry(earlier, "192.0.2.1", "ads.test", Kind::Blocked)
+    });
+    s.record(Entry {
+        upstream: Some("1.1.1.1:53".into()),
+        ..entry(earlier + 1, "192.0.2.1", "a.test", Kind::Recursive)
+    });
+    s.record(Entry {
+        upstream: Some("1.1.1.1:53".into()),
+        ..entry(now - 3, "192.0.2.1", "a.test", Kind::Recursive)
+    });
+    s.record(Entry {
+        upstream: Some("1.1.1.1:53".into()),
+        ..entry(now - 2, "192.0.2.1", "a.test", Kind::Cached)
+    });
+    s.record(Entry {
+        rcode: "NOERROR".into(),
+        ..entry(now - 1, "192.0.2.1", "d.test", Kind::Dropped)
+    });
+    s.flush();
+
+    let r = s.flows(Span::Day).unwrap();
+    assert!(r.enabled);
+    assert_eq!(r.total, 5);
+    assert_eq!(r.other, 0);
+    assert_eq!(
+        flow(&r, Some("kids"), Kind::Blocked),
+        [FlowCount {
+            group: Some("kids".into()),
+            kind: Kind::Blocked,
+            upstream: None,
+            rcode: Some("NXDOMAIN".into()),
+            count: 1,
+        }]
+    );
+    let rec = flow(&r, None, Kind::Recursive);
+    assert_eq!(rec.len(), 1);
+    assert_eq!(rec[0].upstream.as_deref(), Some("1.1.1.1:53"));
+    assert_eq!(rec[0].count, 2, "both hours");
+    let cached = flow(&r, None, Kind::Cached);
+    assert_eq!(cached[0].upstream, None, "only recursive answers have one");
+    assert_eq!(cached[0].rcode.as_deref(), Some("NOERROR"));
+    let dropped = flow(&r, None, Kind::Dropped);
+    assert_eq!(dropped[0].rcode, None);
+    assert_eq!(r.flows[0].count, 2, "most queries first");
+}
+
+#[test]
+fn cut_flows_without_an_upstream_keep_it_empty() {
+    let now = now_ms();
+    let mut c = Counts::default();
+    c.add(&entry(now, "192.0.2.1", "ads.test", Kind::Blocked));
+    for i in 0..20_000 {
+        for _ in 0..2 {
+            c.add(&Entry {
+                upstream: Some(format!("10.{}.{}.1:53", i / 250, i % 250)),
+                ..entry(now, "192.0.2.1", "a.test", Kind::Recursive)
+            });
+        }
+    }
+    assert!(c.flows.len() < 20_001, "the list was cut");
+    assert_eq!(c.flows.values().sum::<u64>(), 40_001, "no query is lost");
+    assert_eq!(
+        c.flows["\tblocked\t\tNOERROR"], 1,
+        "the empty upstream stays"
+    );
+    assert!(!c.flows.contains_key("\tblocked\t*\tNOERROR"));
+    assert!(c.flows.contains_key("\trecursive\t*\tNOERROR"));
+}
+
+#[test]
+fn cut_flows_are_folded_into_other_upstreams() {
+    let now = now_ms();
+    let mut c = Counts::default();
+    for i in 0..20_001 {
+        c.add(&Entry {
+            upstream: Some(format!("10.{}.{}.1:53", i / 250, i % 250)),
+            ..entry(now, "192.0.2.1", "a.test", Kind::Recursive)
+        });
+    }
+    assert!(c.flows.len() < 20_001, "the list was cut");
+    assert_eq!(c.flows.values().sum::<u64>(), 20_001, "no query is lost");
+    let other = c.flows["\trecursive\t*\tNOERROR"];
+    assert_eq!(other, 20_001 - (c.flows.len() as u64 - 1));
+
+    let mut more = Counts::default();
+    more.merge(&c);
+    more.compact(100);
+    assert!(more.flows.len() <= 101);
+    assert_eq!(more.flows.values().sum::<u64>(), 20_001);
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let conn = store::open(s.path()).unwrap();
+    store::save_hour(&conn, floor(now, HOUR_MS) - HOUR_MS, &more).unwrap();
+    let r = s.flows(Span::Day).unwrap();
+    assert_eq!(r.total, 20_001);
+    assert_eq!(
+        r.flows.iter().map(|f| f.count).sum::<u64>() + r.other,
+        20_001
+    );
+    assert!(r.flows.iter().any(|f| f.upstream.as_deref() == Some("*")));
+}
+
+#[test]
+fn heatmap_network_client_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    let cur = floor(now, HOUR_MS);
+    s.record(entry(
+        cur - 3 * HOUR_MS,
+        "192.0.2.1",
+        "a.test",
+        Kind::Recursive,
+    ));
+    s.record(entry(
+        cur - 3 * HOUR_MS,
+        "192.0.2.2",
+        "ads.test",
+        Kind::Blocked,
+    ));
+    s.record(entry(cur - HOUR_MS, "192.0.2.2", "b.test", Kind::Recursive));
+    s.record(entry(now, "192.0.2.1", "a.test", Kind::Recursive));
+    s.record(entry(now, "192.0.2.1", "ads.test", Kind::Blocked));
+    s.flush();
+
+    let h = s.heatmap(HeatScope::Network, None, 1).unwrap();
+    assert!(h.enabled && h.key.is_none());
+    assert_eq!((h.hours, h.queries.len(), h.blocked.len()), (24, 24, 24));
+    assert_eq!(h.start_ms, cur - 23 * HOUR_MS);
+    let at = |ago: usize| 23 - ago;
+    assert_eq!(h.queries[at(0)], Some(2));
+    assert_eq!(h.blocked[at(0)], Some(1));
+    assert_eq!(h.queries[at(1)], Some(1));
+    assert_eq!(h.queries[at(2)], None, "no row stored for the hour");
+    assert_eq!((h.queries[at(3)], h.blocked[at(3)]), (Some(2), Some(1)));
+
+    let c = s.heatmap(HeatScope::Client, Some("192.0.2.1"), 1).unwrap();
+    assert_eq!(c.key.as_deref(), Some("192.0.2.1"));
+    assert_eq!((c.queries[at(0)], c.blocked[at(0)]), (Some(2), Some(1)));
+    assert_eq!(
+        (c.queries[at(1)], c.blocked[at(1)]),
+        (Some(0), Some(0)),
+        "absent from an hour with a row"
+    );
+    assert_eq!((c.queries[at(3)], c.blocked[at(3)]), (Some(1), Some(0)));
+    assert_eq!(c.queries[at(2)], None);
+
+    let n = s.heatmap(HeatScope::Name, Some("ads.test"), 2).unwrap();
+    assert_eq!(n.hours, 48);
+    assert_eq!((n.queries[47], n.blocked[47]), (Some(1), Some(1)));
+    assert_eq!((n.queries[47 - 3], n.blocked[47 - 3]), (Some(1), Some(1)));
+    assert_eq!(n.queries[47 - 1], Some(0));
+    assert_eq!(n.queries[0], None);
+}
+
+#[test]
+fn heatmap_unknown_when_the_list_was_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let cur = floor(now_ms(), HOUR_MS);
+    let conn = store::open(s.path()).unwrap();
+    let mut c = Counts {
+        total: 1_500,
+        blocked: 7,
+        ..Counts::default()
+    };
+    for i in 0..1_000 {
+        c.clients.insert(format!("10.0.{}.{}", i / 250, i % 250), 1);
+    }
+    store::save_hour(&conn, cur - 2 * HOUR_MS, &c).unwrap();
+    let k = s.heatmap(HeatScope::Client, Some("192.0.2.1"), 1).unwrap();
+    assert_eq!(k.queries[21], None, "the key may have been cut");
+    assert_eq!(k.blocked[21], Some(0), "that list is short");
+    let present = s.heatmap(HeatScope::Client, Some("10.0.0.3"), 1).unwrap();
+    assert_eq!(present.queries[21], Some(1));
+    let net = s.heatmap(HeatScope::Network, None, 1).unwrap();
+    assert_eq!((net.queries[21], net.blocked[21]), (Some(1_500), Some(7)));
+}
+
+#[test]
+fn client_bins_bins_and_truncates() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    let base = now - 3 * HOUR_MS;
+    let bin = HOUR_MS;
+    let slow = |t, q: &str| Entry {
+        elapsed_us: 600_000,
+        ..entry(t, "192.0.2.1", q, Kind::Recursive)
+    };
+    s.record(entry(base + 10, "192.0.2.1", "a.test", Kind::Recursive));
+    s.record(entry(base + 20, "192.0.2.1", "a.test", Kind::Blocked));
+    s.record(entry(base + 30, "192.0.2.2", "a.test", Kind::Recursive));
+    s.record(slow(base + bin + 10, "b.test"));
+    s.record(entry(
+        base + bin + 20,
+        "192.0.2.1",
+        "a.test",
+        Kind::Recursive,
+    ));
+    s.record(entry(base + bin + 30, "192.0.2.1", "a.test", Kind::Blocked));
+    s.record(entry(
+        base + bin + 40,
+        "192.0.2.1",
+        "a.test",
+        Kind::Recursive,
+    ));
+    s.record(entry(
+        base + 2 * bin + 10,
+        "192.0.2.1",
+        "a.test",
+        Kind::Recursive,
+    ));
+    s.record(entry(
+        base + 2 * bin + 20,
+        "192.0.2.2",
+        "b.test",
+        Kind::Recursive,
+    ));
+    s.record(entry(
+        base + 2 * bin + 30,
+        "192.0.2.1",
+        "b.test",
+        Kind::Recursive,
+    ));
+    s.flush();
+
+    let t = s.timeline_rows("192.0.2.1", base, bin, 100).unwrap();
+    let mut rows = t.rows.clone();
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            ("a.test".to_string(), 0, 2, 1, 0),
+            ("a.test".to_string(), 1, 3, 1, 0),
+            ("a.test".to_string(), 2, 1, 0, 0),
+            ("b.test".to_string(), 1, 1, 0, 1),
+            ("b.test".to_string(), 2, 1, 0, 0),
+        ]
+    );
+    assert_eq!(t.read, 8);
+    assert_eq!(t.covered_from_ms, None);
+    assert!(t.oldest_ms.is_some_and(|o| o <= base + 10));
+
+    let cut = s.timeline_rows("192.0.2.1", base, bin, 4).unwrap();
+    assert_eq!(cut.read, 4);
+    assert_eq!(
+        cut.covered_from_ms,
+        Some(base + bin + 30),
+        "the fourth newest row"
+    );
+    assert!(
+        s.timeline_rows("192.0.2.1", now + HOUR_MS, bin, 100)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+
+    let conn = store::open_read_only(s.path()).unwrap();
+    let plan: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", store::CLIENT_BINS_SQL))
+        .unwrap()
+        .query_map(
+            rusqlite::params!["192.0.2.1", base, 100, 1, bin, store::SLOW_US],
+            |r| r.get::<_, String>(3),
+        )
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|p| p.contains("queries_client") && p.contains("client=? AND id>?")),
+        "{plan:?}"
+    );
+}

@@ -55,6 +55,8 @@ use netronym_proto::net::Subnet;
 use netronym_stats::QueryLogConfig;
 use serde::{Deserialize, Serialize};
 
+/// The 15f registrable-domain approximation, shared with the traffic map and the device timeline.
+pub use engine::registrable;
 pub use engine::{AnomalyKind, Engine, EngineSettings, RawFinding, Relearned, Sensitivity};
 
 use crate::Pipeline;

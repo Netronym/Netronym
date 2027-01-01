@@ -165,7 +165,7 @@ async fn export_query_log(
         .into_response())
 }
 
-fn stats(s: &ApiState) -> ApiResult<Arc<Stats>> {
+pub(crate) fn stats(s: &ApiState) -> ApiResult<Arc<Stats>> {
     s.server()?.pipeline.stats().cloned().ok_or_else(|| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -286,6 +286,7 @@ async fn clear_stats(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<St
     netronym_server::audit::spawn_blocking(move || st.clear_stats())
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
+    s.visuals.clear();
     tracing::info!(user = %auth.0.username, "statistics cleared");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -398,6 +399,7 @@ async fn clear_query_log(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResul
     netronym_server::audit::spawn_blocking(move || st.clear_log())
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
+    s.visuals.clear();
     tracing::info!(user = %auth.0.username, "query log cleared");
     Ok(StatusCode::NO_CONTENT)
 }

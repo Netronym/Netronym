@@ -1,31 +1,5 @@
-import { createSocket } from "node:dgram";
 import { expect, test } from "@playwright/test";
-import { login } from "./helpers";
-
-/** A hand-built DNS query: id, RD, one question (name, A, IN). */
-function query(id: number, name: string): Buffer {
-  const labels = name.split(".").map((l) => Buffer.concat([Buffer.from([l.length]), Buffer.from(l)]));
-  const head = Buffer.from([id >> 8, id & 255, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
-  return Buffer.concat([head, ...labels, Buffer.from([0, 0, 1, 0, 1])]);
-}
-
-/** Sends the queries to the server's DNS port and waits for every reply. */
-async function ask(names: string[]): Promise<void> {
-  const socket = createSocket("udp4");
-  let left = names.length;
-  const done = new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${left} queries unanswered`)), 15_000);
-    socket.on("message", () => {
-      if (--left === 0) {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-  });
-  names.forEach((n, i) => socket.send(query(i + 1, n), 5399, "127.0.0.1"));
-  await done;
-  socket.close();
-}
+import { askDns, login } from "./helpers";
 
 test("unusual activity: a storm is found, explained, acknowledged, muted and relearned", async ({ page }) => {
   test.setTimeout(90_000);
@@ -34,7 +8,7 @@ test("unusual activity: a storm is found, explained, acknowledged, muted and rel
   if (second > 40) await page.waitForTimeout((62 - second) * 1000);
   // One name asked 40 times: the storm counts answers, and the dashboard's top list stays as
   // other tests expect it.
-  await ask(Array.from({ length: 40 }, () => "e2e-storm.invalid"));
+  await askDns(Array.from({ length: 40 }, () => "e2e-storm.invalid"));
 
   await login(page);
   const nav = page.getByRole("link", { name: /Unusual activity/ });

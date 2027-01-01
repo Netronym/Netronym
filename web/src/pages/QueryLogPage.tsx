@@ -50,6 +50,7 @@ export function QueryLogPage() {
   const [group, setGroup] = useState(params.get("group") ?? "");
   const [upstream, setUpstream] = useState(params.get("upstream") ?? "");
   const kind = params.get("kind");
+  const rcode = params.get("rcode");
   const protocol = params.get("protocol");
   const dnssec = params.get("dnssec");
   const node = params.get("node") ?? "";
@@ -67,6 +68,7 @@ export function QueryLogPage() {
     client: debouncedClient || undefined,
     group: debouncedGroup || undefined,
     kind: kind || undefined,
+    rcode: rcode || undefined,
     protocol: protocol || undefined,
     upstream: debouncedUpstream || undefined,
     dnssec: dnssec || undefined,

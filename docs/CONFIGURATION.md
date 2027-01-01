@@ -1785,6 +1785,65 @@ enabled = true
 retention_days = 90
 ```
 
+### Visuals
+
+The web UI's Visuals page (`/visuals`), a device's page (`/devices/<address or client name>`) and
+the wall display (`/wall`) read four endpoints. All are `GET`; the first three need Dashboard
+View and the last Logs View.
+
+| Endpoint | Parameters | Shows |
+| --- | --- | --- |
+| `/api/v1/stats/heatmap` | `scope` (`network`, `client`, `name`), `key` (a client's name or address, or a name), `days` (1 to 31, default 7), `node` | Queries and blocked queries per UTC hour. |
+| `/api/v1/stats/flow` | `span` (`hour`, `day`, `week`), `node` | Queries by client group, how they were answered, upstream and response code. |
+| `/api/v1/stats/traffic` | `span` (`hour`, `day`), `by` (`name`, `site`, `service`), `limit` (1 to 200, default 40), `node` | The busiest names, sites or services, with the blocked share. |
+| `/api/v1/querylog/timeline` | `client` (an address), `days` (1 to 7), `node` | What one device asked for, per domain and 15-minute (one day) or hourly bin: queries, blocked and slow ones (500 ms or more). |
+
+**Where the data comes from.** The heatmap, the flow and the traffic map come from the statistics
+(`[statistics]`, the hourly counters, plus the hour in progress; the last hour of the traffic map
+from the per-minute counters), so they work with the query log off and are counts, not samples.
+The flow is a joint counter of group, answer kind, upstream and response code kept with each
+hour; hours stored before it existed have no flow. The device timeline reads the query log
+(`[query_log] enabled`) on a connection of its own, at most the latest 200,000 queries of the
+device (`truncated` and `covered_from_ms` say when it was cut), and the oldest logged query is
+reported as `oldest_ms`. With statistics off these endpoints report `enabled: false` and no data;
+with the query log off the timeline reports `log_enabled: false`.
+
+**Approximations.**
+
+- The top lists kept per hour are cut at 1,000 entries, so a client or name missing from a long
+  list is unknown for that hour (shown blank, like hours with nothing recorded).
+- "Site" is the registrable-domain approximation used by unusual activity (the last two labels,
+  three under common second-level suffixes such as `co.uk`), not the public suffix list; the
+  timeline's domains use it too.
+- The service view matches the 500 busiest names against the blocked-services catalog (all
+  traffic, not only blocked); the rest is `other`.
+- For recursive resolution (no forwarders) the flow's upstream is the last authoritative server
+  asked; the web UI shows the eight busiest upstreams and folds the rest.
+- The heatmap is per UTC hour, placed in the browser's local days; in time zones offset by a
+  half hour it is off by 30 minutes.
+
+**Privacy.** With `anonymize_client_ip`, an address given as the heatmap `key` or the timeline
+`client` is anonymized before the lookup (the report says `anonymized: true` and the address
+actually read). Clients with `query_log = false` and ignored names are not in the data.
+
+**Caching.** Results of this node are kept briefly per parameters (heatmap 60 s, flow 10 s,
+traffic 15 s, timeline 30 s, at most 64 per endpoint) and dropped when the statistics or the
+query log are deleted.
+
+**Clusters.** `node=cluster` adds up the heatmap, flow and traffic map of all nodes; `node=NAME`
+asks one node. The timeline is read from one node's query log (`node=cluster` is refused), and
+the wall display's ticker follows the query log of the node serving the page.
+
+**Wall display.** `/wall?panels=map,flow,rhythm,kpi&every=20&layout=auto&node=&motion=`:
+`panels` chooses and orders the panels (default all four), `every` is the seconds per panel (5 to
+300, default 20), `layout=grid` (or `auto` on a screen of at least 1800 x 1000) shows them all at
+once, `node` picks a node or `cluster`, `motion=off` stops animation (the system's reduced-motion
+setting does too). Keys: Space pauses, Left and Right move, `f` goes full screen, Esc leaves. A
+ticker of the newest queries runs along the bottom for users with Logs View when the query log is
+on. Rotation and the ticker stop while the tab is hidden. The wall uses the normal login session
+(no token goes in the URL), and its polling keeps the session from idling out, so give a display
+its own user, with Dashboard View (and Logs View for the ticker).
+
 ## [audit]
 
 The change history: who changed what and when, with the difference. Every successful request

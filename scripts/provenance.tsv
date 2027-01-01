@@ -41,6 +41,7 @@ crates/netronym-api/src/routes/settings.rs	original
 crates/netronym-api/src/routes/stats.rs	original
 crates/netronym-api/src/routes/system.rs	original
 crates/netronym-api/src/routes/tools.rs	original
+crates/netronym-api/src/routes/visuals.rs	original
 crates/netronym-api/src/routes/zones.rs	original
 crates/netronym-api/src/streams/events.rs	original
 crates/netronym-api/src/streams/messages.rs	original
@@ -67,6 +68,7 @@ crates/netronym-api/tests/sso.rs	original
 crates/netronym-api/tests/stats.rs	original
 crates/netronym-api/tests/streams.rs	original
 crates/netronym-api/tests/support.rs	original
+crates/netronym-api/tests/visuals.rs	original
 crates/netronym-api/tests/zones.rs	original
 crates/netronym-client/src/address.rs	derived:technitium
 crates/netronym-client/src/client.rs	derived:technitium+telltale
@@ -321,6 +323,7 @@ crates/netronym-stats/src/lib.rs	original
 crates/netronym-stats/src/merge.rs	original
 crates/netronym-stats/src/store.rs	original
 crates/netronym-stats/src/tests.rs	original
+crates/netronym-stats/src/visuals.rs	original
 crates/netronym-zone/src/auth.rs	derived:technitium
 crates/netronym-zone/src/auth/catalog.rs	derived:technitium
 crates/netronym-zone/src/auth/catalog/tests.rs	original

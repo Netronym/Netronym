@@ -1,4 +1,5 @@
 import { Center, Loader } from "@mantine/core";
+import { lazy, Suspense, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router";
 import { useAuth } from "./auth";
 import { Layout } from "./components/Layout";
@@ -34,6 +35,25 @@ import { SessionsPage } from "./pages/admin/SessionsPage";
 import { ClusterPage } from "./pages/admin/ClusterPage";
 import { AuditPage } from "./pages/admin/AuditPage";
 
+// The visuals bring their own charts (Sankey, treemap, matrix): loaded when first opened.
+const VisualsPage = lazy(() => import("./pages/VisualsPage").then((m) => ({ default: m.VisualsPage })));
+const DevicePage = lazy(() => import("./pages/DevicePage").then((m) => ({ default: m.DevicePage })));
+const WallPage = lazy(() => import("./pages/WallPage").then((m) => ({ default: m.WallPage })));
+
+function Lazy({ children }: { children: ReactNode }) {
+  return (
+    <Suspense
+      fallback={
+        <Center h="50vh">
+          <Loader />
+        </Center>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
+
 /** Where a login goes back to: the page the user was sent away from. */
 function returnTo(state: unknown): string {
   const from = (state as { from?: string } | null)?.from;
@@ -68,8 +88,32 @@ export function App() {
   }
   return (
     <Routes>
+      <Route
+        path="wall"
+        element={
+          <Lazy>
+            <WallPage />
+          </Lazy>
+        }
+      />
       <Route element={<Layout />}>
         <Route index element={<DashboardPage />} />
+        <Route
+          path="visuals"
+          element={
+            <Lazy>
+              <VisualsPage />
+            </Lazy>
+          }
+        />
+        <Route
+          path="devices/:client"
+          element={
+            <Lazy>
+              <DevicePage />
+            </Lazy>
+          }
+        />
         <Route path="querylog" element={<QueryLogPage />} />
         <Route path="anomalies" element={<AnomaliesPage />} />
         <Route path="system" element={<SystemPage />} />

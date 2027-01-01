@@ -3,7 +3,7 @@ import { useDisclosure } from "@mantine/hooks";
 import {
   IconBan, IconBell, IconChecklist, IconHelpCircle, IconDashboard, IconDatabaseExport, IconDevices, IconListCheck, IconLogout, IconMoon, IconRoute,
   IconSearch, IconServer, IconSettings, IconShieldCheck, IconSitemap, IconSun, IconTerminal2, IconUser, IconUsersGroup,
-  IconAlertTriangle, IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork, IconHistory, IconActivityHeartbeat,
+  IconAlertTriangle, IconChartTreemap, IconDatabase, IconLock, IconUsers, IconKey, IconPlugConnected, IconTopologyStar3, IconListSearch, IconFileText, IconNetwork, IconHistory, IconActivityHeartbeat,
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -134,6 +134,7 @@ export function Layout() {
       <AppShell.Navbar p="xs">
         <ScrollArea>
           {link({ to: "/", label: t("Dashboard"), icon: IconDashboard })}
+          {can("dashboard") && link({ to: "/visuals", label: t("Visuals"), icon: IconChartTreemap })}
           {can("logs") && link({ to: "/querylog", label: t("Query log"), icon: IconListSearch })}
           {can("logs") && link({ to: "/anomalies", label: t("Unusual activity"), icon: IconAlertTriangle }, open)}
           {can("zones") && link({ to: "/zones", label: t("Zones"), icon: IconSitemap })}

@@ -115,6 +115,8 @@ pub struct ApiState {
     audit: Option<Arc<netronym_server::audit::AuditLog>>,
     /// The open live streams.
     pub(crate) streams: Arc<streams::Streams>,
+    /// Recent results of the visuals endpoints.
+    pub(crate) visuals: Arc<routes::visuals::VisualCache>,
 }
 
 /// The header `netronymd` names its operating system user in (accepted from its token only).
@@ -230,6 +232,7 @@ impl ApiState {
             tools: None,
             audit: None,
             streams: Arc::default(),
+            visuals: Arc::default(),
             cli_token_hash: write_cli_token(data_dir),
         })
     }
@@ -561,6 +564,7 @@ fn api_router() -> OpenApiRouter<Arc<ApiState>> {
         .merge(routes::settings::router())
         .merge(routes::tools::router())
         .merge(routes::stats::router())
+        .merge(routes::visuals::router())
         .merge(routes::cache::router())
         .merge(routes::system::router())
         .merge(routes::logs::router())

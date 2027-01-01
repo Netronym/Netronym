@@ -496,6 +496,11 @@ export function ClientsPage() {
                         {t("Queries")}
                       </Button>
                     )}
+                    {can("dashboard") && (
+                      <Button component={Link} to={`/devices/${encodeURIComponent(r.ip)}`} size="compact-xs" variant="subtle" aria-label={t("Show the activity of {{name}}", { name: r.ip })}>
+                        {t("Activity")}
+                      </Button>
+                    )}
                     {modify && !r.client && (
                       <Button size="compact-xs" variant="light" onClick={() => void edit(fromRuntime(r), true, undefined, suggestedFrom(r))}>
                         {t("Add as client")}

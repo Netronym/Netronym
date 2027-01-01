@@ -12,4 +12,5 @@ pub mod settings;
 pub mod stats;
 pub mod system;
 pub mod tools;
+pub mod visuals;
 pub mod zones;

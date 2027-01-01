@@ -54,6 +54,7 @@ Pi-hole installations.
 - **More:**
   - DHCP with DNS registration;
   - a query log (with a live view) and statistics;
+  - visuals: when the network, a device or a name is active (rhythm heatmap), where queries go (group → decision → upstream → response code), what the network is reaching (traffic map by name, site or service), one device's week by domain, and a full-screen wall display;
   - unusual activity per device: query rate spikes, heavy traffic to one domain, many new domains, regular phone-home, NXDOMAIN storms and random-looking names, learned per device, explained, with acknowledge, mute and notifications;
   - change history: who changed what, when, with the difference, for settings, filtering, zones and users;
   - operations: a watchdog that restarts a stuck server and keeps a dump, probes of every listener with certificate expiry warnings, and a support package for bug reports (`netronymd support-package`, or System → Support package);
