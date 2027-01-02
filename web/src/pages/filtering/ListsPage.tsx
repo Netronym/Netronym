@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Button, Group, Modal, NumberInput, Popover, SegmentedControl, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, Checkbox, Group, Modal, NumberInput, Popover, SegmentedControl, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useDisclosure } from "@mantine/hooks";
 import { IconHeartbeat, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
@@ -13,7 +13,8 @@ import { ListHealthModal } from "../../components/ListHealthModal";
 import { PreviewButton } from "../../components/PreviewButton";
 import { listLabel } from "../../components/FilterListPicker";
 import { ListCatalogPicker, addUrl, urlKey, type CatalogEntry } from "../../components/ListCatalogPicker";
-import { healthBadges, listUpdateBody, spanLabel } from "../../components/lists";
+import { ListInput } from "../../components/ListInput";
+import { healthBadges, listUpdateBody, mirrorsBody, spanLabel } from "../../components/lists";
 import { SuspectsCard } from "../../components/SuspectsCard";
 import { confirmDelete, showError, showSaved, when } from "../../components/util";
 
@@ -130,7 +131,7 @@ export function ListsPage() {
     refetchInterval: 30_000,
   });
   const form = useForm({
-    initialValues: { name: "", url: "", kind: "block" as "block" | "allow", mode: "enforce" as "enforce" | "trial", enabled: true, comment: "", stale: "" as number | "" },
+    initialValues: { name: "", url: "", kind: "block" as "block" | "allow", mode: "enforce" as "enforce" | "trial", enabled: true, comment: "", stale: "" as number | "", mirrors: [] as string[], useCatalog: true },
     validate: { url: (v) => (v.trim() ? null : t("Enter a URL or a file path")) },
   });
   const changed = () => {
@@ -147,6 +148,7 @@ export function ListsPage() {
     enabled: v.enabled,
     comment: v.comment.trim() || null,
     stale_after_days: v.stale === "" ? null : v.stale,
+    mirrors: mirrorsBody(v.mirrors, v.useCatalog),
   });
   const save = useMutation({
     mutationFn: async (v: typeof form.values) => {
@@ -164,7 +166,7 @@ export function ListsPage() {
   });
   const addFromCatalog = useMutation({
     mutationFn: ({ entry, trial }: { entry: CatalogEntry; trial: boolean }) =>
-      unwrap(api.POST("/filtering/lists", { body: { name: entry.name, url: addUrl(entry), kind: "block", mode: trial ? "trial" : "enforce", enabled: true, comment: null, stale_after_days: null } })),
+      unwrap(api.POST("/filtering/lists", { body: { name: entry.name, url: addUrl(entry), kind: "block", mode: trial ? "trial" : "enforce", enabled: true, comment: null, stale_after_days: null, mirrors: null } })),
     onSuccess: (l) => {
       changed();
       showSaved(l.error ? t("Saved, but the download failed: {{error}}", { error: l.error }) : t("Saved: {{n}} rules", { n: l.rule_lines.toLocaleString() }));
@@ -219,8 +221,8 @@ export function ListsPage() {
     setEditing(l);
     form.setValues(
       l
-        ? { name: l.name ?? "", url: l.url, kind: l.kind ?? "block", mode: l.mode ?? "enforce", enabled: l.enabled ?? true, comment: l.comment ?? "", stale: l.stale_after_days ?? "" }
-        : { name: "", url: "", kind: "block", mode: "enforce", enabled: true, comment: "", stale: "" },
+        ? { name: l.name ?? "", url: l.url, kind: l.kind ?? "block", mode: l.mode ?? "enforce", enabled: l.enabled ?? true, comment: l.comment ?? "", stale: l.stale_after_days ?? "", mirrors: l.mirrors ?? [], useCatalog: l.mirrors == null || l.mirrors.length > 0 }
+        : { name: "", url: "", kind: "block", mode: "enforce", enabled: true, comment: "", stale: "", mirrors: [], useCatalog: true },
     );
     open();
   };
@@ -323,6 +325,30 @@ export function ListsPage() {
                       onEnforce={modify ? () => enforce.mutate(l) : undefined}
                       previewEnforce={modify ? () => ({ op: "put_list", id: l.id, body: listUpdateBody(l, { mode: "enforce" }) }) : undefined}
                       enforcing={enforce.isPending && enforce.variables?.id === l.id} />}
+                  {l.served_from && (
+                    <Group gap={4} mt={2}>
+                      <Tooltip
+                        label={t("Since {{when}}; the list's own address failed: {{error}}", { when: when(l.served_since), error: l.url_error ?? "" })}
+                        multiline
+                        w={320}
+                      >
+                        <Badge color="blue" variant="light" data-testid="badge-mirror">
+                          {t("Mirror: {{host}}", { host: l.served_from })}
+                        </Badge>
+                      </Tooltip>
+                    </Group>
+                  )}
+                  {l.addresses.length > 0 && (
+                    <details data-testid={`addresses-${l.id}`}>
+                      <summary style={{ cursor: "pointer", fontSize: "var(--mantine-font-size-xs)" }}>{t("Addresses")}</summary>
+                      {l.addresses.map((a) => (
+                        <Text key={a.url} size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+                          {a.url} · {a.origin === "catalog" ? t("catalog") : t("mirror")}
+                          {a.in_use ? ` · ${t("in use")}` : ""}
+                        </Text>
+                      ))}
+                    </details>
+                  )}
                   {l.error && (
                     <Text size="xs" c="red">
                       {l.error}
@@ -437,6 +463,21 @@ export function ListsPage() {
               description={form.values.url.includes("********") ? t("Credentials and query are hidden; leave them as they are to keep them.") : undefined}
               {...form.getInputProps("url")}
             />
+            <ListInput
+              label={t("Mirrors (tried in order when the URL fails)")}
+              description={t("At most 4 http(s) addresses of the same list. Credentials and query are hidden like the URL's.")}
+              placeholder="https://mirror.example/list.txt"
+              value={form.values.mirrors}
+              onChange={(mirrors) => form.setFieldValue("mirrors", mirrors)}
+            />
+            {form.values.mirrors.length === 0 && (
+              <Checkbox
+                label={t("Use the catalog's other address")}
+                description={t("When the list is in the catalog, its other address is the mirror. Unticked: no mirror.")}
+                checked={form.values.useCatalog}
+                onChange={(e) => form.setFieldValue("useCatalog", e.currentTarget.checked)}
+              />
+            )}
             <SegmentedControl
               data={[
                 { value: "block", label: t("Block list") },

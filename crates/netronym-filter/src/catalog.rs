@@ -20,6 +20,10 @@ pub const MAX_INDEX_BYTES: usize = 64 << 10;
 pub const MAX_SOURCE_BYTES: usize = 4 << 20;
 /// The most sources an index may name.
 pub const MAX_SOURCES: usize = 16;
+/// The most mirror families an index may have.
+pub const MAX_MIRROR_FAMILIES: usize = 16;
+/// The most prefixes of one mirror family.
+pub const MAX_MIRROR_PREFIXES: usize = 32;
 /// The most entries of one source.
 pub const MAX_ENTRIES: usize = 10_000;
 /// The most rules of one service.
@@ -56,6 +60,87 @@ pub struct Index {
     pub version: u32,
     /// The sources; later ones override earlier ones.
     pub sources: Vec<IndexSource>,
+    /// Addresses that publish the same lists; see [`MirrorFamily`]. An invalid family is
+    /// dropped when the index is read.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_families"
+    )]
+    pub mirrors: Vec<MirrorFamily>,
+}
+
+/// The addresses one author publishes the same lists at: a list whose download address starts
+/// with one prefix can also be fetched from the others (the same path after the prefix).
+/// Adapted from TelltaleDNS's `primary` and `mirrors` split: a list on a primary spelling falls
+/// back to the mirrors only; a list on a mirror also falls back to the first primary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorFamily {
+    /// `^[a-z0-9][a-z0-9_-]{0,31}$`, unique in the index.
+    pub name: String,
+    /// The author's own address and its other spellings; the first is the one fetched as a
+    /// fallback.
+    pub primary: Vec<String>,
+    /// The author's mirrors, in the order they are tried.
+    pub mirrors: Vec<String>,
+}
+
+impl MirrorFamily {
+    /// Every prefix of the family: the primary ones, then the mirrors.
+    pub fn prefixes(&self) -> impl Iterator<Item = &String> {
+        self.primary.iter().chain(&self.mirrors)
+    }
+}
+
+/// Whether `p` can be the prefix of a mirror family: an `https://` address with a host and a
+/// path that ends in `/`, no credentials, query or fragment.
+pub fn valid_mirror_prefix(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    p.len() <= MAX_URL
+        && p.ends_with('/')
+        && !authority.is_empty()
+        && !authority.contains('@')
+        && !p.contains(['?', '#'])
+        && !p.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !path.trim_end_matches('/').contains("//")
+}
+
+/// Reads the `mirrors` of an index, keeping the valid families: at most
+/// [`MAX_MIRROR_FAMILIES`], each with a valid unique name, at least one primary prefix and one
+/// mirror, at most [`MAX_MIRROR_PREFIXES`] valid prefixes in all, none of them repeated or in an
+/// earlier family. Anything else is dropped, not fatal.
+fn lenient_families<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MirrorFamily>, D::Error> {
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<MirrorFamily> = Vec::new();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    for item in items {
+        let Ok(fam) = serde_json::from_value::<MirrorFamily>(item) else {
+            continue;
+        };
+        let fresh: BTreeSet<&String> = fam.prefixes().collect();
+        let total = fam.primary.len() + fam.mirrors.len();
+        if out.len() >= MAX_MIRROR_FAMILIES
+            || !valid_source_id(&fam.name)
+            || out.iter().any(|o| o.name == fam.name)
+            || fam.primary.is_empty()
+            || fam.mirrors.is_empty()
+            || total > MAX_MIRROR_PREFIXES
+            || fresh.len() != total
+            || !fam.prefixes().all(|p| valid_mirror_prefix(p))
+            || fam.prefixes().any(|p| used.contains(p))
+        {
+            continue;
+        }
+        used.extend(fam.prefixes().cloned());
+        out.push(fam);
+    }
+    Ok(out)
 }
 
 /// One source of an index.
@@ -241,6 +326,9 @@ pub struct ListCatalog {
     pub lists: Vec<CatalogList>,
     /// Entries that were invalid.
     pub skipped: usize,
+    /// The mirror families of the indexes (a later layer's family replaces one of the same
+    /// name; a prefix that an earlier family has is not used twice).
+    pub mirrors: Vec<MirrorFamily>,
 }
 
 /// A blockable service of the catalog.
@@ -282,7 +370,7 @@ fn valid_filter_key(k: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
 }
 
-fn valid_ident(k: &str) -> bool {
+pub(crate) fn valid_ident(k: &str) -> bool {
     (1..=64).contains(&k.len())
         && k.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
@@ -415,7 +503,15 @@ fn clean_filter(
 pub fn merge_lists(layers: &[(&Bundle, &BTreeSet<String>)]) -> Result<ListCatalog, String> {
     let mut by_key: BTreeMap<String, CatalogList> = BTreeMap::new();
     let mut skipped = 0;
+    let mut families: BTreeMap<String, MirrorFamily> = BTreeMap::new();
     for (bundle, local) in layers {
+        families.extend(
+            bundle
+                .index
+                .mirrors
+                .iter()
+                .map(|f| (f.name.clone(), f.clone())),
+        );
         for s in &bundle.index.sources {
             let Some(doc) = bundle.sources.get(&s.id) else {
                 continue;
@@ -445,7 +541,19 @@ pub fn merge_lists(layers: &[(&Bundle, &BTreeSet<String>)]) -> Result<ListCatalo
                 &b.key,
             ))
     });
-    Ok(ListCatalog { lists, skipped })
+    let mut used: BTreeSet<&str> = BTreeSet::new();
+    let mut mirrors = Vec::new();
+    for f in families.values() {
+        if f.prefixes().all(|p| !used.contains(p.as_str())) {
+            used.extend(f.prefixes().map(String::as_str));
+            mirrors.push(f.clone());
+        }
+    }
+    Ok(ListCatalog {
+        lists,
+        skipped,
+        mirrors,
+    })
 }
 
 /// The services of one `services.json` document.
@@ -560,6 +668,7 @@ fn empty_bundle(kind: CatalogKind) -> Bundle {
         index: Index {
             version: 1,
             sources: Vec::new(),
+            mirrors: Vec::new(),
         },
         sources: BTreeMap::new(),
     }
@@ -595,6 +704,7 @@ mod tests {
             commit: None,
             index: Index {
                 version: 1,
+                mirrors: Vec::new(),
                 sources: sources
                     .iter()
                     .map(|(id, _)| IndexSource {
@@ -660,6 +770,143 @@ mod tests {
                 .unwrap_err()
                 .contains("larger")
         );
+    }
+
+    fn families(value: Value) -> Vec<MirrorFamily> {
+        let text = json!({"version": 1, "sources": [{"id": "a", "name": "A", "url": "a"}], "mirrors": value});
+        Index::parse(text.to_string().as_bytes()).unwrap().mirrors
+    }
+
+    fn family(name: &str, primary: &[&str], mirrors: &[&str]) -> Value {
+        json!({"name": name, "primary": primary, "mirrors": mirrors})
+    }
+
+    #[test]
+    fn mirror_families_keep_the_valid_ones() {
+        let good = family("hg", &["https://a.test/x/"], &["https://b.test/y/"]);
+        assert_eq!(
+            families(json!([good.clone()])),
+            [MirrorFamily {
+                name: "hg".into(),
+                primary: vec!["https://a.test/x/".into()],
+                mirrors: vec!["https://b.test/y/".into()],
+            }]
+        );
+        let ok = "https://b.test/";
+        for (label, fam) in [
+            ("http", family("bad", &["http://a.test/"], &[ok])),
+            ("no slash", family("bad", &["https://a.test/x"], &[ok])),
+            ("query", family("bad", &["https://a.test/x/?q"], &[ok])),
+            ("fragment", family("bad", &["https://a.test/x/#f"], &[ok])),
+            ("userinfo", family("bad", &["https://u:p@a.test/x/"], &[ok])),
+            ("del", family("bad", &["https://a.test/\u{7f}/"], &[ok])),
+            ("c1", family("bad", &["https://a.test/\u{85}/"], &[ok])),
+            ("no mirror", family("bad", &["https://a.test/"], &[])),
+            ("no primary", family("bad", &[], &[ok])),
+            (
+                "repeated",
+                family("bad", &["https://a.test/"], &["https://a.test/"]),
+            ),
+            (
+                "taken",
+                family("bad", &["https://a.test/x/"], &["https://c.test/"]),
+            ),
+            (
+                "no name",
+                json!({"primary": ["https://a.test/"], "mirrors": [ok]}),
+            ),
+            ("bad name", family("Bad Name", &["https://a.test/"], &[ok])),
+            (
+                "old schema",
+                json!({"name": "old", "prefixes": ["https://a.test/", ok]}),
+            ),
+            (
+                "unknown key",
+                json!({"name": "x", "primary": ["https://a.test/"], "mirrors": [ok], "more": 1}),
+            ),
+            ("not an object", json!("hagezi")),
+        ] {
+            let got = families(json!([good.clone(), fam]));
+            assert_eq!(
+                got.len(),
+                1,
+                "{label}: an invalid family is dropped, not fatal"
+            );
+            assert_eq!(got[0].name, "hg");
+        }
+        let twice = families(json!([
+            good.clone(),
+            family("hg", &["https://c.test/"], &["https://d.test/"])
+        ]));
+        assert_eq!(twice.len(), 1);
+        assert!(families(json!("nope")).is_empty());
+        let many: Vec<Value> = (0..17)
+            .map(|i| {
+                family(
+                    &format!("f{i}"),
+                    &[&format!("https://a{i}.test/")],
+                    &[&format!("https://b{i}.test/")],
+                )
+            })
+            .collect();
+        assert_eq!(families(json!(many)).len(), MAX_MIRROR_FAMILIES);
+        let long: Vec<String> = (0..33).map(|i| format!("https://h{i}.test/")).collect();
+        assert!(
+            families(json!([{"name": "long", "primary": &long[..1], "mirrors": &long[1..]}]))
+                .is_empty()
+        );
+        let fits: Vec<String> = (0..32).map(|i| format!("https://h{i}.test/")).collect();
+        assert_eq!(
+            families(json!([{"name": "fits", "primary": &fits[..1], "mirrors": &fits[1..]}])).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_built_in_catalog_has_the_hagezi_mirror_family() {
+        let merged = merge_lists(&[(built_in(CatalogKind::Lists), &BTreeSet::new())]).unwrap();
+        let hagezi = merged.mirrors.iter().find(|f| f.name == "hagezi").unwrap();
+        assert_eq!(hagezi.primary.len(), 13);
+        assert_eq!(hagezi.mirrors.len(), 2);
+        assert!(
+            hagezi
+                .mirrors
+                .iter()
+                .any(|p| p.starts_with("https://gitlab.com/hagezi/"))
+        );
+        assert!(
+            hagezi
+                .mirrors
+                .iter()
+                .any(|p| p.starts_with("https://codeberg.org/hagezi/"))
+        );
+    }
+
+    #[test]
+    fn a_later_layer_replaces_a_family_and_prefixes_are_not_shared() {
+        let fam = |name: &str, a: &str, b: &str| MirrorFamily {
+            name: name.into(),
+            primary: vec![a.into()],
+            mirrors: vec![b.into()],
+        };
+        let doc = filters_doc(json!([filter("one")]));
+        let mut first = bundle(CatalogKind::Lists, &[("s", doc.clone())]);
+        first.index.mirrors = vec![fam("x", "https://a.test/", "https://b.test/")];
+        let mut second = bundle(CatalogKind::Lists, &[("s", doc)]);
+        second.index.mirrors = vec![
+            fam("x", "https://c.test/", "https://d.test/"),
+            fam("y", "https://b.test/", "https://e.test/"),
+            fam("z", "https://f.test/", "https://g.test/"),
+        ];
+        let none = BTreeSet::new();
+        let merged = merge_lists(&[(&first, &none), (&second, &none)]).unwrap();
+        let names: Vec<&str> = merged.mirrors.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["x", "y", "z"],
+            "x is replaced; y's b.test is free once x moved"
+        );
+        assert_eq!(merged.mirrors[0].primary[0], "https://c.test/");
     }
 
     #[test]

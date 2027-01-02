@@ -3,7 +3,10 @@
 //!
 //! Derived from AdGuard Home `internal/filtering/filter.go` and `internal/filtering/rulelist/*`
 //! (GPL-3.0), translated to Rust and modified, and, after AdGuard Home
-//! `internal/filtering/filter.go`, lists are logged by id rather than URL.
+//! `internal/filtering/filter.go`, lists are logged by id rather than URL. The fallback flow
+//! (another address only when the list's own fails, and the served-from state) is adapted from
+//! TelltaleDNS `crates/telltale-filter/src/fetch/mod.rs` (Apache-2.0 OR MIT, used under MIT, see
+//! NOTICE).
 //!
 //! ```toml
 //! [filtering]
@@ -31,6 +34,9 @@
 //! `Last-Modified`) for conditional requests, the times and the last error. A list that fails to
 //! refresh keeps its previous copy. `url` may also be a local file (relative to the
 //! configuration file), read on every refresh.
+//!
+//! When `url` fails, the list's `mirrors` (or, with `[filtering] catalog_mirrors`, the other
+//! address of its catalog entry) are tried; see [`mirrors`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,10 +45,12 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
+use netronym_client::ClientError;
 use netronym_client::http::{
     Download, HttpSettings, Validators, download, redact_url, redact_urls,
 };
-use netronym_filter::listfile::parse_list;
+use netronym_filter::catalog::ListCatalog;
+use netronym_filter::listfile::{ParsedList, parse_list};
 use netronym_filter::{
     Filtering, FilteringConfig, HostsTable, ListContent, ListKind, ListMode, PauseTable,
     PauseTarget, Pauses, PreviewList, PreviewSource,
@@ -53,6 +61,8 @@ use crate::events::{
     EventHub, EventKind, FilteringEvent, PauseCause, PauseEvent, ProtectionCause, ProtectionEvent,
     pause_events, pause_events_at,
 };
+
+pub mod mirrors;
 
 /// The `[filtering]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,6 +96,9 @@ pub struct FilteringSection {
     /// Answer iCloud Private Relay's names NXDOMAIN, so Apple devices use this server.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub block_icloud_private_relay: bool,
+    /// Lists that name no `mirrors` fall back to the other address of their catalog entry.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub catalog_mirrors: bool,
     #[serde(flatten)]
     pub config: FilteringConfig,
 }
@@ -114,6 +127,7 @@ impl Default for FilteringSection {
             lists: Vec::new(),
             block_firefox_doh: false,
             block_icloud_private_relay: false,
+            catalog_mirrors: true,
             config: FilteringConfig::default(),
         }
     }
@@ -175,6 +189,11 @@ pub struct FilterListConfig {
     /// Overrides `[filtering] stale_after_days` for this list; 0: never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_after_days: Option<u32>,
+    /// Other addresses of the list, tried in order when `url` fails (at most 4, `http(s)`;
+    /// credentials and query shown as `********`, like `url`). Absent: the other address of the
+    /// list's catalog entry, when there is one; `[]`: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrors: Option<Vec<String>>,
 }
 
 fn is_enforce(m: &ListMode) -> bool {
@@ -293,6 +312,38 @@ pub struct ListMeta {
     /// or a change of URL, kind or mode.
     #[serde(default)]
     pub loaded_since: u64,
+    /// The mirror the stored copy came from, while `url` does not give the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_from: Option<String>,
+    /// Unix seconds since the copy has come from a mirror; 0 when it comes from `url`.
+    #[serde(default)]
+    pub fallback_since: u64,
+    /// Why `url` did not give the list the last time a mirror answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_error: Option<String>,
+    /// Rule lines of the last copy from `url`: what a mirror's copy is compared with.
+    #[serde(default)]
+    pub url_rule_lines: usize,
+    /// When the stored copy says it was published (unix seconds), if its header does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<u64>,
+}
+
+/// Forgets the mirror a copy came from when `addresses` no longer has it (the validators and the
+/// date belong to that address). Whether it did.
+fn drop_stale_mirror(meta: &mut ListMeta, addresses: &[mirrors::Address]) -> bool {
+    let Some(from) = &meta.served_from else {
+        return false;
+    };
+    if addresses.iter().any(|a| a.url == *from) {
+        return false;
+    }
+    meta.served_from = None;
+    meta.fallback_since = 0;
+    meta.url_error = None;
+    meta.etag = None;
+    meta.last_modified = None;
+    true
 }
 
 /// The outcome of refreshing one list.
@@ -308,6 +359,31 @@ pub enum RefreshOutcome {
     Failed(String),
 }
 
+/// Where a [`ListStore`] finds the list catalog, for the other address of a catalog entry. The
+/// catalog service is set after the store exists.
+#[derive(Default)]
+pub struct CatalogLink(RwLock<Option<Arc<crate::catalog::CatalogService>>>);
+
+impl std::fmt::Debug for CatalogLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CatalogLink")
+    }
+}
+
+impl CatalogLink {
+    pub fn set(&self, catalog: Arc<crate::catalog::CatalogService>) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
+    }
+
+    /// The list catalog now in use (empty until a catalog service is set).
+    pub fn lists(&self) -> Arc<ListCatalog> {
+        match self.0.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(c) => c.lists(),
+            None => Arc::default(),
+        }
+    }
+}
+
 /// Keeps the copies of the filter lists.
 #[derive(Debug)]
 pub struct ListStore {
@@ -315,7 +391,27 @@ pub struct ListStore {
     lists: Vec<FilterListConfig>,
     interval: Option<Duration>,
     max_size: usize,
+    catalog_mirrors: bool,
+    catalog: Arc<CatalogLink>,
 }
+
+/// Why a fetch failed, and whether another address of the list could give it.
+struct FetchError {
+    text: String,
+    /// Not for a size limit, a local file or a write error: another address would not help.
+    elsewhere: bool,
+}
+
+impl FetchError {
+    fn here(text: impl Into<String>) -> FetchError {
+        FetchError {
+            text: text.into(),
+            elsewhere: false,
+        }
+    }
+}
+
+type Fetched = Option<(Vec<u8>, Validators)>;
 
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(3600);
 /// Lists downloaded at once.
@@ -350,6 +446,7 @@ impl ListStore {
                 return Err(format!("filter list id {} is out of range", l.id));
             }
             check_list_url(l)?;
+            mirrors::check_mirrors(l)?;
         }
         Ok(ListStore {
             dir: data_dir.join("filters"),
@@ -358,7 +455,20 @@ impl ListStore {
                 .then(|| Duration::from_secs(u64::from(section.update_interval_hours) * 3600)),
             max_size: usize::try_from(section.max_list_size_mb.saturating_mul(1 << 20))
                 .unwrap_or(usize::MAX),
+            catalog_mirrors: section.catalog_mirrors,
+            catalog: Arc::default(),
         })
+    }
+
+    /// Looks up catalog mirrors through `link`.
+    pub fn with_catalog(mut self, link: Arc<CatalogLink>) -> ListStore {
+        self.catalog = link;
+        self
+    }
+
+    /// The addresses list `l` is fetched from after its `url`.
+    pub fn addresses(&self, l: &FilterListConfig) -> Vec<mirrors::Address> {
+        mirrors::addresses(l, &self.catalog.lists(), self.catalog_mirrors)
     }
 
     /// The configured lists.
@@ -385,7 +495,25 @@ impl ListStore {
         let text = std::fs::read_to_string(self.meta_path(id)).ok()?;
         let mut meta: ListMeta = serde_json::from_str(&text).ok()?;
         meta.error = meta.error.map(|e| redact_urls(&e));
+        meta.url_error = meta.url_error.map(|e| redact_urls(&e));
         Some(meta)
+    }
+
+    /// After a change of the lists or the catalog: a list whose copy came from an address it no
+    /// longer has goes back to its own address at the next round. Whether any did.
+    pub fn drop_stale_mirrors(&self) -> bool {
+        let mut any = false;
+        for l in &self.lists {
+            let Some(mut meta) = self.meta(l.id).filter(|m| m.source == l.url) else {
+                continue;
+            };
+            if drop_stale_mirror(&mut meta, &self.addresses(l)) {
+                meta.checked = 0;
+                self.save_meta(l.id, &meta);
+                any = true;
+            }
+        }
+        any
     }
 
     /// Notes that list `l`'s rules came into use now (it was enabled, or its URL, kind or mode
@@ -486,27 +614,30 @@ impl ListStore {
         url: &str,
         validators: &Validators,
         http: &HttpSettings,
-    ) -> Result<Option<(Vec<u8>, Validators)>, String> {
+    ) -> Result<Fetched, FetchError> {
         if is_remote(url) {
             match download(url, validators, http).await {
                 Ok(Download::NotModified) => Ok(None),
                 Ok(Download::Body { body, validators }) => Ok(Some((body, validators))),
-                Err(e) => Err(redact_urls(&e.to_string())),
+                Err(e) => Err(FetchError {
+                    elsewhere: !matches!(e, ClientError::BodyTooLarge { .. }),
+                    text: redact_urls(&e.to_string()),
+                }),
             }
         } else {
             let path = url.strip_prefix("file://").unwrap_or(url).to_string();
             let max_size = self.max_size;
             tokio::task::spawn_blocking(move || match std::fs::metadata(&path) {
                 Ok(m) if m.len() as usize > max_size => {
-                    Err(format!("{path} exceeds {max_size} bytes"))
+                    Err(FetchError::here(format!("{path} exceeds {max_size} bytes")))
                 }
                 Ok(_) => std::fs::read(&path)
                     .map(|b| Some((b, Validators::default())))
-                    .map_err(|e| format!("{path}: {e}")),
-                Err(e) => Err(format!("{path}: {e}")),
+                    .map_err(|e| FetchError::here(format!("{path}: {e}"))),
+                Err(e) => Err(FetchError::here(format!("{path}: {e}"))),
             })
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| FetchError::here(e.to_string()))?
         }
     }
 
@@ -524,7 +655,8 @@ impl ListStore {
     ) -> Result<String, String> {
         let (body, _) = self
             .fetch_body(&l.url, &Validators::default(), http)
-            .await?
+            .await
+            .map_err(|e| e.text)?
             .ok_or_else(|| "the server sent no content".to_string())?;
         tokio::task::spawn_blocking(move || {
             parse_list(&body).map(|p| p.text).map_err(|e| e.to_string())
@@ -547,19 +679,28 @@ impl ListStore {
                 ..Default::default()
             });
         let have_copy = self.text_path(l.id).exists();
+        let addresses = self.addresses(l);
+        let stale_mirror = drop_stale_mirror(&mut meta, &addresses);
         let elapsed = now_secs().saturating_sub(meta.checked);
         let due = force
+            || stale_mirror
             || match (have_copy, &meta.error) {
                 (false, None) => true,
                 // After a failure, retry hourly (sooner than a long interval).
                 (_, Some(_)) => elapsed >= RETRY_AFTER_FAILURE.as_secs(),
-                (true, None) => self.interval.is_some_and(|iv| elapsed >= iv.as_secs()),
+                // Served by a mirror: look hourly whether the list's own address is back.
+                (true, None) if meta.served_from.is_some() => {
+                    elapsed >= RETRY_AFTER_FAILURE.as_secs()
+                }
+                (true, None) => {
+                    meta.checked == 0 || self.interval.is_some_and(|iv| elapsed >= iv.as_secs())
+                }
             };
         if !due {
             return RefreshOutcome::Skipped;
         }
         meta.checked = now_secs();
-        let validators = if have_copy {
+        let stored = if have_copy {
             Validators {
                 etag: meta.etag.clone(),
                 last_modified: meta.last_modified.clone(),
@@ -567,41 +708,24 @@ impl ListStore {
         } else {
             Validators::default()
         };
-        let fetched = self.fetch_body(&l.url, &validators, http).await;
-        let outcome = match fetched {
-            Ok(None) => RefreshOutcome::Unchanged,
-            Ok(Some((body, validators))) => match parse_list(&body) {
-                Err(e) => RefreshOutcome::Failed(e.to_string()),
-                Ok(parsed)
-                    if have_copy
-                        && parsed.checksum == meta.checksum
-                        && parsed.rule_lines == meta.rule_lines =>
-                {
-                    meta.etag = validators.etag;
-                    meta.last_modified = validators.last_modified;
-                    RefreshOutcome::Unchanged
-                }
-                Ok(parsed) => {
-                    match self.write_atomic(&self.text_path(l.id), parsed.text.as_bytes()) {
-                        Err(e) => RefreshOutcome::Failed(format!("saving: {e}")),
-                        Ok(()) => {
-                            meta.etag = validators.etag;
-                            meta.last_modified = validators.last_modified;
-                            meta.updated = meta.checked;
-                            if meta.loaded_since == 0 {
-                                meta.loaded_since = meta.checked;
-                            }
-                            meta.rule_lines = parsed.rule_lines;
-                            meta.title = parsed.title;
-                            meta.checksum = parsed.checksum;
-                            RefreshOutcome::Updated {
-                                rule_lines: parsed.rule_lines,
-                            }
-                        }
-                    }
-                }
-            },
-            Err(e) => RefreshOutcome::Failed(e),
+        // The stored validators belong to the address the copy came from.
+        let own = if meta.served_from.is_none() {
+            stored.clone()
+        } else {
+            Validators::default()
+        };
+        let outcome = match self
+            .try_url(l, &mut meta, &own, have_copy, !addresses.is_empty(), http)
+            .await
+        {
+            Ok(done) => done,
+            Err(url_error) if addresses.is_empty() => RefreshOutcome::Failed(url_error),
+            Err(url_error) => {
+                self.try_mirrors(
+                    l, &mut meta, &addresses, &stored, &url_error, have_copy, force, http,
+                )
+                .await
+            }
         };
         meta.error = match &outcome {
             RefreshOutcome::Failed(e) => Some(e.clone()),
@@ -609,6 +733,173 @@ impl ListStore {
         };
         self.save_meta(l.id, &meta);
         outcome
+    }
+
+    /// Fetches `l.url`. `Err` carries why it gave no list, when another address may: a fetch
+    /// error worth a retry elsewhere, a body that is no list, or (with `others`) one without rules.
+    async fn try_url(
+        &self,
+        l: &FilterListConfig,
+        meta: &mut ListMeta,
+        validators: &Validators,
+        have_copy: bool,
+        others: bool,
+        http: &HttpSettings,
+    ) -> Result<RefreshOutcome, String> {
+        let (body, fetched) = match self.fetch_body(&l.url, validators, http).await {
+            Ok(None) => {
+                self.back_on_url(l, meta);
+                return Ok(RefreshOutcome::Unchanged);
+            }
+            Ok(Some(got)) => got,
+            Err(e) if e.elsewhere => return Err(e.text),
+            Err(e) => return Ok(RefreshOutcome::Failed(e.text)),
+        };
+        let parsed = match parse_list(&body) {
+            Ok(p) => p,
+            Err(e) if others => return Err(e.to_string()),
+            Err(e) => return Ok(RefreshOutcome::Failed(e.to_string())),
+        };
+        if others && parsed.rule_lines == 0 {
+            return Err("the list has no rules".into());
+        }
+        let published = mirrors::publication(&body, now_secs());
+        self.back_on_url(l, meta);
+        meta.url_rule_lines = parsed.rule_lines;
+        Ok(self.store_copy(l, meta, parsed, fetched, published, have_copy))
+    }
+
+    /// The list comes from its own address again.
+    fn back_on_url(&self, l: &FilterListConfig, meta: &mut ListMeta) {
+        if let Some(from) = meta.served_from.take() {
+            tracing::info!(
+                list = l.id,
+                from = mirrors::host_of(&from),
+                "filter list is back on its own address"
+            );
+        }
+        meta.fallback_since = 0;
+        meta.url_error = None;
+    }
+
+    /// Tries the other addresses in order until one gives a copy that passes the checks.
+    #[allow(clippy::too_many_arguments)]
+    async fn try_mirrors(
+        &self,
+        l: &FilterListConfig,
+        meta: &mut ListMeta,
+        addresses: &[mirrors::Address],
+        stored: &Validators,
+        url_error: &str,
+        have_copy: bool,
+        force: bool,
+        http: &HttpSettings,
+    ) -> RefreshOutcome {
+        let mut failures = vec![url_error.to_owned()];
+        for a in addresses {
+            let host = mirrors::host_of(&a.url);
+            let validators = if have_copy && meta.served_from.as_deref() == Some(a.url.as_str()) {
+                stored.clone()
+            } else {
+                Validators::default()
+            };
+            let (body, fetched) = match self.fetch_body(&a.url, &validators, http).await {
+                Ok(None) => {
+                    self.on_mirror(l, meta, a, url_error);
+                    return RefreshOutcome::Unchanged;
+                }
+                Ok(Some(got)) => got,
+                Err(e) => {
+                    failures.push(format!("mirror {host}: {}", e.text));
+                    continue;
+                }
+            };
+            let parsed = match parse_list(&body) {
+                Ok(p) if p.rule_lines > 0 => p,
+                Ok(_) => {
+                    failures.push(format!("mirror {host}: the list has no rules"));
+                    continue;
+                }
+                Err(e) => {
+                    failures.push(format!("mirror {host}: {e}"));
+                    continue;
+                }
+            };
+            if a.origin.derived()
+                && let Err(why) = mirrors::plain_block_only(&parsed.text)
+            {
+                failures.push(format!("mirror {host}: {why}"));
+                continue;
+            }
+            let published = mirrors::publication(&body, now_secs());
+            if let mirrors::Judged::KeepStored(why) =
+                mirrors::judge(parsed.rule_lines, published, meta, have_copy, force)
+            {
+                failures.push(format!("mirror {host}: {why}"));
+                continue;
+            }
+            self.on_mirror(l, meta, a, url_error);
+            return self.store_copy(l, meta, parsed, fetched, published, have_copy);
+        }
+        RefreshOutcome::Failed(failures.join("; "))
+    }
+
+    /// The stored copy now comes from mirror `a`.
+    fn on_mirror(
+        &self,
+        l: &FilterListConfig,
+        meta: &mut ListMeta,
+        a: &mirrors::Address,
+        url_error: &str,
+    ) {
+        if meta.served_from.as_deref() != Some(a.url.as_str()) {
+            tracing::info!(
+                list = l.id,
+                from = mirrors::host_of(&a.url),
+                "filter list copy taken from a mirror"
+            );
+        }
+        if meta.fallback_since == 0 {
+            meta.fallback_since = meta.checked;
+        }
+        meta.served_from = Some(a.url.clone());
+        meta.url_error = Some(redact_urls(url_error));
+    }
+
+    /// Stores `parsed` as the copy of `l` (or notes that it is the one stored).
+    fn store_copy(
+        &self,
+        l: &FilterListConfig,
+        meta: &mut ListMeta,
+        parsed: ParsedList,
+        validators: Validators,
+        published: Option<u64>,
+        have_copy: bool,
+    ) -> RefreshOutcome {
+        if have_copy && parsed.checksum == meta.checksum && parsed.rule_lines == meta.rule_lines {
+            meta.etag = validators.etag;
+            meta.last_modified = validators.last_modified;
+            meta.published = published;
+            return RefreshOutcome::Unchanged;
+        }
+        match self.write_atomic(&self.text_path(l.id), parsed.text.as_bytes()) {
+            Err(e) => RefreshOutcome::Failed(format!("saving: {e}")),
+            Ok(()) => {
+                meta.etag = validators.etag;
+                meta.last_modified = validators.last_modified;
+                meta.updated = meta.checked;
+                if meta.loaded_since == 0 {
+                    meta.loaded_since = meta.checked;
+                }
+                meta.rule_lines = parsed.rule_lines;
+                meta.title = parsed.title;
+                meta.checksum = parsed.checksum;
+                meta.published = published;
+                RefreshOutcome::Updated {
+                    rule_lines: parsed.rule_lines,
+                }
+            }
+        }
     }
 }
 
@@ -837,12 +1128,15 @@ fn with_revision(k: EventKind, revision: u64) -> EventKind {
     }
 }
 
-/// What the compiled lists depend on: the section without the staleness thresholds.
+/// What the compiled lists depend on: the section without the staleness thresholds and the
+/// mirrors.
 fn build_inputs(s: &FilteringSection) -> FilteringSection {
     let mut s = s.clone();
     s.stale_after_days = 0;
+    s.catalog_mirrors = true;
     for l in &mut s.lists {
         l.stale_after_days = None;
+        l.mirrors = None;
     }
     s
 }
@@ -868,6 +1162,8 @@ pub struct FilterService {
     preview: Arc<PreviewState>,
     /// Changes on every filtering change of this node; see [`FilterService::revision`].
     revision: AtomicU64,
+    /// Where the list stores find the list catalog (for mirrors).
+    catalog: Arc<CatalogLink>,
     events: OnceLock<Arc<EventHub>>,
     /// Wakes the pause expiry watcher when a pause changed.
     pause_changed: Arc<tokio::sync::Notify>,
@@ -911,7 +1207,8 @@ impl FilterService {
         section: FilteringSection,
         server_domain: netronym_proto::Name,
     ) -> Result<FilterService, String> {
-        let store = ListStore::new(data_dir, &section)?;
+        let catalog = Arc::new(CatalogLink::default());
+        let store = ListStore::new(data_dir, &section)?.with_catalog(catalog.clone());
         validate_upstreams(&section.config)?;
         let pauses = Arc::new(PauseTable::new(load_pauses(data_dir)));
         let current = RwLock::new(Arc::new(
@@ -929,9 +1226,15 @@ impl FilterService {
             trial: Arc::new(crate::trial::TrialTracker::new(netronym_stats::now_ms())),
             preview: Arc::new(PreviewState::default()),
             revision: AtomicU64::new(netronym_stats::now_ms() as u64),
+            catalog,
             events: OnceLock::new(),
             pause_changed: Arc::new(tokio::sync::Notify::new()),
         })
+    }
+
+    /// The catalog whose list entries give lists their other addresses.
+    pub fn set_catalog(&self, catalog: Arc<crate::catalog::CatalogService>) {
+        self.catalog.set(catalog);
     }
 
     /// Where filtering changes are announced.
@@ -1129,14 +1432,19 @@ impl FilterService {
         if build_inputs(&old.0) == build_inputs(&section) {
             // Only the staleness thresholds changed: the compiled lists stay.
             let _one = self.rebuilding.lock().unwrap_or_else(|e| e.into_inner());
-            let store = ListStore::new(&self.data_dir, &section)?;
+            let store =
+                ListStore::new(&self.data_dir, &section)?.with_catalog(self.catalog.clone());
+            let stale = store.drop_stale_mirrors();
             let mut config = self.config.write().unwrap_or_else(|e| e.into_inner());
             *config = Arc::new((section, store));
             drop(config);
+            if stale {
+                self.wake.notify_one();
+            }
             self.announce_change(was_on);
             return Ok(true);
         }
-        let store = ListStore::new(&self.data_dir, &section)?;
+        let store = ListStore::new(&self.data_dir, &section)?.with_catalog(self.catalog.clone());
         validate_upstreams(&section.config)?;
         let config = Arc::new((section, store));
         let f = build_off_thread(&config)?.with_pauses(self.pauses.clone());
@@ -1153,6 +1461,7 @@ impl FilterService {
         let old_lists = old_config.0.lists.clone();
         self.trial.config_changed(&old_lists, &new_lists);
         let store = self.store();
+        store.drop_stale_mirrors();
         for l in new_lists.iter().filter(|l| l.enabled) {
             let was_active = old_lists.iter().any(|o| {
                 o.id == l.id && o.enabled && o.url == l.url && o.kind == l.kind && o.mode == l.mode

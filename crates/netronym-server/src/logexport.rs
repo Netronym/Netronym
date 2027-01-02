@@ -22,7 +22,8 @@
 //! facility = "local6"
 //! ```
 //!
-//! Each entry: `{"time", "client", "client_name", "group", "protocol", "qname", "qtype",
+//! Each entry: `{"time", "client", "client_name", "persistent", "dns_client_id", "group",
+//! "protocol", "qname", "qtype",
 //! "rcode", "outcome", "reason", "rule", "list", "service", "answer", "elapsed_ms"}` (absent
 //! values left out). Queries kept out of the query log (by policy or `ignored`) are not exported.
 
@@ -190,6 +191,10 @@ struct Record<'a> {
     client: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    persistent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dns_client_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     group: Option<&'a str>,
     protocol: &'a str,
@@ -222,6 +227,8 @@ fn to_json(e: &Entry) -> String {
         time,
         client: e.client.to_string(),
         client_name: e.client_name.as_deref(),
+        persistent: e.persistent,
+        dns_client_id: e.dns_client_id.as_deref(),
         group: e.group.as_deref(),
         protocol: &e.protocol,
         qname: &e.qname,
@@ -893,6 +900,8 @@ mod tests {
             time_ms: 1_700_000_000_000,
             client: "192.0.2.1".parse().unwrap(),
             client_name: Some("Tablet".into()),
+            persistent: false,
+            dns_client_id: None,
             group: None,
             client_id: None,
             group_id: None,

@@ -42,9 +42,12 @@ fn ago(secs: u64) -> String {
 
 pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
-    let store = ListStore::new(&config.data_dir, &config.filtering)?;
-    // So `services` and `check` see the downloaded catalog.
-    crate::catalog::CatalogService::new(&config.data_dir, &config.catalog).install_services();
+    // So `services` and `check` see the downloaded catalog, and lists their catalog mirrors.
+    let catalog = crate::catalog::CatalogService::new(&config.data_dir, &config.catalog);
+    catalog.install_services();
+    let link = Arc::new(crate::filterlists::CatalogLink::default());
+    link.set(catalog);
+    let store = ListStore::new(&config.data_dir, &config.filtering)?.with_catalog(link);
     match args.first().map(String::as_str) {
         Some("lists") => {
             if store.lists().is_empty() {
@@ -78,6 +81,18 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
                 .map_err(io)?;
                 if let Some(e) = &meta.error {
                     writeln!(out, "     last refresh failed: {e}").map_err(io)?;
+                }
+                if let Some(from) = &meta.served_from {
+                    writeln!(
+                        out,
+                        "     copy from mirror {} since {} ({})",
+                        crate::filterlists::mirrors::host_of(from),
+                        ago(meta.fallback_since),
+                        meta.url_error
+                            .as_deref()
+                            .unwrap_or("the list's own address failed")
+                    )
+                    .map_err(io)?;
                 }
             }
             Ok(())
@@ -127,11 +142,17 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
         Some("check") => check(config, &store, &args[1..], out),
         Some("services") => {
             let filter = args.get(1).map(|s| s.to_lowercase());
-            for s in netronym_filter::services::catalog().values() {
+            let services = netronym_filter::services::with_custom(
+                &netronym_filter::services::catalog(),
+                &config.filtering.config.services,
+            )?;
+            for s in services.values() {
                 if filter.as_ref().is_none_or(|f| {
                     s.id.contains(f.as_str()) || s.name.to_lowercase().contains(f.as_str())
                 }) {
-                    writeln!(out, "{:<24} {:<28} {}", s.id, s.name, s.group).map_err(io)?;
+                    let marker = s.custom.map_or("", |k| k.as_str());
+                    writeln!(out, "{:<24} {:<28} {:<16} {marker}", s.id, s.name, s.group)
+                        .map_err(io)?;
                 }
             }
             Ok(())

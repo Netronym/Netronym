@@ -362,3 +362,36 @@ fn merge_top_sums_nodes() {
     );
     assert_eq!(m, [rc("||a^", 6), rc("||b^", 5)]);
 }
+
+#[test]
+fn a_copy_from_a_mirror_shows_in_the_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = section("");
+    let store = ListStore::new(dir.path(), &s).unwrap();
+    std::fs::create_dir_all(dir.path().join("filters")).unwrap();
+    let m = ListMeta {
+        source: "https://lists.example/1.txt".into(),
+        served_from: Some("https://user:pw@mirror.example:8443/x/1.txt?key=SECRET".into()),
+        fallback_since: NOW as u64 / 1000 - DAY,
+        url_error: Some("[lists.example] returned HTTP status 500".into()),
+        ..Default::default()
+    };
+    std::fs::write(
+        dir.path().join("filters/1.json"),
+        serde_json::to_vec(&m).unwrap(),
+    )
+    .unwrap();
+    let h = compute(&s, &store, &filter(), &hits(&[], None), true, 7, NOW);
+    let one = &h.lists[0];
+    assert_eq!(one.served_from.as_deref(), Some("mirror.example:8443"));
+    assert_eq!(
+        one.served_since.map(|t| t.as_second()),
+        Some(NOW / 1000 - DAY as i64)
+    );
+    assert!(one.url_error.as_deref().unwrap().contains("500"));
+    let two = &h.lists[1];
+    assert_eq!(
+        (&two.served_from, &two.served_since, &two.url_error),
+        (&None, &None, &None)
+    );
+}

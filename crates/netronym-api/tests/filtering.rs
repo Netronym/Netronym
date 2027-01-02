@@ -250,6 +250,211 @@ async fn list_urls_are_shown_without_their_secrets() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn list_mirrors_round_trip_and_are_checked() {
+    let e = Env::new(CONFIG).await;
+    let own = "http://127.0.0.1:9/own.txt";
+    let secret = "http://u:pw@127.0.0.1:9/m1.txt?key=K";
+    let shown = "http://********@127.0.0.1:9/m1.txt?********";
+    let mirrors = json!([secret, "http://127.0.0.1:9/m2.txt"]);
+
+    let (status, list) = e
+        .call(
+            "POST",
+            "/filtering/lists",
+            Some(json!({"url": own, "enabled": false, "mirrors": mirrors})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{list}");
+    assert_eq!(list["mirrors"], json!([shown, "http://127.0.0.1:9/m2.txt"]));
+    assert_eq!(
+        list["addresses"],
+        json!([
+            {"url": shown, "origin": "config", "in_use": false},
+            {"url": "http://127.0.0.1:9/m2.txt", "origin": "config", "in_use": false},
+        ])
+    );
+    assert!(
+        e.file().contains(&format!("mirrors = [\"{secret}\"")),
+        "{}",
+        e.file()
+    );
+    assert!(list.get("served_from").is_none());
+
+    // The redacted mirror comes back unchanged (by position): the secrets stay.
+    let (status, body) = e
+        .call(
+            "PUT",
+            "/filtering/lists/2",
+            Some(json!({"url": own, "enabled": false, "mirrors": [shown]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mirrors"], json!([shown]));
+    assert!(e.file().contains(secret), "{}", e.file());
+    // A mirror that hides secrets where there were none, or a new list's, is refused.
+    let (status, _) = e
+        .call(
+            "PUT",
+            "/filtering/lists/2",
+            Some(json!({"url": own, "enabled": false, "mirrors": [shown, shown]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = e
+        .call(
+            "POST",
+            "/filtering/lists",
+            Some(json!({"url": "http://127.0.0.1:9/x.txt", "mirrors": [shown]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Validation.
+    for (mirrors, word) in [
+        (json!(["ftp://x.test/l"]), "http(s)"),
+        (json!([own]), "own URL"),
+        (json!(["http://a.test/", "http://a.test/"]), "twice"),
+        (
+            json!([
+                "http://1.test/",
+                "http://2.test/",
+                "http://3.test/",
+                "http://4.test/",
+                "http://5.test/"
+            ]),
+            "at most 4",
+        ),
+    ] {
+        let (status, body) = e
+            .call(
+                "PUT",
+                "/filtering/lists/2",
+                Some(json!({"url": own, "enabled": false, "mirrors": mirrors})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{mirrors}: {body}");
+        assert!(
+            body["error"]["message"].as_str().unwrap().contains(word),
+            "{body}"
+        );
+    }
+
+    // `[]` keeps the key (no catalog mirrors); leaving it out removes it.
+    let (_, body) = e
+        .call(
+            "PUT",
+            "/filtering/lists/2",
+            Some(json!({"url": own, "enabled": false, "mirrors": []})),
+        )
+        .await;
+    assert_eq!(
+        (body["mirrors"].clone(), body["addresses"].clone()),
+        (json!([]), json!([]))
+    );
+    assert!(e.file().contains("mirrors = []"), "{}", e.file());
+    let (_, body) = e
+        .call(
+            "PUT",
+            "/filtering/lists/2",
+            Some(json!({"url": own, "enabled": false})),
+        )
+        .await;
+    assert!(body.get("mirrors").is_none(), "{body}");
+    assert!(!e.file().contains("mirrors"), "{}", e.file());
+
+    // `catalog_mirrors`.
+    let (_, status) = e.call("GET", "/filtering", None).await;
+    assert_eq!(status["catalog_mirrors"], true);
+    let (code, status) = e
+        .call(
+            "PATCH",
+            "/filtering",
+            Some(json!({"catalog_mirrors": false})),
+        )
+        .await;
+    assert_eq!(
+        (code, status["catalog_mirrors"].clone()),
+        (StatusCode::OK, json!(false))
+    );
+    assert!(e.file().contains("catalog_mirrors = false"), "{}", e.file());
+    e.call(
+        "PATCH",
+        "/filtering",
+        Some(json!({"catalog_mirrors": true})),
+    )
+    .await;
+    assert!(!e.file().contains("catalog_mirrors"), "{}", e.file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_served_from_a_mirror_shows_in_the_list_the_health_and_the_messages() {
+    let e = Env::new(CONFIG).await;
+    let mirror = "http://u:pw@mirror.test:8443/m.txt?key=K";
+    let (status, list) = e
+        .call(
+            "POST",
+            "/filtering/lists",
+            Some(json!({"url": "http://127.0.0.1:9/own.txt", "mirrors": [mirror]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{list}");
+    // What a refresh that took the mirror's copy leaves behind.
+    let path = e.data_dir.join("filters/2.json");
+    let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    meta["error"] = Value::Null;
+    meta["served_from"] = json!(mirror);
+    meta["fallback_since"] = json!(1_767_225_600);
+    meta["url_error"] = json!("[127.0.0.1:9] returned HTTP status 500");
+    std::fs::write(&path, meta.to_string()).unwrap();
+
+    let (_, one) = e.call("GET", "/filtering/lists/2", None).await;
+    assert_eq!(one["served_from"], "mirror.test:8443", "{one}");
+    assert_eq!(one["served_since"], "2026-01-01T00:00:00Z");
+    assert!(one["url_error"].as_str().unwrap().contains("500"));
+    assert_eq!(one["addresses"][0]["in_use"], true);
+    assert!(
+        !one.to_string().contains("pw@") && !one.to_string().contains("key=K"),
+        "{one}"
+    );
+
+    let (_, health) = e.call("GET", "/filtering/lists/health", None).await;
+    let h = health["lists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["list_id"] == 2)
+        .unwrap();
+    assert_eq!(h["served_from"], "mirror.test:8443", "{health}");
+
+    let (_, messages) = e.call("GET", "/messages", None).await;
+    let m = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["code"] == "filter_list_on_mirror")
+        .unwrap_or_else(|| panic!("{messages}"));
+    assert_eq!(m["level"], "info");
+    assert_eq!(
+        m["link"], "/filtering/lists",
+        "a list on a mirror is not a failure"
+    );
+    let text = m["text"].as_str().unwrap();
+    assert!(
+        text.contains("mirror.test:8443") && text.contains("2026-01-01") && text.contains("500"),
+        "{text}"
+    );
+    assert!(!text.contains("pw") && !text.contains("key=K"), "{text}");
+    assert!(
+        messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["code"] != "filter_list_failed"),
+        "a list on a mirror is not a failure: {messages}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lists_groups_clients_and_check() {
     let e = Env::new(CONFIG).await;
 
@@ -495,6 +700,128 @@ async fn lists_groups_clients_and_check() {
         .unwrap();
     assert_eq!(yt["name"], "YouTube");
     assert!(yt["icon_svg"].as_str().unwrap().starts_with("<svg"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn services_of_your_own() {
+    let e = Env::new(CONFIG).await;
+    let (status, v) = e.call("GET", "/filtering/services/custom", None).await;
+    assert_eq!((status, v), (StatusCode::OK, json!([])));
+
+    // An invalid definition is refused, naming the rule.
+    let (status, v) = e
+        .call(
+            "PUT",
+            "/filtering/services/custom/mine",
+            Some(json!({"rules": ["@@x.test"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("@@x.test"),
+        "{v}"
+    );
+
+    // A new id is a service of your own; a policy can block it at once.
+    let (status, v) = e
+        .call(
+            "PUT",
+            "/filtering/services/custom/mine",
+            Some(
+                json!({"name": "Mine", "group": "video", "rules": ["mine.test", "||other.test^"]}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["id"], "mine");
+    let (status, v) = e
+        .call(
+            "PATCH",
+            "/filtering/global",
+            Some(json!({"blocked_services": {"ids": ["mine", "youtube"]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(e.resolve("www.mine.test.", common::ADDR).await, ["0.0.0.0"]);
+    assert!(e.file().contains("[[filtering.service]]"), "{}", e.file());
+
+    // An extension keeps the catalog's domains.
+    let (status, _) = e
+        .call(
+            "PUT",
+            "/filtering/services/custom/youtube",
+            Some(json!({"rules": ["yt-extra.test"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(e.resolve("yt-extra.test.", common::ADDR).await, ["0.0.0.0"]);
+    assert_eq!(
+        e.resolve("www.youtube.com.", common::ADDR).await,
+        ["0.0.0.0"]
+    );
+    let (_, services) = e.call("GET", "/filtering/services", None).await;
+    let kind = |id: &str| {
+        services
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()["custom"]
+            .clone()
+    };
+    assert_eq!(kind("mine"), "own");
+    assert_eq!(kind("youtube"), "extends");
+    assert_eq!(kind("tiktok"), Value::Null);
+    let mine = services
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "mine")
+        .unwrap();
+    assert_eq!(
+        (&mine["name"], &mine["group"], &mine["rules"]),
+        (&json!("Mine"), &json!("video"), &json!(2))
+    );
+
+    // A service of your own that a policy names cannot be deleted; an extension can.
+    let (status, v) = e
+        .call("DELETE", "/filtering/services/custom/mine", None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("global"),
+        "{v}"
+    );
+    assert_eq!(
+        e.call("DELETE", "/filtering/services/custom/youtube", None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(e.resolve("yt-extra.test.", common::ADDR).await.is_empty());
+    assert_eq!(
+        e.resolve("www.youtube.com.", common::ADDR).await,
+        ["0.0.0.0"]
+    );
+    e.call(
+        "PATCH",
+        "/filtering/global",
+        Some(json!({"blocked_services": {"ids": ["youtube"]}})),
+    )
+    .await;
+    assert_eq!(
+        e.call("DELETE", "/filtering/services/custom/mine", None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        e.call("DELETE", "/filtering/services/custom/mine", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(!e.file().contains("filtering.service"), "{}", e.file());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2000,6 +2327,8 @@ fn logged(
         time_ms: at_ms,
         client: client.parse().unwrap(),
         client_name: None,
+        persistent: false,
+        dns_client_id: None,
         group: None,
         client_id: None,
         group_id: None,

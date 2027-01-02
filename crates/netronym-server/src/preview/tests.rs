@@ -125,6 +125,8 @@ fn row(id: i64, time: &str, client: &str, name: Option<&str>, qname: &str) -> Re
         time_ms: time.parse::<Timestamp>().unwrap().as_millisecond(),
         client: client.into(),
         client_name: name.map(String::from),
+        persistent: name.is_some(),
+        dns_client_id: None,
         qname: qname.into(),
         qtype: "A".into(),
     }
@@ -186,6 +188,7 @@ fn removing_a_list_allows_its_names() {
         enabled: true,
         comment: None,
         stale_after_days: None,
+        mirrors: None,
     });
     let cs = section(&base_config);
     let extras = |_: IpAddr| (None, None);

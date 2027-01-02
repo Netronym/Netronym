@@ -28,7 +28,8 @@ file as derived or original. REUSE.toml gives the copyright holders and license 
     By AdGuard Software Ltd. Distributed with the text of the GNU General Public License
     version 3 and without an "or any later version" statement; their source files carry no
     copyright lines.
-    The filtering rule engine, rewrites, hosts files, clients and safe search, and the list and
+    The filtering rule engine, rewrites, hosts files, clients and safe search (and how the web
+    UI names a query log client, web/src/components/clientlabel.ts), and the list and
     blocked services catalog data.
 
   Because of the AdGuard code, Netronym is distributed under version 3 of the GPL only.
@@ -57,7 +58,10 @@ option of its Apache-2.0 OR MIT dual license:
     DNSSEC verdict and Extended DNS Error counts), dnstap output (the Frame Streams writer,
     its reconnect and drop policy and the message encoding), the DoH status log limit, DNS
     rebinding hardening (the IPv6 forms that carry an IPv4 address, the exemption by the
-    asked name, SVCB/HTTPS address hints, and no DNS64 from refused answers), OpenTelemetry
+    asked name, SVCB/HTTPS address hints, and no DNS64 from refused answers), blocked
+    services of your own (adding to or replacing a built-in service, the rule form and
+    limits), filter list mirrors (when another address is tried, the age and size checks on
+    its copy, and reading a list's publication date), OpenTelemetry
     export (converting the Prometheus exposition to OTLP metrics and query log rows to OTLP
     log records), and the dnsmasq lease file test data.
 
@@ -71,6 +75,8 @@ Bundled data (compiled into the program):
     from AdGuard Home, GPL-3.0.
   crates/netronym-server/data/devices.toml
     adapted from TelltaleDNS presets/devices.toml (MIT, above).
+  crates/netronym-filter/data/catalog/lists.json (the `mirrors` of its index)
+    mirror families adapted from TelltaleDNS presets/list-mirrors.toml (MIT, above).
   crates/netronym-server/data/bigrams.bin
     letter-pair frequencies computed by scripts/bigrams.py from words_alpha.txt of
     dwyl/english-words (https://github.com/dwyl/english-words), which is released into the

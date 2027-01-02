@@ -10,6 +10,7 @@ import { PreviewButton } from "../../components/PreviewButton";
 import { ServicePicker } from "../../components/ServicePicker";
 import { mergePatch } from "../../components/patch";
 import { showError, showSaved } from "../../components/util";
+import { CustomServices } from "./CustomServices";
 
 type Blocked = Schemas["BlockedServices"] & { ids: string[] };
 
@@ -60,6 +61,7 @@ export function ServicesPage() {
           <ScheduleEditor value={blocked.pause ?? null} onChange={(pause) => setBlocked({ ...blocked, pause })} />
         </div>
       )}
+      <CustomServices disabled={!modify} />
     </>
   );
 }

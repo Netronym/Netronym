@@ -694,6 +694,7 @@ mod tests {
             enabled: true,
             comment: None,
             stale_after_days: None,
+            mirrors: None,
         }
     }
 

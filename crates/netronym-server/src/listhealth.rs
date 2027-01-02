@@ -5,9 +5,10 @@
 //! list store's metadata.
 //!
 //! Adapted from TelltaleDNS `crates/telltale/src/api_backend.rs` (`stale_days` and the list
-//! listing with its overlap and unique counts) (Apache-2.0 OR MIT; used here under the MIT
-//! license, see NOTICE): when a list is stale and how overlap between lists is counted and
-//! ordered.
+//! listing with its overlap and unique counts) and `crates/telltale/src/lists.rs` (the
+//! served-from state) (Apache-2.0 OR MIT; used here under the MIT license, see NOTICE): when a
+//! list is stale, how overlap between lists is counted and ordered, and which address a list's
+//! copy comes from.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -88,6 +89,16 @@ pub struct ListHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = DateTime))]
     pub stale_since: Option<Timestamp>,
+    /// The host of the mirror the copy comes from, while the list's own address does not give it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_from: Option<String>,
+    /// Since when the copy has come from a mirror.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = DateTime))]
+    pub served_since: Option<Timestamp>,
+    /// Why the list's own address did not give it the last time a mirror answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_error: Option<String>,
 }
 
 /// Rules two lists share.
@@ -240,6 +251,20 @@ pub fn compute(
                 loaded_since: loaded_since.and_then(timestamp_secs),
                 stale_after_days: stale_days(section, l),
                 stale_since: stale_since.and_then(timestamp_secs),
+                served_from: meta
+                    .as_ref()
+                    .and_then(|m| m.served_from.as_deref())
+                    .map(|a| crate::filterlists::mirrors::host_of(a).to_owned()),
+                served_since: meta
+                    .as_ref()
+                    .filter(|m| m.served_from.is_some())
+                    .and_then(|m| {
+                        timestamp_secs(m.fallback_since).filter(|_| m.fallback_since > 0)
+                    }),
+                url_error: meta
+                    .as_ref()
+                    .filter(|m| m.served_from.is_some())
+                    .and_then(|m| m.url_error.clone()),
             };
             let Some(own) = stats.lists.get(&l.id).filter(|_| l.enabled) else {
                 return health;

@@ -59,7 +59,7 @@ use crate::rewrites::Rewrites;
 use crate::rule::ListId;
 use crate::safesearch::SafeSearch;
 use crate::schedule::Schedule;
-use crate::services::{Service, ServiceCatalog};
+use crate::services::{CustomService, Service, ServiceCatalog, with_custom};
 
 /// The list id of the global custom rules.
 pub const GLOBAL_RULES: ListId = 0;
@@ -143,6 +143,9 @@ pub struct FilteringConfig {
     pub groups: Vec<GroupConfig>,
     #[serde(default, rename = "client", skip_serializing_if = "Vec::is_empty")]
     pub clients: Vec<ClientConfig>,
+    /// Blocked services of your own, or domains added to a catalog service.
+    #[serde(default, rename = "service", skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<CustomService>,
 }
 
 impl FilteringConfig {
@@ -172,6 +175,7 @@ impl Default for FilteringConfig {
             global: Policy::default(),
             groups: Vec::new(),
             clients: Vec::new(),
+            services: Vec::new(),
         }
     }
 }
@@ -269,6 +273,8 @@ pub struct Filtering {
     pauses: Arc<PauseTable>,
     /// Blocked services the configuration names that the service catalog doesn't have, sorted.
     missing_services: Vec<String>,
+    /// The service catalog with the configuration's own services.
+    services: Arc<ServiceCatalog>,
 }
 
 impl Filtering {
@@ -413,7 +419,7 @@ impl Filtering {
             .filter(|l| l.mode == ListMode::Trial)
             .map(|l| l.id)
             .collect();
-        let services = crate::services::catalog();
+        let services = Arc::new(with_custom(&crate::services::catalog(), &config.services)?);
         let resolve = |levels: &[(&Policy, ListId)],
                        client: Option<(&str, &str)>,
                        group: Option<(&str, &str)>,
@@ -507,7 +513,13 @@ impl Filtering {
                 .into_iter()
                 .filter(|id| !services.contains_key(id))
                 .collect(),
+            services,
         })
+    }
+
+    /// The blocked services in use: the catalog's plus the configuration's own.
+    pub fn services(&self) -> &ServiceCatalog {
+        &self.services
     }
 
     /// The blocked services the configuration names that are not in the service catalog (they

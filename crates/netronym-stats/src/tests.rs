@@ -5,6 +5,8 @@ fn entry(t: i64, client: &str, qname: &str, kind: Kind) -> Entry {
         time_ms: t,
         client: client.parse().unwrap(),
         client_name: None,
+        persistent: false,
+        dns_client_id: None,
         group: None,
         client_id: None,
         group_id: None,
@@ -570,6 +572,101 @@ fn a_restored_log_never_lowers_the_next_id() {
 }
 
 #[test]
+fn identity_round_trips_and_the_client_filter_matches_the_client_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let mut named = entry(1_000, "192.0.2.1", "one.test", Kind::Recursive);
+    named.client_name = Some("Laptop".into());
+    named.persistent = true;
+    let mut with_id = entry(1_001, "192.0.2.2", "two.test", Kind::Recursive);
+    with_id.client_name = Some("runtime-host".into());
+    with_id.dns_client_id = Some("kid-phone".into());
+    s.record(named);
+    s.record(with_id);
+    s.record(entry(1_002, "192.0.2.3", "three.test", Kind::Recursive));
+    s.flush();
+    let rows = s.search(&Search::default()).unwrap().entries;
+    let two = rows.iter().find(|r| r.qname == "two.test").unwrap();
+    assert_eq!(two.dns_client_id.as_deref(), Some("kid-phone"));
+    assert!(!two.persistent);
+    assert!(
+        rows.iter()
+            .find(|r| r.qname == "one.test")
+            .unwrap()
+            .persistent
+    );
+    let by = |c: &str| -> Vec<String> {
+        s.search(&Search {
+            client: Some(c.into()),
+            ..Search::default()
+        })
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|e| e.qname)
+        .collect()
+    };
+    assert_eq!(by("kid-phone"), ["two.test"]);
+    assert_eq!(by("kid-*"), ["two.test"]);
+    let m = Search {
+        client: Some("kid-phone".into()),
+        ..Search::default()
+    }
+    .matcher()
+    .unwrap();
+    assert_eq!(
+        rows.iter().filter(|r| m.matches(r)).count(),
+        1,
+        "the live matcher agrees"
+    );
+}
+
+#[test]
+fn a_log_from_an_older_build_gets_the_new_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("querylog.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE queries (
+                id INTEGER PRIMARY KEY, time INTEGER NOT NULL, client TEXT NOT NULL,
+                client_name TEXT, grp TEXT, protocol TEXT NOT NULL, qname TEXT NOT NULL,
+                qtype TEXT NOT NULL, rcode TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT,
+                rule TEXT, list INTEGER, service TEXT, answer TEXT,
+                elapsed_us INTEGER NOT NULL, upstream TEXT, dnssec INTEGER);
+             INSERT INTO queries (id, time, client, client_name, protocol, qname, qtype, rcode,
+                kind, elapsed_us)
+             VALUES (7, 1000, '192.0.2.1', 'Old', 'udp', 'old.test', 'A', 'NOERROR',
+                'recursive', 5);",
+        )
+        .unwrap();
+    }
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let mut e = entry(2_000, "192.0.2.2", "new.test", Kind::Recursive);
+    e.dns_client_id = Some("id-1".into());
+    s.record(e);
+    s.flush();
+    let rows = s.search(&Search::default()).unwrap().entries;
+    assert_eq!(rows.len(), 2);
+    let old = rows.iter().find(|r| r.qname == "old.test").unwrap();
+    assert_eq!(old.client_name.as_deref(), Some("Old"));
+    assert!(!old.persistent && old.dns_client_id.is_none());
+    // A row from a node that does not send `persistent` (a peer not yet upgraded) still reads.
+    let mut json = serde_json::to_value(old).unwrap();
+    json.as_object_mut().unwrap().remove("persistent");
+    let read: LogRow = serde_json::from_value(json).unwrap();
+    assert!(!read.persistent);
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.qname == "new.test")
+            .unwrap()
+            .dns_client_id
+            .as_deref(),
+        Some("id-1")
+    );
+}
+
+#[test]
 fn searches_by_group() {
     let dir = tempfile::tempdir().unwrap();
     let s = Stats::open(dir.path(), Settings::default()).unwrap();
@@ -1019,6 +1116,7 @@ fn matcher_agrees_with_search() {
             kinds[i % kinds.len()],
         );
         e.client_name = [None, Some("Laptop"), Some("kid_phone")][i % 3].map(Into::into);
+        e.dns_client_id = [None, None, Some("Kid-Phone")][(i + 1) % 3].map(Into::into);
         e.group = [None, Some("Kids"), Some("lab-1"), Some("100%")][i % 4].map(Into::into);
         e.qtype = ["A", "AAAA", "MX"][i % 3].into();
         e.protocol = ["udp", "tcp", "tls", "https"][i % 4].into();
@@ -1057,6 +1155,8 @@ fn matcher_agrees_with_search() {
         ("client", "Laptop"),
         ("client", "*top"),
         ("client", "kid_*"),
+        ("client", "Kid-Phone"),
+        ("client", "kid-*"),
         ("client", " 2001:db8::5 "),
         ("group", "kids"),
         ("group", "KIDS"),

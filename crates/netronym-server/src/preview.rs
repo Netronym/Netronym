@@ -163,6 +163,10 @@ pub struct PreviewSample {
     pub time: Timestamp,
     pub client: String,
     pub client_name: Option<String>,
+    /// Whether `client_name` is a configured (persistent) client's name.
+    pub persistent: bool,
+    /// The ClientID the query arrived with.
+    pub dns_client_id: Option<String>,
     pub qname: String,
     pub qtype: String,
     pub before: String,
@@ -328,7 +332,15 @@ struct Change {
     after: String,
 }
 
-type MemoKey = (IpAddr, Option<String>, String, Rtype, bool, bool);
+type MemoKey = (
+    IpAddr,
+    Option<String>,
+    Option<String>,
+    String,
+    Rtype,
+    bool,
+    bool,
+);
 
 struct NameTally {
     queries: u64,
@@ -359,7 +371,7 @@ impl Tally {
         ip: IpAddr,
         qname: &str,
         time: Timestamp,
-        client_name: Option<&str>,
+        (client_name, persistent): (Option<&str>, bool),
         change: &Change,
     ) {
         self.queries += 1;
@@ -400,6 +412,8 @@ impl Tally {
                 time,
                 client: row.client.clone(),
                 client_name: client_name.map(String::from),
+                persistent,
+                dns_client_id: row.dns_client_id.clone(),
                 qname: qname.to_string(),
                 qtype: row.qtype.clone(),
                 before: change.before.clone(),
@@ -532,11 +546,12 @@ impl<'a> Replayer<'a> {
         };
         let info = ClientInfo {
             ip: Some(ip),
-            client_id: None,
+            client_id: r.dns_client_id.as_deref(),
             mac: mac.as_deref(),
             name: host.as_deref(),
         };
-        let logged = r.client_name.as_deref();
+        // A name learned at run time could equal a persistent client's name without being it.
+        let logged = r.client_name.as_deref().filter(|_| r.persistent);
         let cand_logged: Option<String> = match (&self.rename, logged) {
             (Some((old, new)), Some(n)) if n.eq_ignore_ascii_case(old) => Some(new.clone()),
             _ => logged.map(String::from),
@@ -545,7 +560,8 @@ impl<'a> Replayer<'a> {
         let ce = self.cand.identify_logged(&info, cand_logged.as_deref());
         let key: MemoKey = (
             ip,
-            r.client_name.clone(),
+            logged.map(String::from),
+            r.dns_client_id.clone(),
             qname.clone(),
             rtype,
             self.base.services_paused_at(be, time),
@@ -583,7 +599,8 @@ impl<'a> Replayer<'a> {
             Class::NewlyAllowed => &mut self.allowed,
             Class::ChangedAnswer => &mut self.answers,
         };
-        tally.add(r, ip, &qname, time, name.as_deref(), &change);
+        let persistent = ce.client.is_some();
+        tally.add(r, ip, &qname, time, (name.as_deref(), persistent), &change);
     }
 
     /// The report; the caller sets the window, `partial`, `elapsed_ms` and `notes`.

@@ -142,6 +142,13 @@ export function ServicePicker({ value, onChange, disabled }: { value: string[]; 
                         <Text size="sm" lineClamp={1}>
                           {s.name}
                         </Text>
+                        {s.custom && (
+                          <Tooltip label={s.custom === "own" ? t("A service of your own") : s.custom === "extends" ? t("Your domains are added to the catalog's") : t("Your domains replace the catalog's")}>
+                            <Badge size="xs" color="violet" data-testid="custom-badge">
+                              {t("custom")}
+                            </Badge>
+                          </Tooltip>
+                        )}
                         {s.deprecated && (
                           <Tooltip label={t("No longer in the catalog's upstream; its rules may be out of date")}>
                             <Badge size="xs" color="orange">

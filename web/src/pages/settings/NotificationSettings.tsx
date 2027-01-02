@@ -35,6 +35,7 @@ const TYPES: { value: ChannelType; label: string }[] = [
 export const EVENTS: [string, string][] = [
   ["restart_needed", "Changed settings wait for a restart"],
   ["filter_list_failed", "A filter list could not be refreshed"],
+  ["filter_list_on_mirror", "A filter list comes from a mirror"],
   ["filter_list_duplicates", "Filter lists are downloaded twice"],
   ["filter_list_stale", "A filter list has not changed for a long time"],
   ["blocked_service_missing", "A blocked service is not in the service catalog"],

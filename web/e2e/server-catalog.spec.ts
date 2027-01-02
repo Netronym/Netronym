@@ -50,7 +50,10 @@ test("catalogs: browse and add a list, a catalog service in the picker", async (
   await expect(table).toContainText("https://lists.e2e.test/e2e-ads.txt");
   const oldTable = page.getByRole("row").filter({ hasText: "E2E Old List" });
   await expect(oldTable).toContainText("https://lists.e2e.test/e2e-old-origin.txt");
-  await expect(oldTable).not.toContainText("e2e-old-mirror");
+  // The (mirror) download URL is only the list's catalog mirror, never its address.
+  await expect(oldTable.locator("details")).toContainText("https://lists.e2e.test/e2e-old-mirror.txt · catalog");
+  const added = await (await page.request.get("/api/v1/filtering/lists")).json();
+  expect(added.find((l: { url: string }) => l.url.includes("e2e-old")).url).toBe("https://lists.e2e.test/e2e-old-origin.txt");
 
   // The service catalog: our service, with its icon.
   await dismissNotifications(page);

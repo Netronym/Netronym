@@ -375,6 +375,7 @@ fn main() -> ExitCode {
         Ok(f) => Arc::new(f),
         Err(e) => return fail(&format!("filtering: {e}")),
     };
+    filters.set_catalog(catalog.clone());
     if check {
         println!("configuration OK");
         return ExitCode::SUCCESS;

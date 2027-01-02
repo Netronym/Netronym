@@ -1095,6 +1095,8 @@ protection is on.
 | `filter_list` | list of tables | `[]` | The filter lists, written as `[[filtering.filter_list]]`; see below. |
 | `group` | list of tables | `[]` | Groups, written as `[[filtering.group]]`; see below. |
 | `client` | list of tables | `[]` | Persistent clients, written as `[[filtering.client]]`; see below. |
+| `catalog_mirrors` | boolean | `true` | A list without `mirrors` that is in the catalog is also fetched from the catalog's other address when its own fails; see [Mirrors](#mirrors). |
+| `service` | list of tables | `[]` | Blocked services of your own, written as `[[filtering.service]]`; see [Your own blocked services](#your-own-blocked-services). |
 
 Downloads are cleaned (comments dropped, HTML and binary data refused) and kept in
 `<data_dir>/filters/`. A list that fails to refresh keeps its previous copy.
@@ -1168,6 +1170,55 @@ list refreshes do not change it; compare it for equality to know whether to refe
 | `enabled` | boolean | `true` | Disabled lists keep their id valid but are not loaded. |
 | `comment` | string | none | A note for administrators. |
 | `stale_after_days` | integer | none | Overrides `[filtering] stale_after_days` for this list; 0 never. Only `http(s)` lists are checked. |
+| `mirrors` | list of strings | none | Other `http(s)` addresses of the same list (at most 4, none equal to `url`), tried in order when `url` fails; see [Mirrors](#mirrors). Absent: the other address of the list's catalog entry, when there is one; `[]`: none. Credentials and query are hidden like `url`'s, and sending a hidden mirror back keeps it (matched by position). |
+
+#### Mirrors
+
+A list can be fetched from another address when its own `url` fails, so a list keeps updating
+when GitHub, a CDN or the author's server is down or blocked.
+
+- **Where the addresses come from.** The list's `mirrors`, when the key is present (`[]` means
+  none). Otherwise, with `[filtering] catalog_mirrors` on (the default) and a block list, the
+  other address of its catalog entry: the catalog has each list's `downloadUrl` (AdGuard's
+  HostlistsRegistry copy) and the author's own address, and a list whose `url` is either has the
+  other as its mirror (over `https` only). The catalog's index also lists *mirror families*: the
+  addresses one author publishes the same files at, as `primary` (the author's own address and
+  its other spellings: HaGeZi's GitHub and jsDelivr) and `mirrors` (GitLab and Codeberg). A list
+  whose address, or whose catalog pair's address, starts with a prefix of a family also gets
+  the family's addresses with the same path after the prefix, after the catalog pair: a list on
+  a primary spelling tries the mirrors only; a list on a mirror tries the other mirrors, then
+  the first primary. A path with a `.` or `..` segment (also percent-encoded) gets none. At most
+  6 addresses come from the catalog. An allowlist has only the mirrors it names, and a local
+  file has none.
+- **When one is tried.** Only when `url` fails in a way another address could fix: a connection,
+  TLS or timeout error, an HTTP status of 400 or more, or a body that is not a list (an HTML
+  page, binary data, no rules). Never for `304 Not Modified`, a download over
+  `max_list_size_mb`, a local file or a write error. A working `url` always takes the list
+  back, and a list on a mirror asks `url` again every hour (it is `update_interval_hours`
+  otherwise).
+- **What a mirror's copy has to pass.** It must be a list with rules. It is refused when its
+  header (`Last modified:`, `TimeUpdated:` or a date in `Version:`, in the first 100 lines) is
+  more than 48 hours older than the copy in use; a missing date is not held against it. It is
+  also refused when it has fewer than half, or (for lists of 1,000 rules or more) more than
+  twice, the rules of the last copy from `url` (the AdGuard registry's copy is processed, so
+  counts differ a little). A copy from an address you never typed (the catalog's other address
+  or a family address) must also hold plain block rules only: hosts lines and bare domain names
+  that answer `0.0.0.0` or a loopback address, and `||domain^` rules (anchored at both ends; a
+  `*` only as one leading `*.` label before a domain of at least two labels). No exceptions,
+  regular expressions, `$dnsrewrite` or other modifiers (`$denyallow` and `$dnstype` are fine),
+  and no rule for all of `com`, `net`, `org` or `arpa`. "Update now" (`POST /filtering/lists/refresh` with `force`) takes a
+  copy whose size is off; an older copy is never taken. The stored copy stays when a mirror's is
+  refused, and the list's error says why.
+- **Where it shows.** The Lists page (a "Mirror: host" badge, and an "Addresses" line with every
+  address, its origin and the one in use), `GET /filtering/lists` (`addresses`, `served_from`,
+  `served_since`, `url_error`), list health (`served_from`, `served_since`, `url_error`), and the
+  server message `filter_list_on_mirror` (level info, link `/filtering/lists`, can send
+  a notification). A list on a mirror is not counted as failed: blocking works, so no failure
+  alert fires. The logs name the host only. Removing the mirror that serves a list from `mirrors`
+  sends the list back to its own address at the next round. A cluster node downloads and judges on its own, so
+  each node shows its own state.
+- **Differences from TelltaleDNS.** A working `url` takes the list back at once, whatever it
+  serves (Telltale waits before going back after a rollback).
 
 #### Trial lists and over-blocking
 
@@ -1274,10 +1325,12 @@ the change would have done to recent real queries, without saving or applying an
   skipped, the time taken and `partial` when a limit stopped it.
 - **Clients.** Both sides identify the client again from the logged address, plus the MAC address
   and host name the server knows for that address now (when a client uses them). When that finds
-  no persistent client, the client the query was logged with (by name, so ClientIDs and stale MAC
-  addresses still work) is used if it exists in that configuration; a client renamed by the
-  change is followed. A client that did not exist when the query was logged is identified like
-  any other. With `[query_log] anonymize_client_ip` the log holds networks: the preview still
+  no persistent client, the client the query was logged with (by name, so stale MAC addresses
+  still work) is used if it exists in that configuration, but only when the log marks the name as
+  a persistent client's (`persistent`): a name learned at run time is never taken for one. The
+  ClientID a query arrived with is logged as `dns_client_id` and identifies it again exactly. A
+  client renamed by the change is followed. A client that did not exist when the query was logged
+  is identified like any other. With `[query_log] anonymize_client_ip` the log holds networks: the preview still
   runs, tells clients apart by network and says so in `notes` (`anonymized_clients`).
 - **Reuse.** The candidate shares the serving block and allow engines and compiles only what
   changed into a small engine beside them: the custom rules of every level, and the lists that
@@ -1325,7 +1378,7 @@ the default shown is the built-in value used when no level sets it.
 | `lists` | list of integers | every enabled list | The filter list ids (allow and block) that apply. Each id must exist. Trial lists listed here count instead of blocking. |
 | `rules` | list of strings | `[]` | Custom rules in AdGuard syntax; added to the inherited ones. |
 | `rewrites` | list of tables | `[]` | DNS rewrites `{ domain, answer, enabled }`, added to the inherited ones; see below. Exact (not wildcard) rewrites to an address also answer that address's PTR query. |
-| `blocked_services` | table | none | `{ ids = [...], pause = schedule }`: service ids to block (from the service catalog, see [`[catalog]`](#catalog) and `netronymd filter services`) and an optional weekly schedule during which they are not blocked. |
+| `blocked_services` | table | none | `{ ids = [...], pause = schedule }`: service ids to block (from the service catalog, see [`[catalog]`](#catalog), or your own, see [`[[filtering.service]]`](#your-own-blocked-services); `netronymd filter services` lists both) and an optional weekly schedule during which they are not blocked. |
 | `safe_search` | table | off | Safe search; see below. |
 | `blocking_mode` | table | `{ mode = "default" }` | How blocked queries are answered; see below. |
 | `blocked_response_ttl` | integer | `10` | TTL of blocked answers, seconds. |
@@ -1495,6 +1548,53 @@ group = "kids"
 blocking_mode = { mode = "custom_ip", ipv4 = "192.168.1.1" }
 ```
 
+### Your own blocked services
+
+`[[filtering.service]]` defines a blocked service of your own, or adds domains to (or replaces the
+domains of) a service of the catalog. Policies name it by `id` in `blocked_services.ids`, like any
+other service; the Blocked services page has a "Your services" editor. The section is shared in a
+cluster. Reload: applies live.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `id` | string | required | Lowercase letters, digits and `_`, 1 to 64 characters; unique. An id that is not in the catalog is a service of your own; the id of a catalog service adds to it, or with `replace` replaces it. |
+| `name` | string | the catalog's name, else the id | Display name, at most 64 characters. |
+| `group` | string | the catalog's group, else `other` | Group in the picker: lowercase letters, digits and `_`. |
+| `rules` | list of strings | required | The domains, at least one: `example.com` or `||example.com^`, both meaning the name and everything under it. |
+| `replace` | boolean | `false` | For a catalog id: only your domains are blocked for it, not the catalog's. |
+
+```toml
+[[filtering.service]]
+id = "myforum"
+name = "My forum"
+group = "social_network"
+rules = ["forum.example", "||cdn.forum.example^"]
+
+[[filtering.service]]
+id = "youtube"            # adds to the catalog's YouTube
+rules = ["youtube-nocookie.example"]
+```
+
+- **Rules.** A rule is a domain of at least two ASCII labels (write an internationalized name as
+  `xn--`), with or without `||` and `^`. Exceptions (`@@`), `$` options, wildcards, regular
+  expressions, hosts lines and IP addresses are refused: a definition can only block the names it
+  spells out. Put anything else in a filter list or a custom rule. Limits: 256 definitions, 1,000
+  rules each and 10,000 in all.
+- **Ids that the catalog has.** Without `replace` your domains are added to the catalog's (and
+  your `name` and `group`, when set, take over); with `replace = true` only yours are blocked.
+  If a later catalog adds an id you already use, the two are combined (more is blocked, never
+  less) unless `replace` is set. If the catalog drops a service you extend, it becomes a service
+  of your own with your domains only.
+- **Where it shows.** `GET /api/v1/filtering/services` (and the picker, and `netronymd filter
+  services`) lists your services with `custom` set to `own`, `extends` or `replaces`. The query
+  log keeps the service's id, so rows of a service you deleted show the bare id.
+- **API.** `GET /api/v1/filtering/services/custom` lists the definitions, `PUT
+  /api/v1/filtering/services/custom/{id}` (body: `name`, `group`, `rules`, `replace`) adds or
+  replaces one, and `DELETE` removes it. Deleting a service of your own that the global
+  settings, a group or a client still blocks is `409`; deleting an extension or a replacement
+  always works, because the catalog's service stays. Each change goes through the same path as
+  other filtering edits (audit, cluster sync).
+
 ## [catalog]
 
 The catalogs behind "Browse lists" on the Filter lists page and the Blocked services picker. They
@@ -1531,8 +1631,8 @@ looks at the section again at once).
 - **Cluster.** `[catalog]` is shared; each node downloads the catalogs itself.
 - **Missing services.** A blocked service that is in neither copy blocks nothing; the server
   message `blocked_service_missing` names it (and the picker shows it with a remove button).
-  Filtering keeps working. An edit through the API cannot introduce an id the catalog doesn't
-  have.
+  Filtering keeps working. An edit through the API cannot introduce an id that neither the
+  catalog nor a [service of your own](#your-own-blocked-services) has.
 - **Failed downloads.** When a catalog's downloads have failed and its copy is more than 14 days
   old, the server message `catalog_failed` (level info, link `/filtering/lists`) names the
   catalog or catalogs; the text stays the same while the failure lasts, and the error is in
@@ -1861,11 +1961,21 @@ Each entry records the client, the question, the outcome (with the deciding rule
 the time taken, the server that answered a recursive query (`upstream`) and whether the answer
 was DNSSEC-validated. An upstream answer that is itself a block (only `0.0.0.0`/`::`
 addresses, or an Extended DNS Error 15 Blocked or 17 Filtered) is logged and counted as
-blocked, with the reason `blocked_upstream`. The web UI and `GET /api/v1/querylog` filter on all of these (`client`: an address or a client's name, exactly or a pattern with `*` and `?`; `group`: a group's name, any case, or a pattern; `name`, `upstream`, `kind`, `qtype`, `rcode`, `protocol`, `dnssec`, `since`, `until`), also with `node=cluster` across a cluster;
+blocked, with the reason `blocked_upstream`. The web UI and `GET /api/v1/querylog` filter on all of these (`client`: an address, a client's name or the ClientID the query arrived with, exactly or a pattern with `*` and `?`; `group`: a group's name, any case, or a pattern; `name`, `upstream`, `kind`, `qtype`, `rcode`, `protocol`, `dnssec`, `since`, `until`), also with `node=cluster` across a cluster;
 `GET /api/v1/querylog/export` downloads the matches as CSV or JSON Lines (at most 100,000), and
 `netronymd querylog tail [-f]` prints them on the server (`--client`, `--group`, `--name`, `--kind`).
 `GET /api/v1/querylog/stream` follows the log live with the same filters (this node only; see
 [Live streams](#live-streams-api)), and the web UI's Live switch uses it.
+
+A row carries `client_name`, `persistent` and `dns_client_id`. `client_name` is the configured
+client's name when `persistent` is true, else a name learned at run time (DHCP, hosts, router,
+reverse lookup, mDNS) or absent. `dns_client_id` is the ClientID a DoT, DoH or DoQ query arrived
+with (`<id>.server_name`, `/dns-query/<id>`), as sent; `anonymize_client_ip` hides the address
+only, not the ClientID, which the operator chose. The web UI names a client by its persistent
+name, else its ClientID, else its run-time name, else its address. The CSV export has the
+columns `persistent` and `dns_client_id` at the end, and the JSON Lines export has the same
+fields (`persistent` only when true, `dns_client_id` when set). An existing query log gets the
+two columns when it is opened.
 
 ## [statistics]
 
@@ -2150,7 +2260,8 @@ The web UI lists findings under Unusual activity (with Why?, Acknowledge, Mute a
 
 ## [log_export]
 
-Every logged query as one JSON object, sent to a file, an HTTP endpoint and/or syslog. Queries
+Every logged query as one JSON object (with `client_name`, `persistent` and `dns_client_id`, as
+in the query log), sent to a file, an HTTP endpoint and/or syslog. Queries
 kept out of the query log are not exported. With `[otlp] logs = true` the same queries also go to
 an OpenTelemetry collector. Reload: applies live.
 
@@ -2296,7 +2407,7 @@ applies live. Each cluster node's own: it is not shared between nodes.
 - **Logs**, with `logs = true`: each query that `[log_export]` would export is posted to
   `<endpoint>/v1/logs` as a log record (body `A example.com from 192.0.2.1: cached`, and the
   attributes `dns.question.name`, `dns.question.type`, `dns.response_code`, `client.address`,
-  `network.transport`, `client.name`, `netronym.outcome`, `netronym.reason`, `netronym.rule`,
+  `network.transport`, `client.name`, `client.persistent`, `client.dns_id`, `netronym.outcome`, `netronym.reason`, `netronym.rule`,
   `netronym.list`, `netronym.service`, `netronym.group`, `netronym.upstream`,
   `netronym.answer`, `netronym.elapsed_ms`, `netronym.dnssec`). They share the log export's
   queue (`[log_export] queue`), so they leave out queries of clients with `query_log = false` and
@@ -2500,7 +2611,7 @@ What each sends (title, message and fields such as scope, host name, IP and MAC 
 
 `[notifications.events]` turns server messages into notifications, by message code: each
 `{ enabled = true, channels = [...] }` (`channels` empty: every enabled channel). Codes:
-`restart_needed`, `filter_list_failed`, `filter_list_duplicates`, `filter_list_stale`,
+`restart_needed`, `filter_list_failed`, `filter_list_on_mirror`, `filter_list_duplicates`, `filter_list_stale`,
 `blocked_service_missing`, `catalog_failed`, `low_disk`, `low_memory`,
 `rate_limited`, `queries_not_logged`, `certificate_expired`, `certificate_expiring`,
 `certificate_unreadable`, `update_available`, `client_source_failed`, `trust_anchor_refresh_failed`,

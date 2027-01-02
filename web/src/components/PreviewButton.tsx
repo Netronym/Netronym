@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { api, ApiError, unwrap, type Schemas } from "../api/client";
 import { useAuth } from "../auth";
+import { clientLabel } from "./clientlabel";
 import { queryLogLink } from "./querylinks";
 import { when } from "./util";
 
@@ -203,7 +204,7 @@ function ClassSection({ title, color, c }: { title: string; color: string; c: Pr
                 {c.samples.map((s) => (
                   <Table.Tr key={s.id}>
                     <Table.Td>{when(s.time)}</Table.Td>
-                    <Table.Td>{s.client_name ?? s.client}</Table.Td>
+                    <Table.Td>{clientLabel(s)}</Table.Td>
                     <Table.Td>
                       <Anchor component={Link} to={queryLogLink({ name: s.qname, client: s.client })} size="sm">
                         {s.qname}

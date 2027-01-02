@@ -40,6 +40,8 @@ export const ACTION_LABELS: Record<string, string> = {
   "filtering.lists.delete": "Deleted a filter list",
   "filtering.lists.merge_duplicates": "Merged duplicate filter lists",
   "filtering.lists.refresh": "Refreshed filter lists",
+  "filtering.services.save": "Saved a blocked service of your own",
+  "filtering.services.delete": "Deleted a blocked service of your own",
   "filtering.rewrites.add": "Added a DNS rewrite",
   "filtering.rewrites.replace": "Replaced the DNS rewrites",
   "filtering.rewrites.delete": "Deleted a DNS rewrite",

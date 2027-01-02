@@ -452,6 +452,8 @@ fn log_record(rec: &mut Vec<u8>, e: &Entry, observed: u64) {
     text(rec, "client.address", Some(&client));
     text(rec, "network.transport", Some(&e.protocol));
     text(rec, "client.name", e.client_name.as_deref());
+    attribute(rec, 6, "client.persistent", &Any::Bool(e.persistent));
+    text(rec, "client.dns_id", e.dns_client_id.as_deref());
     text(rec, "netronym.outcome", Some(e.kind.as_str()));
     text(rec, "netronym.reason", e.reason.as_deref());
     text(rec, "netronym.rule", e.rule.as_deref());
@@ -806,6 +808,8 @@ mod tests {
             time_ms: 1_700_000_000_123,
             client: "192.0.2.1".parse().unwrap(),
             client_name: None,
+            persistent: false,
+            dns_client_id: None,
             group: Some("kids".into()),
             client_id: None,
             group_id: None,

@@ -199,6 +199,20 @@ const RULES: &[(&str, &str, &str, Rule, bool)] = &[
         false,
     ),
     (
+        "PUT",
+        "/filtering/services/custom/{id}",
+        "filtering.services.save",
+        Record,
+        false,
+    ),
+    (
+        "DELETE",
+        "/filtering/services/custom/{id}",
+        "filtering.services.delete",
+        Record,
+        false,
+    ),
+    (
         "POST",
         "/filtering/lists/merge-duplicates",
         "filtering.lists.merge_duplicates",

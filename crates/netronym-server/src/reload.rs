@@ -499,7 +499,10 @@ impl Reloader {
             return Ok((self.filters.section(), out));
         }
         let mut table = crate::tomledit::to_table(&section).map_err(EditError::Invalid)?;
-        crate::tomledit::as_array_of_tables(&mut table, &["filter_list", "group", "client"]);
+        crate::tomledit::as_array_of_tables(
+            &mut table,
+            &["filter_list", "group", "client", "service"],
+        );
         crate::tomledit::merge_section(&mut doc, "filtering", table);
         let new = Config::from_toml(&doc.to_string(), &self.path)
             .map_err(|e| EditError::Invalid(e.to_string()))?;
@@ -567,7 +570,11 @@ impl Reloader {
             return Ok((section, out));
         }
         if strict {
-            let known = netronym_filter::services::catalog();
+            let known = netronym_filter::services::with_custom(
+                &netronym_filter::services::catalog(),
+                &section.config.services,
+            )
+            .map_err(EditError::Invalid)?;
             let before = written.config.referenced_services();
             if let Some(id) = section
                 .config
@@ -581,7 +588,10 @@ impl Reloader {
             }
         }
         let mut table = crate::tomledit::to_table(&section).map_err(EditError::Invalid)?;
-        crate::tomledit::as_array_of_tables(&mut table, &["filter_list", "group", "client"]);
+        crate::tomledit::as_array_of_tables(
+            &mut table,
+            &["filter_list", "group", "client", "service"],
+        );
         crate::tomledit::merge_section(&mut doc, "filtering", table);
         let new_text = doc.to_string();
         let new = Config::from_toml(&new_text, &self.path)
@@ -848,45 +858,67 @@ fn settings_json(text: &str) -> Result<serde_json::Value, EditError> {
     serde_json::to_value(table).map_err(|e| EditError::Io(e.to_string()))
 }
 
-/// Hides the credentials and query of every filter list URL in a `[filtering]` document (the
-/// counterpart of [`for_each_secret`], which walks the settings), keeping a fingerprint of
-/// them so that a change of only a secret can be told. [`crate::audit::mask`] drops it again.
+/// The address fields of one filter list of a `[filtering]` document: its `url` and every one
+/// of its `mirrors`.
+fn list_address_fields(list: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+    let Some(list) = list.as_object_mut() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, v) in list.iter_mut() {
+        match (key.as_str(), v) {
+            ("url", v) => out.push(v),
+            ("mirrors", serde_json::Value::Array(a)) => out.extend(a.iter_mut()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Hides the credentials and query of every filter list URL (the `url` and each of the
+/// `mirrors`) in a `[filtering]` document (the counterpart of [`for_each_secret`], which walks
+/// the settings), keeping a fingerprint of them so that a change of only a secret can be told.
+/// [`crate::audit::mask`] drops it again.
 fn fingerprint_list_urls(v: &mut serde_json::Value, key: &crate::audit::UrlKey) {
     let lists = v.get_mut("filter_list").and_then(|l| l.as_array_mut());
-    for url in lists.into_iter().flatten().filter_map(|l| l.get_mut("url")) {
-        if let Some(text) = url.as_str() {
-            *url = crate::audit::fingerprint_url(text, key).into();
+    for list in lists.into_iter().flatten() {
+        for url in list_address_fields(list) {
+            if let Some(text) = url.as_str() {
+                *url = crate::audit::fingerprint_url(text, key).into();
+            }
         }
     }
 }
 
-/// Brings the filter list URLs of a stored snapshot up to the form [`snapshot_of`] gives them.
-/// A snapshot from before URLs were redacted holds them in full: they are redacted here, so
-/// that no secret reaches the history. One from before they were fingerprinted holds them
-/// redacted: a URL that shows the same as one of `new` is taken to be unchanged.
+/// Brings the filter list URLs (and mirrors) of a stored snapshot up to the form [`snapshot_of`]
+/// gives them. A snapshot from before URLs were redacted holds them in full: they are redacted
+/// here, so that no secret reaches the history. One from before they were fingerprinted holds
+/// them redacted: a URL that shows the same as one of `new` is taken to be unchanged.
 fn refresh_list_urls(
     old: &mut serde_json::Value,
     new: &serde_json::Value,
     key: &crate::audit::UrlKey,
 ) {
-    let urls = |v: &serde_json::Value| -> Vec<String> {
-        let lists = v
-            .pointer("/filtering/filter_list")
-            .and_then(|l| l.as_array());
-        lists
-            .into_iter()
-            .flatten()
-            .filter_map(|l| l.get("url")?.as_str().map(str::to_string))
-            .collect()
-    };
-    let current = urls(new);
+    let current: Vec<String> = new
+        .pointer("/filtering/filter_list")
+        .and_then(|l| l.as_array())
+        .into_iter()
+        .flatten()
+        .flat_map(|l| {
+            let mirrors = l.get("mirrors").and_then(|m| m.as_array());
+            l.get("url")
+                .into_iter()
+                .chain(mirrors.into_iter().flatten())
+        })
+        .filter_map(|u| u.as_str().map(str::to_string))
+        .collect();
     let Some(lists) = old
         .pointer_mut("/filtering/filter_list")
         .and_then(|l| l.as_array_mut())
     else {
         return;
     };
-    for url in lists.iter_mut().filter_map(|l| l.get_mut("url")) {
+    for url in lists.iter_mut().flat_map(list_address_fields) {
         let Some(text) = url.as_str() else { continue };
         let fresh = crate::audit::fingerprint_url(text, key);
         let fresh = if fresh == text && text.contains(REDACTED) {
@@ -1370,6 +1402,50 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
         );
     }
 
+    #[test]
+    fn the_history_shows_list_mirrors_without_their_secrets() {
+        let key = crate::audit::UrlKey::new([7; 32]);
+        let text = |mirror: &str| {
+            format!(
+                "{BASE}\n[[filtering.filter_list]]\nid = 1\nurl = \"https://h.example/l.txt\"\nmirrors = [\"https://m.example/ok.txt\", \"{mirror}\"]\n"
+            )
+        };
+        let one = snapshot_of(&text("https://u:pw@m.example/l.txt?key=K"), &key).unwrap();
+        let mirrors = &one["filtering"]["filter_list"][0]["mirrors"];
+        assert_eq!(mirrors[0], "https://m.example/ok.txt");
+        assert_eq!(
+            crate::audit::url_shown(mirrors[1].as_str().unwrap()),
+            "https://********@m.example/l.txt?********"
+        );
+        assert!(!one.to_string().contains("pw") && !one.to_string().contains("key=K"));
+        // Only a secret of a mirror changed: recorded as changed, without either value.
+        let two = snapshot_of(&text("https://u:other@m.example/l.txt?key=K2"), &key).unwrap();
+        let changes = snapshot_changes(&one, &two);
+        let shown = serde_json::to_string(&changes).unwrap();
+        assert!(!changes.is_empty(), "a changed mirror secret is recorded");
+        assert!(
+            shown.contains("https://********@m.example/l.txt?********"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("other") && !shown.contains("K2") && !shown.contains('\u{1f}'),
+            "{shown}"
+        );
+        assert!(snapshot_changes(&one, &one).is_empty());
+        // An older snapshot with the mirror in full is redacted, and not seen as changed.
+        let mut old = one.clone();
+        old["filtering"]["filter_list"][0]["mirrors"][1] =
+            "https://u:pw@m.example/l.txt?key=K".into();
+        refresh_list_urls(&mut old, &one, &key);
+        assert_eq!(old, one);
+        assert!(!old.to_string().contains("pw"));
+        let mut redacted = one.clone();
+        redacted["filtering"]["filter_list"][0]["mirrors"][1] =
+            "https://********@m.example/l.txt?********".into();
+        refresh_list_urls(&mut redacted, &one, &key);
+        assert_eq!(redacted, one);
+    }
+
     #[tokio::test]
     async fn a_snapshot_with_full_list_urls_leaves_no_secret_in_the_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -1591,6 +1667,8 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
             time_ms: jiff::Timestamp::now().as_millisecond(),
             client: "192.0.2.1".parse().unwrap(),
             client_name: None,
+            persistent: false,
+            dns_client_id: None,
             group: None,
             client_id: None,
             group_id: None,

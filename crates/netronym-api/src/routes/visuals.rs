@@ -629,17 +629,18 @@ async fn local_traffic(
         return Ok(t);
     }
     let enabled = st.settings().statistics.enabled;
+    let filtering = if by == TrafficBy::Service {
+        s.server().ok().map(|server| server.filters.current())
+    } else {
+        None
+    };
     let r = if enabled {
         blocking(move || {
             let c = st.span_counts(span)?;
-            let catalog = (by == TrafficBy::Service).then(netronym_filter::services::catalog);
-            let (tiles, other) = traffic_tiles(
-                &c.domains,
-                &c.blocked_domains,
-                by,
-                limit,
-                catalog.as_deref(),
-            );
+            let catalog = filtering
+                .as_deref()
+                .map(netronym_filter::Filtering::services);
+            let (tiles, other) = traffic_tiles(&c.domains, &c.blocked_domains, by, limit, catalog);
             Ok(TrafficReport {
                 span,
                 by,

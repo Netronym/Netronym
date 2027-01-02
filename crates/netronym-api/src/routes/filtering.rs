@@ -40,6 +40,7 @@ use crate::etag::{self, IfMatch};
 use crate::{ApiState, Body, Server, jsonpatch};
 
 mod catalog;
+mod custom;
 mod health;
 mod preview;
 
@@ -74,6 +75,8 @@ pub fn router() -> OpenApiRouter<Arc<ApiState>> {
         .routes(routes!(identify_devices))
         .routes(routes!(assign_runtime_client))
         .routes(routes!(services))
+        .routes(routes!(custom::list))
+        .routes(routes!(custom::put, custom::delete))
         .routes(routes!(catalog::status))
         .routes(routes!(catalog::refresh))
         .routes(routes!(catalog::lists))
@@ -204,6 +207,8 @@ pub struct FilteringStatus {
     block_firefox_doh: bool,
     /// iCloud Private Relay's names are answered NXDOMAIN.
     block_icloud_private_relay: bool,
+    /// Lists without `mirrors` fall back to the other address of their catalog entry.
+    catalog_mirrors: bool,
     /// Changes whenever the filtering configuration or a pause changes on this node; compare for equality (it starts at a new value after a restart).
     revision: u64,
 }
@@ -225,6 +230,7 @@ fn status_of(server: &Server, section: &FilteringSection) -> FilteringStatus {
         allow_rules: f.filter().allow.rule_count(),
         block_firefox_doh: section.block_firefox_doh,
         block_icloud_private_relay: section.block_icloud_private_relay,
+        catalog_mirrors: section.catalog_mirrors,
         revision: server.filters.revision(),
     }
 }
@@ -274,6 +280,9 @@ pub struct FilteringOptions {
     block_firefox_doh: Option<bool>,
     #[serde(default)]
     block_icloud_private_relay: Option<bool>,
+    /// Lists without `mirrors` fall back to the other address of their catalog entry.
+    #[serde(default)]
+    catalog_mirrors: Option<bool>,
 }
 
 /// Changes the given options; others stay.
@@ -321,6 +330,9 @@ fn apply_options(f: &mut FilteringSection, req: FilteringOptions) -> Result<(), 
     }
     if let Some(b) = req.block_icloud_private_relay {
         f.block_icloud_private_relay = b;
+    }
+    if let Some(b) = req.catalog_mirrors {
+        f.catalog_mirrors = b;
     }
     Ok(())
 }
@@ -849,6 +861,30 @@ pub struct ListInfo {
     /// Why the last refresh failed (the previous copy stays in use).
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// The other addresses tried when `url` fails, in order: the list's `mirrors`, or else what
+    /// the catalog knows (credentials and query shown as `********`).
+    addresses: Vec<ListAddress>,
+    /// The host of the mirror the stored copy comes from, while `url` does not give the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    served_from: Option<String>,
+    /// Since when the copy has come from a mirror.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    served_since: Option<Timestamp>,
+    /// Why `url` did not give the list the last time a mirror answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url_error: Option<String>,
+}
+
+/// An address a list can be fetched from after its `url`.
+#[derive(Serialize, ToSchema)]
+pub struct ListAddress {
+    /// With credentials and query shown as `********`.
+    url: String,
+    /// `config`: a `mirrors` entry; `catalog`: the other address of the list's catalog entry.
+    origin: String,
+    /// The stored copy comes from this address.
+    in_use: bool,
 }
 
 fn shown_url(url: &str) -> String {
@@ -862,9 +898,25 @@ fn ts(secs: u64) -> Option<Timestamp> {
 }
 
 fn list_info(server: &Server, mut config: FilterListConfig) -> ListInfo {
-    let meta = server.filters.store().meta(config.id).unwrap_or_default();
+    let store = server.filters.store();
+    let meta = store.meta(config.id).unwrap_or_default();
+    let addresses = store
+        .addresses(&config)
+        .into_iter()
+        .map(|a| ListAddress {
+            in_use: meta.served_from.as_deref() == Some(a.url.as_str()),
+            url: shown_url(&a.url),
+            origin: serde_json::to_value(a.origin)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
+        })
+        .collect();
     if let Some(shown) = netronym_server::recordtypes::redact_url(&config.url) {
         config.url = shown;
+    }
+    for m in config.mirrors.iter_mut().flatten() {
+        *m = shown_url(m);
     }
     ListInfo {
         config,
@@ -873,6 +925,16 @@ fn list_info(server: &Server, mut config: FilterListConfig) -> ListInfo {
         checked: ts(meta.checked),
         updated: ts(meta.updated),
         error: meta.error,
+        addresses,
+        served_from: meta
+            .served_from
+            .as_deref()
+            .map(|a| netronym_server::filterlists::mirrors::host_of(a).to_owned()),
+        served_since: meta
+            .served_from
+            .as_ref()
+            .and_then(|_| ts(meta.fallback_since)),
+        url_error: meta.url_error,
     }
 }
 
@@ -916,6 +978,18 @@ pub struct NewList {
     /// message (at most 3650); 0: never.
     #[serde(default)]
     stale_after_days: Option<u32>,
+    /// Other addresses, tried in order when `url` fails (at most 4, `http(s)`). Absent: the
+    /// other address of the list's catalog entry, when it has one (`[filtering]
+    /// catalog_mirrors`); `[]`: none.
+    #[serde(default)]
+    mirrors: Option<Vec<String>>,
+}
+
+fn trimmed(v: Vec<String>) -> Vec<String> {
+    v.into_iter()
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty())
+        .collect()
 }
 
 fn block() -> ListKind {
@@ -1001,6 +1075,11 @@ fn apply_add_list(f: &mut FilteringSection, req: NewList) -> Result<FilterListCo
     if id == 0 || id >= MAX_LIST_ID {
         return Err(EditError::Invalid(format!("list id {id} is out of range")));
     }
+    if req.mirrors.iter().flatten().any(|m| m.contains(REDACTED)) {
+        return Err(EditError::Invalid(format!(
+            "a mirror contains {REDACTED}: enter the real credentials and query"
+        )));
+    }
     let config = FilterListConfig {
         id,
         name: req.name.filter(|n| !n.trim().is_empty()),
@@ -1010,7 +1089,9 @@ fn apply_add_list(f: &mut FilteringSection, req: NewList) -> Result<FilterListCo
         enabled: req.enabled,
         comment: req.comment.filter(|c| !c.trim().is_empty()),
         stale_after_days: req.stale_after_days.map(check_stale_days).transpose()?,
+        mirrors: req.mirrors.map(trimmed),
     };
+    netronym_server::filterlists::mirrors::check_mirrors(&config).map_err(EditError::Invalid)?;
     f.lists.push(config.clone());
     Ok(config)
 }
@@ -1059,6 +1140,11 @@ pub struct ListUpdate {
     /// message (at most 3650); 0: never.
     #[serde(default)]
     stale_after_days: Option<u32>,
+    /// Other addresses, tried in order when `url` fails (at most 4, `http(s)`). Absent: the
+    /// other address of the list's catalog entry, when it has one (`[filtering]
+    /// catalog_mirrors`); `[]`: none.
+    #[serde(default)]
+    mirrors: Option<Vec<String>>,
 }
 
 /// Changes a filter list (a new URL downloads it again).
@@ -1091,19 +1177,30 @@ fn apply_put_list(
     id: u32,
     mut req: ListUpdate,
 ) -> Result<(FilterListConfig, bool), EditError> {
-    let old_url = f
+    let old = f
         .lists
         .iter()
         .find(|l| l.id == id)
-        .map(|l| l.url.as_str())
         .ok_or_else(|| EditError::NotFound(format!("no filter list with id {id}")))?;
-    // The API shows the URL without its credentials and query; sending it back keeps them.
+    let moved = || {
+        EditError::Invalid(
+            "enter the URL's credentials and query again (the URL now points elsewhere)".into(),
+        )
+    };
+    // The API shows the URLs without their credentials and query; sending one back keeps them
+    // (a mirror is matched by its position).
     if req.url.contains(REDACTED) {
-        req.url = netronym_server::recordtypes::restore_url(&req.url, old_url).map_err(|_| {
-            EditError::Invalid(
-                "enter the URL's credentials and query again (the URL now points elsewhere)".into(),
-            )
-        })?;
+        req.url =
+            netronym_server::recordtypes::restore_url(&req.url, &old.url).map_err(|_| moved())?;
+    }
+    let mut mirrors = req.mirrors.take().map(trimmed);
+    for (i, m) in mirrors.iter_mut().flatten().enumerate() {
+        if m.contains(REDACTED) {
+            let before = old.mirrors.as_ref().and_then(|o| o.get(i));
+            *m = before
+                .and_then(|b| netronym_server::recordtypes::restore_url(m, b).ok())
+                .ok_or_else(moved)?;
+        }
     }
     if f.lists.iter().any(|l| {
         l.id != id
@@ -1122,13 +1219,17 @@ fn apply_put_list(
         .find(|l| l.id == id)
         .ok_or_else(|| EditError::NotFound(format!("no filter list with id {id}")))?;
     let refetch = req.enabled && (l.url != req.url || !l.enabled);
-    l.name = req.name.filter(|n| !n.trim().is_empty());
-    l.url = req.url;
-    l.kind = req.kind;
-    l.mode = req.mode;
-    l.enabled = req.enabled;
-    l.comment = req.comment.filter(|c| !c.trim().is_empty());
-    l.stale_after_days = stale_after_days;
+    let mut changed = l.clone();
+    changed.name = req.name.filter(|n| !n.trim().is_empty());
+    changed.url = req.url;
+    changed.kind = req.kind;
+    changed.mode = req.mode;
+    changed.enabled = req.enabled;
+    changed.comment = req.comment.filter(|c| !c.trim().is_empty());
+    changed.stale_after_days = stale_after_days;
+    changed.mirrors = mirrors;
+    netronym_server::filterlists::mirrors::check_mirrors(&changed).map_err(EditError::Invalid)?;
+    *l = changed;
     Ok((l.clone(), refetch))
 }
 
@@ -2515,19 +2616,29 @@ pub struct ServiceInfo {
     rules: usize,
     /// No longer in the catalog's upstream; its rules may be out of date.
     deprecated: bool,
-    /// The catalog source it comes from (`adguard`, `netronym`).
+    /// The catalog source it comes from (`adguard`, `netronym`; `custom` for your own).
     source: String,
+    /// `own`: a service of yours; `extends`: domains of yours added to the catalog's service;
+    /// `replaces`: yours instead of the catalog's. Absent for a catalog service.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom: Option<String>,
 }
 
 /// The services that can be blocked: Netronym's service catalog (built in, refreshed from
-/// `[catalog] services_url`).
+/// `[catalog] services_url`) with the services of your own (`[[filtering.service]]`).
 #[utoipa::path(get, path = "/filtering/services", tag = "filtering", operation_id = "list_services",
     responses((status = 200, body = Vec<ServiceInfo>), (status = 401, body = ErrorBody)),
     security(("session" = []), ("token" = [])))]
-async fn services(auth: Auth) -> ApiResult<Json<Vec<ServiceInfo>>> {
+async fn services(State(s): State<Arc<ApiState>>, auth: Auth) -> ApiResult<Json<Vec<ServiceInfo>>> {
     auth.require(Section::Filtering, Access::View)?;
+    // Without a server (still starting) the catalog alone.
+    let filtering = s.server().ok().map(|server| server.filters.current());
+    let catalog = netronym_filter::services::catalog();
+    let services: &netronym_filter::services::ServiceCatalog = filtering
+        .as_deref()
+        .map_or(&catalog, netronym_filter::Filtering::services);
     Ok(Json(
-        netronym_filter::services::catalog()
+        services
             .values()
             .map(|s| ServiceInfo {
                 id: s.id.clone(),
@@ -2537,6 +2648,7 @@ async fn services(auth: Auth) -> ApiResult<Json<Vec<ServiceInfo>>> {
                 rules: s.rules.len(),
                 deprecated: s.deprecated,
                 source: s.source.clone(),
+                custom: s.custom.map(|k| k.as_str().to_owned()),
             })
             .collect(),
     ))

@@ -656,6 +656,7 @@ fn a_preview_compiles_beside_the_serving_state_and_stores_nothing() {
         enabled: true,
         comment: None,
         stale_after_days: None,
+        mirrors: None,
     });
     let needs = preview_needs(&current, &candidate);
     assert_eq!(needs, BTreeMap::from([(7, ListNeed::Fetch)]));
@@ -1007,4 +1008,540 @@ ids = ["10.0.0.2"]
     let unique: std::collections::HashSet<_> = all.iter().collect();
     assert_eq!(unique.len(), 4);
     assert_eq!(assign_ids(&mut s), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mirrors
+
+/// A server whose answers the test sets per path: `(status, body)`; an `ETag` is the body's
+/// length and a matching `If-None-Match` gets 304. Counts requests per path.
+struct Routes {
+    base: String,
+    routes: Arc<Mutex<BTreeMap<String, (u16, String)>>>,
+    hits: Arc<Mutex<BTreeMap<String, usize>>>,
+}
+
+impl Routes {
+    async fn start() -> Routes {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let routes: Arc<Mutex<BTreeMap<String, (u16, String)>>> = Arc::default();
+        let hits: Arc<Mutex<BTreeMap<String, usize>>> = Arc::default();
+        let (r, h) = (routes.clone(), hits.clone());
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let (r, h) = (r.clone(), h.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    let target = req.split_whitespace().nth(1).unwrap_or("/");
+                    let path = target.split('?').next().unwrap_or("/").to_string();
+                    *h.lock().unwrap().entry(path.clone()).or_default() += 1;
+                    let (status, body) = r
+                        .lock()
+                        .unwrap()
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or((404, String::new()));
+                    let etag = format!("\"{}\"", body.len());
+                    let resp = if status == 200 && req.contains(&format!("if-none-match: {etag}")) {
+                        "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n".to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 {status} X\r\nETag: {etag}\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        Routes { base, routes, hits }
+    }
+
+    fn set(&self, path: &str, status: u16, body: &str) {
+        self.routes
+            .lock()
+            .unwrap()
+            .insert(path.into(), (status, body.into()));
+    }
+
+    fn hits(&self, path: &str) -> usize {
+        self.hits.lock().unwrap().get(path).copied().unwrap_or(0)
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+}
+
+/// Makes list 1 due at the next ordinary (not forced) refresh.
+fn make_due(service: &FilterService) {
+    let store = service.store();
+    let mut meta = store.meta(1).unwrap();
+    meta.checked = 0;
+    meta.error = None;
+    store.save_meta(1, &meta);
+}
+
+fn rules(n: usize) -> String {
+    (0..n).map(|i| format!("||r{i}.example^\n")).collect()
+}
+
+/// A service with one list at `{base}/url` and the given extra TOML lines.
+fn mirror_service(dir: &Path, url: &str, extra: &str) -> Arc<FilterService> {
+    let s = section(&format!(
+        "[filtering]\nhosts_files = []\n[[filtering.filter_list]]\nid = 1\nurl = \"{url}\"\n{extra}\n"
+    ));
+    Arc::new(FilterService::new(dir, s, netronym_proto::Name::root()).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mirror_gives_the_list_while_its_own_address_fails_and_the_list_goes_back() {
+    let srv = Routes::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    srv.set("/mirror", 200, &rules(10));
+    srv.set("/url", 500, "");
+    let service = mirror_service(
+        dir.path(),
+        &srv.url("/url"),
+        &format!("mirrors = [\"{}\"]", srv.url("/mirror")),
+    );
+    let store = service.store();
+    // No stored copy: any mirror copy is taken.
+    let report = service.refresh(&http(), true).await;
+    assert_eq!(report[0].1, RefreshOutcome::Updated { rule_lines: 10 });
+    let meta = store.meta(1).unwrap();
+    assert_eq!(meta.error, None);
+    assert_eq!(
+        meta.served_from.as_deref(),
+        Some(srv.url("/mirror").as_str())
+    );
+    assert!(meta.fallback_since > 0);
+    assert!(meta.url_error.unwrap().contains("500"));
+    assert_eq!(
+        store
+            .stored_text(1, &srv.url("/url"))
+            .unwrap()
+            .lines()
+            .count(),
+        10
+    );
+
+    // A forced refresh asks `url` again, and the mirror with its validators (304).
+    let before = srv.hits("/mirror");
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Unchanged
+    );
+    assert_eq!(srv.hits("/mirror"), before + 1);
+    assert_eq!(
+        store.meta(1).unwrap().served_from.as_deref(),
+        Some(srv.url("/mirror").as_str())
+    );
+
+    // The list's own address works again: it takes the list back, whatever the mirror says.
+    srv.set("/url", 200, &rules(12));
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Updated { rule_lines: 12 }
+    );
+    let meta = store.meta(1).unwrap();
+    assert_eq!(
+        (
+            meta.served_from,
+            meta.fallback_since,
+            meta.url_error,
+            meta.url_rule_lines
+        ),
+        (None, 0, None, 12)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_mirror_that_serves_the_list_sends_it_back_to_its_own_address() {
+    let srv = Routes::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    srv.set("/mirror", 200, &rules(10));
+    srv.set("/url", 500, "");
+    let service = mirror_service(
+        dir.path(),
+        &srv.url("/url"),
+        &format!("mirrors = [\"{}\"]", srv.url("/mirror")),
+    );
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Updated { rule_lines: 10 }
+    );
+    let store = service.store();
+    assert!(store.meta(1).unwrap().served_from.is_some());
+    // Another mirror, not the serving one: the state goes, the list is due at once.
+    let text = format!(
+        "[filtering]\nhosts_files = []\n[[filtering.filter_list]]\nid = 1\nurl = \"{}\"\nmirrors = [\"{}\"]\n",
+        srv.url("/url"),
+        srv.url("/other")
+    );
+    assert!(service.reconfigure(section(&text)).unwrap());
+    let meta = service.store().meta(1).unwrap();
+    assert_eq!(
+        (
+            meta.served_from,
+            meta.fallback_since,
+            meta.url_error,
+            meta.etag
+        ),
+        (None, 0, None, None)
+    );
+    assert_eq!(meta.checked, 0);
+    srv.set("/url", 200, &rules(11));
+    assert_eq!(
+        service.refresh(&http(), false).await[0].1,
+        RefreshOutcome::Updated { rule_lines: 11 }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mirror_copy_that_is_much_smaller_or_older_is_kept_out() {
+    let srv = Routes::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let dated = |day: &str, n| format!("! Last modified: {day} 00:00 UTC\n{}", rules(n));
+    srv.set("/url", 200, &dated("2026-06-10", 10));
+    srv.set("/mirror", 200, "");
+    let service = mirror_service(
+        dir.path(),
+        &srv.url("/url"),
+        &format!("mirrors = [\"{}\"]", srv.url("/mirror")),
+    );
+    let store = service.store();
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Updated { rule_lines: 10 }
+    );
+    srv.set("/url", 503, "");
+
+    // Fewer than half of the rules from the list's own address.
+    srv.set("/mirror", 200, &dated("2026-06-10", 4));
+    make_due(&service);
+    let out = service.refresh(&http(), false).await[0].1.clone();
+    let RefreshOutcome::Failed(e) = out else {
+        panic!("kept out: {out:?}");
+    };
+    assert!(
+        e.contains("4 rules against 10") && e.contains("Refresh takes it") && e.contains("503"),
+        "{e}"
+    );
+    let meta = store.meta(1).unwrap();
+    assert_eq!((meta.rule_lines, meta.served_from.as_deref()), (10, None));
+    assert_eq!(meta.error.as_deref(), Some(e.as_str()));
+
+    // Older by more than 48 hours: kept out, even with force.
+    srv.set("/mirror", 200, &dated("2026-06-01", 10));
+    make_due(&service);
+    let RefreshOutcome::Failed(e) = service.refresh(&http(), true).await[0].1.clone() else {
+        panic!("older");
+    };
+    assert!(e.contains("older than the one in use"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refresh_with_force_takes_a_mirror_copy_of_another_size() {
+    let srv = Routes::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    srv.set("/url", 200, &rules(10));
+    let service = mirror_service(
+        dir.path(),
+        &srv.url("/url"),
+        &format!("mirrors = [\"{}\"]", srv.url("/mirror")),
+    );
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Updated { rule_lines: 10 }
+    );
+    srv.set("/url", 500, "");
+    srv.set("/mirror", 200, &rules(3));
+    // The updater's refresh (not forced) keeps it out once the failure is due again.
+    let store = service.store();
+    let forced = store.refresh(&http(), true, Some(&[1])).await;
+    assert_eq!(forced[0].1, RefreshOutcome::Updated { rule_lines: 3 });
+    assert_eq!(
+        store.meta(1).unwrap().served_from.as_deref(),
+        Some(srv.url("/mirror").as_str())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_first_mirror_passes_on_to_the_next() {
+    let srv = Routes::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    srv.set("/url", 404, "");
+    srv.set("/html", 200, "<!DOCTYPE html><html>portal</html>");
+    srv.set("/empty", 200, "! nothing\n");
+    srv.set("/good", 200, &rules(2));
+    let service = mirror_service(
+        dir.path(),
+        &srv.url("/url"),
+        &format!(
+            "mirrors = [\"{}\", \"{}\", \"{}\"]",
+            srv.url("/html"),
+            srv.url("/empty"),
+            srv.url("/good")
+        ),
+    );
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Updated { rule_lines: 2 }
+    );
+    assert_eq!(
+        service.store().meta(1).unwrap().served_from.as_deref(),
+        Some(srv.url("/good").as_str())
+    );
+    // Every address fails: one error naming the hosts, the previous copy stays.
+    srv.set("/good", 500, "");
+    let RefreshOutcome::Failed(e) = service.refresh(&http(), true).await[0].1.clone() else {
+        panic!("all fail");
+    };
+    assert!(
+        e.contains("404")
+            && e.contains("mirror 127.0.0.1:")
+            && e.contains("HTML")
+            && e.contains("no rules"),
+        "{e}"
+    );
+    assert_eq!(service.store().meta(1).unwrap().rule_lines, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_mirror_is_tried_for_a_size_limit_a_304_or_without_mirrors() {
+    let srv = Routes::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    srv.set("/url", 200, &rules(50));
+    srv.set("/mirror", 200, &rules(50));
+    let service = mirror_service(
+        dir.path(),
+        &srv.url("/url"),
+        &format!("mirrors = [\"{}\"]", srv.url("/mirror")),
+    );
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Updated { rule_lines: 50 }
+    );
+    // 304: the list is current.
+    assert_eq!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Unchanged
+    );
+    assert_eq!(srv.hits("/mirror"), 0);
+    // Over the size limit: another address would be as large.
+    srv.set("/url", 200, &rules(200));
+    let small = HttpSettings {
+        max_size: 100,
+        ..http()
+    };
+    let RefreshOutcome::Failed(e) = service.refresh(&small, true).await[0].1.clone() else {
+        panic!("too large");
+    };
+    assert!(e.contains("limit"), "{e}");
+    assert_eq!(srv.hits("/mirror"), 0);
+    // `mirrors = []` turns mirrors off.
+    let off = mirror_service(dir.path(), &srv.url("/gone"), "mirrors = []");
+    assert!(matches!(
+        off.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Failed(_)
+    ));
+    assert_eq!(srv.hits("/mirror"), 0);
+    // A local file has none either.
+    let local = mirror_service(dir.path(), "/no/such/file.txt", "");
+    assert!(matches!(
+        local.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Failed(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn errors_and_state_about_mirrors_hide_credentials() {
+    let srv = Routes::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let secret_url = srv
+        .url("/url")
+        .replacen("http://", "http://user:hunter2@", 1)
+        + "?token=SECRET";
+    let secret_mirror = srv
+        .url("/mirror")
+        .replacen("http://", "http://user:hunter2@", 1)
+        + "?token=SECRET";
+    srv.set("/url", 500, "");
+    srv.set("/mirror", 500, "");
+    let service = mirror_service(
+        dir.path(),
+        &secret_url,
+        &format!("mirrors = [\"{secret_mirror}\"]"),
+    );
+    let RefreshOutcome::Failed(e) = service.refresh(&http(), true).await[0].1.clone() else {
+        panic!("both fail");
+    };
+    assert!(!e.contains("hunter2") && !e.contains("SECRET"), "{e}");
+    srv.set("/mirror", 200, &rules(3));
+    assert!(matches!(
+        service.refresh(&http(), true).await[0].1,
+        RefreshOutcome::Updated { .. }
+    ));
+    let meta = service.store().meta(1).unwrap();
+    let text = serde_json::to_string(&meta.url_error).unwrap();
+    assert!(
+        !text.contains("hunter2") && !text.contains("SECRET"),
+        "{text}"
+    );
+    assert_eq!(
+        mirrors::host_of(meta.served_from.as_deref().unwrap()),
+        srv.base.trim_start_matches("http://")
+    );
+}
+
+#[test]
+fn mirrors_are_validated_when_the_store_opens() {
+    let bad = section(
+        "[[filtering.filter_list]]\nid = 1\nurl = \"https://a.test/l\"\nmirrors = [\"ftp://b.test/l\"]",
+    );
+    assert!(
+        ListStore::new(Path::new("/tmp"), &bad)
+            .unwrap_err()
+            .contains("mirrors")
+    );
+    let ok = section(
+        "[filtering]\ncatalog_mirrors = false\n[[filtering.filter_list]]\nid = 1\nurl = \"https://a.test/l\"\nmirrors = [\"https://b.test/l\"]",
+    );
+    assert!(ListStore::new(Path::new("/tmp"), &ok).is_ok());
+    assert!(!ok.catalog_mirrors);
+    let toml = toml::to_string(&ok).unwrap();
+    assert!(
+        toml.contains("catalog_mirrors = false")
+            && toml.contains("mirrors = [\"https://b.test/l\"]"),
+        "{toml}"
+    );
+    assert!(
+        !toml::to_string(&section(""))
+            .unwrap()
+            .contains("catalog_mirrors")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_from_a_derived_address_must_be_plain_block_rules() {
+    let srv = Routes::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    srv.set("/url", 500, "");
+    srv.set("/exception", 200, "||ads.example^\n@@||good.example^\n");
+    srv.set(
+        "/rewrite",
+        200,
+        "||ads.example^\n||bank.example^$dnsrewrite=192.0.2.1\n",
+    );
+    srv.set(
+        "/plain",
+        200,
+        &format!("{}||top^$denyallow=good.top\n", rules(3)),
+    );
+    let service = mirror_service(dir.path(), &srv.url("/url"), "");
+    let store = service.store();
+    let l = store.lists()[0].clone();
+    let family = |path: &str| mirrors::Address {
+        url: srv.url(path),
+        origin: mirrors::AddressOrigin::Family,
+    };
+    let catalog = |path: &str| mirrors::Address {
+        origin: mirrors::AddressOrigin::Catalog,
+        ..family(path)
+    };
+    let mut meta = ListMeta {
+        source: l.url.clone(),
+        checked: 1,
+        ..Default::default()
+    };
+    let out = store
+        .try_mirrors(
+            &l,
+            &mut meta,
+            &[family("/exception")],
+            &Validators::default(),
+            "boom",
+            false,
+            false,
+            &http(),
+        )
+        .await;
+    let RefreshOutcome::Failed(e) = out else {
+        panic!("an exception rule in a copy from a derived address");
+    };
+    assert!(
+        e.contains("plain block rules") && e.contains("line 2") && e.contains("an exception rule"),
+        "{e}"
+    );
+    assert_eq!(meta.served_from, None);
+    // The same goes for the catalog's other address of the list (not only for a family).
+    for (path, what) in [
+        ("/exception", "an exception rule"),
+        ("/rewrite", "modifier"),
+    ] {
+        let mut m = ListMeta {
+            source: l.url.clone(),
+            checked: 1,
+            ..Default::default()
+        };
+        let out = store
+            .try_mirrors(
+                &l,
+                &mut m,
+                &[catalog(path)],
+                &Validators::default(),
+                "boom",
+                false,
+                false,
+                &http(),
+            )
+            .await;
+        let RefreshOutcome::Failed(e) = out else {
+            panic!("{path} from a catalog address");
+        };
+        assert!(e.contains("plain block rules") && e.contains(what), "{e}");
+        assert_eq!(m.served_from, None);
+    }
+    // The same copy from an address the user named is fine.
+    let named = mirrors::Address {
+        origin: mirrors::AddressOrigin::Config,
+        ..family("/exception")
+    };
+    let out = store
+        .try_mirrors(
+            &l,
+            &mut meta,
+            &[named],
+            &Validators::default(),
+            "boom",
+            false,
+            false,
+            &http(),
+        )
+        .await;
+    assert_eq!(out, RefreshOutcome::Updated { rule_lines: 2 });
+    let mut meta = ListMeta {
+        source: l.url.clone(),
+        checked: 1,
+        ..Default::default()
+    };
+    let out = store
+        .try_mirrors(
+            &l,
+            &mut meta,
+            &[family("/plain")],
+            &Validators::default(),
+            "boom",
+            false,
+            false,
+            &http(),
+        )
+        .await;
+    assert_eq!(out, RefreshOutcome::Updated { rule_lines: 4 });
+    assert_eq!(meta.served_from, Some(srv.url("/plain")));
 }

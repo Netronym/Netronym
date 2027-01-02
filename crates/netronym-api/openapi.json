@@ -7729,7 +7729,7 @@
         "tags": [
           "filtering"
         ],
-        "summary": "The services that can be blocked: Netronym's service catalog (built in, refreshed from\n`[catalog] services_url`).",
+        "summary": "The services that can be blocked: Netronym's service catalog (built in, refreshed from\n`[catalog] services_url`) with the services of your own (`[[filtering.service]]`).",
         "operationId": "list_services",
         "responses": {
           "200": {
@@ -7746,6 +7746,211 @@
             }
           },
           "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/services/custom": {
+      "get": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "The services of your own.",
+        "operationId": "list_custom_services",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomService"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/filtering/services/custom/{id}": {
+      "put": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Defines a service of your own, or replaces its definition.",
+        "description": "A new id is a service of your own. The id of a catalog service adds the domains to it, or\nwith `replace` makes them the only ones. A policy names the service by its id in\n`blocked_services.ids`.",
+        "operationId": "put_custom_service",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Lowercase letters, digits and `_`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomServiceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomService"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "filtering"
+        ],
+        "summary": "Removes the definition of a service of your own, or of what you added to or replaced in a\ncatalog service (the catalog's own domains stay).",
+        "description": "A service of your own that a group, a client or the global settings still block is `409`.",
+        "operationId": "delete_custom_service",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The service's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "description": "",
             "content": {
               "application/json": {
@@ -17027,6 +17232,81 @@
           }
         }
       },
+      "CustomService": {
+        "type": "object",
+        "description": "A blocked service of your own (`[[filtering.service]]`): a new id, extra domains for a catalog\nservice, or (`replace`) its replacement.",
+        "required": [
+          "id",
+          "rules"
+        ],
+        "properties": {
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group (`video`, `social_network`, ...); by default the catalog's, else `other`."
+          },
+          "id": {
+            "type": "string",
+            "description": "Lowercase letters, digits and `_` (1 to 64). The id of a catalog service adds to it, or\nwith `replace` replaces it."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The display name (up to 64 characters); by default the catalog's, else the id."
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "For a catalog id: block only these domains instead of adding to the catalog's."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The domains to block, with everything under them: `example.com` or `||example.com^`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CustomServiceBody": {
+        "type": "object",
+        "description": "A blocked service of your own, as `PUT` takes it (the id is in the path).",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group; by default the catalog's, else `other`."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The display name (up to 64 characters); by default the catalog's, else the id."
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "For a catalog id: block only these domains instead of adding to the catalog's."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`example.com` or `||example.com^`, one domain each (up to 1,000)."
+          }
+        },
+        "additionalProperties": false
+      },
       "DataFile": {
         "type": "object",
         "description": "A file in one of the data folders.",
@@ -18063,6 +18343,16 @@
           "kind": {
             "$ref": "#/components/schemas/ListKind"
           },
+          "mirrors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Other addresses of the list, tried in order when `url` fails (at most 4, `http(s)`;\ncredentials and query shown as `********`, like `url`). Absent: the other address of the\nlist's catalog entry, when there is one; `[]`: none."
+          },
           "mode": {
             "$ref": "#/components/schemas/ListMode",
             "description": "A trial list never blocks: it counts what it would have blocked."
@@ -18116,6 +18406,13 @@
               "boolean",
               "null"
             ]
+          },
+          "catalog_mirrors": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Lists without `mirrors` fall back to the other address of their catalog entry."
           },
           "hosts_files": {
             "type": [
@@ -18174,6 +18471,7 @@
           "allow_rules",
           "block_firefox_doh",
           "block_icloud_private_relay",
+          "catalog_mirrors",
           "revision"
         ],
         "properties": {
@@ -18198,6 +18496,10 @@
             "type": "integer",
             "description": "Rules loaded from block lists and custom rules.",
             "minimum": 0
+          },
+          "catalog_mirrors": {
+            "type": "boolean",
+            "description": "Lists without `mirrors` fall back to the other address of their catalog entry."
           },
           "hosts_files": {
             "type": [
@@ -19143,6 +19445,29 @@
           }
         }
       },
+      "ListAddress": {
+        "type": "object",
+        "description": "An address a list can be fetched from after its `url`.",
+        "required": [
+          "url",
+          "origin",
+          "in_use"
+        ],
+        "properties": {
+          "in_use": {
+            "type": "boolean",
+            "description": "The stored copy comes from this address."
+          },
+          "origin": {
+            "type": "string",
+            "description": "`config`: a `mirrors` entry; `catalog`: the other address of the list's catalog entry."
+          },
+          "url": {
+            "type": "string",
+            "description": "With credentials and query shown as `********`."
+          }
+        }
+      },
       "ListCatalogInfo": {
         "type": "object",
         "description": "The block lists of the catalog, with the values to filter them by.",
@@ -19269,6 +19594,21 @@
             "description": "Distinct rules the list holds.",
             "minimum": 0
           },
+          "served_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The host of the mirror the copy comes from, while the list's own address does not give it."
+          },
+          "served_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Since when the copy has come from a mirror."
+          },
           "sole_hits": {
             "type": "integer",
             "format": "u-int64",
@@ -19294,6 +19634,13 @@
             "format": "u-int64",
             "description": "Rules no other enforced list holds (a custom rule counts as another list; a trial list\ndoes not).",
             "minimum": 0
+          },
+          "url_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the list's own address did not give it the last time a mirror answered."
           }
         }
       },
@@ -19305,9 +19652,17 @@
           {
             "type": "object",
             "required": [
-              "rule_lines"
+              "rule_lines",
+              "addresses"
             ],
             "properties": {
+              "addresses": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ListAddress"
+                },
+                "description": "The other addresses tried when `url` fails, in order: the list's `mirrors`, or else what\nthe catalog knows (credentials and query shown as `********`)."
+              },
               "checked": {
                 "type": [
                   "string",
@@ -19328,6 +19683,21 @@
                 "description": "Rules in the cached copy.",
                 "minimum": 0
               },
+              "served_from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The host of the mirror the stored copy comes from, while `url` does not give the list."
+              },
+              "served_since": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "Since when the copy has come from a mirror."
+              },
               "title": {
                 "type": [
                   "string",
@@ -19342,6 +19712,13 @@
                 ],
                 "format": "date-time",
                 "description": "Last change of content."
+              },
+              "url_error": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why `url` did not give the list the last time a mirror answered."
               }
             }
           }
@@ -19441,6 +19818,16 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ListKind"
+          },
+          "mirrors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Other addresses, tried in order when `url` fails (at most 4, `http(s)`). Absent: the\nother address of the list's catalog entry, when it has one (`[filtering]\ncatalog_mirrors`); `[]`: none."
           },
           "mode": {
             "$ref": "#/components/schemas/ListMode",
@@ -19761,6 +20148,13 @@
               "null"
             ]
           },
+          "dns_client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ClientID the query arrived with (DoT/DoH/DoQ), when it carried one."
+          },
           "dnssec": {
             "type": [
               "boolean",
@@ -19799,6 +20193,10 @@
               "null"
             ],
             "description": "For the whole cluster: the node that answered."
+          },
+          "persistent": {
+            "type": "boolean",
+            "description": "Whether `client_name` is a configured (persistent) client's name; false for a name\nlearned at run time. Absent in a row from a node that does not know it yet."
           },
           "protocol": {
             "type": "string"
@@ -20130,6 +20528,16 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ListKind"
+          },
+          "mirrors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Other addresses, tried in order when `url` fails (at most 4, `http(s)`). Absent: the\nother address of the list's catalog entry, when it has one (`[filtering]\ncatalog_mirrors`); `[]`: none."
           },
           "mode": {
             "$ref": "#/components/schemas/ListMode",
@@ -22092,6 +22500,7 @@
           "id",
           "time",
           "client",
+          "persistent",
           "qname",
           "qtype",
           "before",
@@ -22113,10 +22522,21 @@
               "null"
             ]
           },
+          "dns_client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ClientID the query arrived with."
+          },
           "id": {
             "type": "integer",
             "format": "int64",
             "description": "The query log entry."
+          },
+          "persistent": {
+            "type": "boolean",
+            "description": "Whether `client_name` is a configured (persistent) client's name."
           },
           "qname": {
             "type": "string"
@@ -23759,6 +24179,13 @@
           "source"
         ],
         "properties": {
+          "custom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`own`: a service of yours; `extends`: domains of yours added to the catalog's service;\n`replaces`: yours instead of the catalog's. Absent for a catalog service."
+          },
           "deprecated": {
             "type": "boolean",
             "description": "No longer in the catalog's upstream; its rules may be out of date."
@@ -23785,7 +24212,7 @@
           },
           "source": {
             "type": "string",
-            "description": "The catalog source it comes from (`adguard`, `netronym`)."
+            "description": "The catalog source it comes from (`adguard`, `netronym`; `custom` for your own)."
           }
         }
       },

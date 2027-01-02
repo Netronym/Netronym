@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS queries (
     time INTEGER NOT NULL,
     client TEXT NOT NULL,
     client_name TEXT,
+    persistent INTEGER NOT NULL DEFAULT 0,
+    dns_client_id TEXT,
     grp TEXT,
     protocol TEXT NOT NULL,
     qname TEXT NOT NULL,
@@ -68,6 +70,30 @@ pub fn open_read_only(path: &Path) -> Result<Connection, String> {
     Ok(c)
 }
 
+/// Columns that a log created by an older build lacks, each with its `ALTER TABLE` definition.
+const ADDED_COLUMNS: [(&str, &str); 2] = [
+    ("persistent", "INTEGER NOT NULL DEFAULT 0"),
+    ("dns_client_id", "TEXT"),
+];
+
+fn add_missing_columns(c: &Connection) -> Result<(), String> {
+    let mut st = c.prepare("PRAGMA table_info(queries)").map_err(err)?;
+    let have = st
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    for (name, definition) in ADDED_COLUMNS {
+        if !have.iter().any(|h| h == name) {
+            c.execute_batch(&format!(
+                "ALTER TABLE queries ADD COLUMN {name} {definition}"
+            ))
+            .map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn open(path: &Path) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     c.busy_timeout(std::time::Duration::from_secs(5))
@@ -77,6 +103,7 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         .map_err(err)?;
     c.execute_batch(SCHEMA)
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    add_missing_columns(&c).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(c)
 }
 
@@ -119,10 +146,11 @@ pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<Vec<i64>, S
     {
         let mut st = tx
             .prepare_cached(
-                "INSERT INTO queries (time, client, client_name, grp, protocol, qname, qtype, rcode,
-                 kind, reason, rule, list, service, answer, elapsed_us, upstream, dnssec, id)
+                "INSERT INTO queries (time, client, client_name, persistent, dns_client_id, grp,
+                 protocol, qname, qtype, rcode, kind, reason, rule, list, service, answer,
+                 elapsed_us, upstream, dnssec, id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18)",
+                 ?17, ?18, ?19, ?20)",
             )
             .map_err(err)?;
         for e in batch {
@@ -130,6 +158,8 @@ pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<Vec<i64>, S
                 e.time_ms,
                 e.client.to_string(),
                 e.client_name,
+                e.persistent,
+                e.dns_client_id,
                 e.group,
                 e.protocol,
                 e.qname,
@@ -423,6 +453,13 @@ pub struct LogRow {
     pub time_ms: i64,
     pub client: String,
     pub client_name: Option<String>,
+    /// Whether `client_name` is a configured (persistent) client's name; false for a name
+    /// learned at run time. Absent in a row from a node that does not know it yet.
+    #[serde(default)]
+    pub persistent: bool,
+    /// The ClientID the query arrived with (DoT/DoH/DoQ), when it carried one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_client_id: Option<String>,
     pub group: Option<String>,
     pub protocol: String,
     pub qname: String,
@@ -450,6 +487,8 @@ impl LogRow {
             time_ms: e.time_ms,
             client: e.client.to_string(),
             client_name: e.client_name.clone(),
+            persistent: e.persistent,
+            dns_client_id: e.dns_client_id.clone(),
             group: e.group.clone(),
             protocol: e.protocol.clone(),
             qname: e.qname.clone(),
@@ -621,7 +660,7 @@ pub fn replay(
 ) -> Result<u64, String> {
     let mut st = conn
         .prepare(
-            "SELECT id, time, client, client_name, qname, qtype FROM queries
+            "SELECT id, time, client, client_name, qname, qtype, persistent, dns_client_id FROM queries
              WHERE time >= ?1 AND time <= ?2
                AND kind IN ('recursive', 'cached', 'blocked', 'rewritten')
              ORDER BY time DESC, id DESC LIMIT ?3",
@@ -639,6 +678,8 @@ pub fn replay(
             client_name: r.get(3).map_err(err)?,
             qname: r.get(4).map_err(err)?,
             qtype: r.get(5).map_err(err)?,
+            persistent: r.get(6).map_err(err)?,
+            dns_client_id: r.get(7).map_err(err)?,
         };
         if !each(row) {
             break;
@@ -861,7 +902,9 @@ impl LogMatcher {
     /// Whether `search` with the same filters would return `r`.
     pub fn matches(&self, r: &LogRow) -> bool {
         if let Some(t) = &self.client
-            && !(t.matches(&r.client) || r.client_name.as_deref().is_some_and(|n| t.matches(n)))
+            && !(t.matches(&r.client)
+                || r.client_name.as_deref().is_some_and(|n| t.matches(n))
+                || r.dns_client_id.as_deref().is_some_and(|n| t.matches(n)))
         {
             return false;
         }
@@ -906,7 +949,8 @@ pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {
     let limit = q.limit.unwrap_or(100).clamp(1, 1000);
     let mut sql = String::from(
         "SELECT id, time, client, client_name, grp, protocol, qname, qtype, rcode, kind, reason,
-         rule, list, service, answer, elapsed_us, upstream, dnssec FROM queries WHERE 1=1",
+         rule, list, service, answer, elapsed_us, upstream, dnssec, persistent, dns_client_id
+         FROM queries WHERE 1=1",
     );
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
     let mut arg = |sql: &mut String, clause: &str, v: rusqlite::types::Value| {
@@ -930,11 +974,17 @@ pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {
         match wildcard_like(c) {
             Some(p) => {
                 arg(&mut sql, " AND (client LIKE ? ESCAPE '\\'", Text(p.clone()));
-                arg(&mut sql, " OR client_name LIKE ? ESCAPE '\\')", Text(p));
+                arg(
+                    &mut sql,
+                    " OR client_name LIKE ? ESCAPE '\\'",
+                    Text(p.clone()),
+                );
+                arg(&mut sql, " OR dns_client_id LIKE ? ESCAPE '\\')", Text(p));
             }
             None => {
                 arg(&mut sql, " AND (client = ?", Text(c.to_string()));
-                arg(&mut sql, " OR client_name = ?)", Text(c.to_string()));
+                arg(&mut sql, " OR client_name = ?", Text(c.to_string()));
+                arg(&mut sql, " OR dns_client_id = ?)", Text(c.to_string()));
             }
         }
     }
@@ -1007,6 +1057,8 @@ pub fn search(conn: &Connection, q: &Search) -> Result<Page, String> {
                 elapsed_us: r.get(15)?,
                 upstream: r.get(16)?,
                 dnssec: r.get(17)?,
+                persistent: r.get(18)?,
+                dns_client_id: r.get(19)?,
                 node: None,
             })
         })

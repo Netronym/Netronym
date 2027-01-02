@@ -58,7 +58,7 @@ pub mod zones;
 
 pub use config::Config;
 pub use listener::{ListenerAddresses, ListenerSettings, Running, start};
-pub use pipeline::{Pipeline, PipelineSettings, Protocol, RequestContext};
+pub use pipeline::{ClientId, Pipeline, PipelineSettings, Protocol, RequestContext};
 
 impl From<&Config> for ListenerSettings {
     fn from(c: &Config) -> Self {

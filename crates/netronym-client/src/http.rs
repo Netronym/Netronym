@@ -179,11 +179,14 @@ async fn download_inner(
             .collect()
             .await
             .map_err(|e| {
-                ClientError::Http(format!(
-                    "{}: {e} (limit {} bytes)",
-                    shown(&current),
-                    settings.max_size
-                ))
+                if e.is::<http_body_util::LengthLimitError>() {
+                    ClientError::BodyTooLarge {
+                        url: shown(&current),
+                        limit: settings.max_size,
+                    }
+                } else {
+                    ClientError::Http(format!("{}: {e}", shown(&current)))
+                }
             })?
             .to_bytes();
         return Ok(Download::Body {

@@ -15,6 +15,7 @@ export function listUpdateBody(
     comment: string | null;
     mode: "enforce" | "trial";
     stale_after_days: number | null;
+    mirrors: string[] | null;
   }> = {},
 ) {
   return {
@@ -25,6 +26,7 @@ export function listUpdateBody(
     comment: l.comment ?? null,
     mode: l.mode ?? "enforce",
     stale_after_days: l.stale_after_days ?? null,
+    mirrors: l.mirrors ?? null,
     ...change,
   };
 }
@@ -32,6 +34,11 @@ export function listUpdateBody(
 /** The health window: "24 h", "7 days". */
 export function spanLabel(days: number): string {
   return days === 1 ? i18n.t("24 h") : i18n.t("{{n}} days", { n: days });
+}
+
+/** The mirrors field of a form: entries win; none with the checkbox ticked leaves the catalog's address in charge (null), unticked turns mirrors off ([]). */
+export function mirrorsBody(entries: string[], useCatalog: boolean): string[] | null {
+  return entries.length > 0 ? entries : useCatalog ? null : [];
 }
 
 export type HealthBadge = { key: string; color: string; label: string; tooltip: string };

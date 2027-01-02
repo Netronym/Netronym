@@ -45,6 +45,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 pub const EVENTS: &[(&str, &str)] = &[
     ("restart_needed", "Changed settings wait for a restart"),
     ("filter_list_failed", "A filter list could not be refreshed"),
+    ("filter_list_on_mirror", "A filter list comes from a mirror"),
     (
         "filter_list_duplicates",
         "Filter lists are downloaded twice",

@@ -226,6 +226,72 @@ async fn server_log_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn query_log_keeps_the_client_id_and_whether_the_name_is_persistent() {
+    let config = format!(
+        r#"{CONFIG}
+[[filtering.client]]
+name = "Kid phone"
+ids = ["192.0.2.60", "kidphone"]
+"#
+    );
+    let e = Env::new(&config).await;
+    e.query("a.ads.test.", Rtype::A, "192.0.2.60").await;
+    e.query_as("b.ads.test.", Rtype::A, "192.0.2.70", Some("kidphone"))
+        .await;
+    e.query_as("c.ads.test.", Rtype::A, "192.0.2.71", Some("guest"))
+        .await;
+    e.query("d.ads.test.", Rtype::A, "192.0.2.72").await;
+    e.pipeline.stats().unwrap().flush();
+
+    let (_, v) = e.call("GET", "/querylog?limit=10", None).await;
+    let row = |qname: &str| {
+        v["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["qname"] == qname)
+            .unwrap()
+            .clone()
+    };
+    let a = row("a.ads.test");
+    assert_eq!(
+        (&a["client_name"], &a["persistent"]),
+        (&"Kid phone".into(), &true.into()),
+        "{a}"
+    );
+    assert!(a.get("dns_client_id").is_none(), "{a}");
+    let b = row("b.ads.test");
+    assert_eq!(b["client_name"], "Kid phone", "{b}");
+    assert_eq!(
+        (&b["persistent"], &b["dns_client_id"]),
+        (&true.into(), &"kidphone".into()),
+        "{b}"
+    );
+    let c = row("c.ads.test");
+    assert_eq!(
+        (&c["persistent"], &c["dns_client_id"]),
+        (&false.into(), &"guest".into()),
+        "{c}"
+    );
+    assert!(c["client_name"].is_null(), "{c}");
+    assert_eq!(row("d.ads.test")["persistent"], false);
+
+    for (filter, qnames) in [
+        ("client=guest", vec!["c.ads.test"]),
+        ("client=kidp*", vec!["b.ads.test"]),
+    ] {
+        let (_, v) = e.call("GET", &format!("/querylog?{filter}"), None).await;
+        let got: Vec<&str> = v["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["qname"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, qnames, "{filter}: {v}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn query_log_export_and_row_actions() {
     use serde_json::json;
     let e = Env::new(CONFIG).await;
@@ -254,6 +320,11 @@ async fn query_log_export_and_row_actions() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 3, "{text}");
     assert!(lines[0].starts_with("time,client,client_name,"));
+    assert!(
+        lines[0].ends_with(",dnssec,persistent,dns_client_id"),
+        "{}",
+        lines[0]
+    );
     assert!(
         lines[1].contains(",nas.lan,A,NOERROR,rewritten,"),
         "{}",

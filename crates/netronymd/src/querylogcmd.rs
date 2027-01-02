@@ -86,7 +86,7 @@ fn print_rows<'a>(
     out.flush().map_err(|e| e.to_string())
 }
 
-/// `time client(name) protocol qtype qname -> kind rcode [reason rule] answer (upstream)`.
+/// `time client(name)[clientid] protocol qtype qname -> kind rcode [reason rule] answer (upstream)`.
 pub fn format_row(r: &LogRow) -> String {
     let time = jiff::Timestamp::from_millisecond(r.time_ms)
         .map(|t| {
@@ -95,10 +95,13 @@ pub fn format_row(r: &LogRow) -> String {
                 .to_string()
         })
         .unwrap_or_default();
-    let client = match &r.client_name {
+    let mut client = match &r.client_name {
         Some(n) => format!("{}({n})", r.client),
         None => r.client.clone(),
     };
+    if let Some(id) = &r.dns_client_id {
+        client.push_str(&format!("[{id}]"));
+    }
     let mut s = format!(
         "{time} {client} {} {} {} -> {} {}",
         r.protocol,
@@ -134,6 +137,8 @@ mod tests {
             time_ms: 0,
             client: "192.0.2.1".into(),
             client_name: Some("Tablet".into()),
+            persistent: false,
+            dns_client_id: None,
             group: None,
             protocol: "udp".into(),
             qname: "ads.test".into(),

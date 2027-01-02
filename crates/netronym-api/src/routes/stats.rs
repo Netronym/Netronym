@@ -83,7 +83,7 @@ pub(crate) fn csv_field(s: &str) -> String {
 
 fn to_csv(rows: &[LogRow]) -> String {
     let mut out = String::from(
-        "time,client,client_name,group,protocol,qname,qtype,rcode,kind,reason,rule,list,service,answer,elapsed_ms,upstream,dnssec\n",
+        "time,client,client_name,group,protocol,qname,qtype,rcode,kind,reason,rule,list,service,answer,elapsed_ms,upstream,dnssec,persistent,dns_client_id\n",
     );
     for r in rows {
         let time = jiff::Timestamp::from_millisecond(r.time_ms)
@@ -108,6 +108,8 @@ fn to_csv(rows: &[LogRow]) -> String {
             format!("{:.3}", f64::from(r.elapsed_us) / 1000.0),
             o(&r.upstream),
             r.dnssec.map(|d| d.to_string()).unwrap_or_default(),
+            r.persistent.to_string(),
+            o(&r.dns_client_id),
         ];
         out.push_str(&fields.join(","));
         out.push('\n');

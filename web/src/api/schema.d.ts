@@ -1393,12 +1393,56 @@ export interface paths {
         };
         /**
          * The services that can be blocked: Netronym's service catalog (built in, refreshed from
-         *     `[catalog] services_url`).
+         *     `[catalog] services_url`) with the services of your own (`[[filtering.service]]`).
          */
         get: operations["list_services"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filtering/services/custom": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The services of your own. */
+        get: operations["list_custom_services"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filtering/services/custom/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Defines a service of your own, or replaces its definition.
+         * @description A new id is a service of your own. The id of a catalog service adds the domains to it, or
+         *     with `replace` makes them the only ones. A policy names the service by its id in
+         *     `blocked_services.ids`.
+         */
+        put: operations["put_custom_service"];
+        post?: never;
+        /**
+         * Removes the definition of a service of your own, or of what you added to or replaced in a
+         *     catalog service (the catalog's own domains stay).
+         * @description A service of your own that a group, a client or the global settings still block is `409`.
+         */
+        delete: operations["delete_custom_service"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3443,6 +3487,36 @@ export interface components {
             kind: string;
             name: string;
         };
+        /**
+         * @description A blocked service of your own (`[[filtering.service]]`): a new id, extra domains for a catalog
+         *     service, or (`replace`) its replacement.
+         */
+        CustomService: {
+            /** @description The group (`video`, `social_network`, ...); by default the catalog's, else `other`. */
+            group?: string | null;
+            /**
+             * @description Lowercase letters, digits and `_` (1 to 64). The id of a catalog service adds to it, or
+             *     with `replace` replaces it.
+             */
+            id: string;
+            /** @description The display name (up to 64 characters); by default the catalog's, else the id. */
+            name?: string | null;
+            /** @description For a catalog id: block only these domains instead of adding to the catalog's. */
+            replace?: boolean;
+            /** @description The domains to block, with everything under them: `example.com` or `||example.com^`. */
+            rules: string[];
+        };
+        /** @description A blocked service of your own, as `PUT` takes it (the id is in the path). */
+        CustomServiceBody: {
+            /** @description The group; by default the catalog's, else `other`. */
+            group?: string | null;
+            /** @description The display name (up to 64 characters); by default the catalog's, else the id. */
+            name?: string | null;
+            /** @description For a catalog id: block only these domains instead of adding to the catalog's. */
+            replace?: boolean;
+            /** @description `example.com` or `||example.com^`, one domain each (up to 1,000). */
+            rules: string[];
+        };
         /** @description A file in one of the data folders. */
         DataFile: {
             /**
@@ -3782,6 +3856,12 @@ export interface components {
             /** Format: u-int32 */
             id: number;
             kind?: components["schemas"]["ListKind"];
+            /**
+             * @description Other addresses of the list, tried in order when `url` fails (at most 4, `http(s)`;
+             *     credentials and query shown as `********`, like `url`). Absent: the other address of the
+             *     list's catalog entry, when there is one; `[]`: none.
+             */
+            mirrors?: string[] | null;
             /** @description A trial list never blocks: it counts what it would have blocked. */
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
@@ -3804,6 +3884,8 @@ export interface components {
         FilteringOptions: {
             block_firefox_doh?: boolean | null;
             block_icloud_private_relay?: boolean | null;
+            /** @description Lists without `mirrors` fall back to the other address of their catalog entry. */
+            catalog_mirrors?: boolean | null;
             /** @description Replaces the hosts files; `[]`: none. */
             hosts_files?: string[] | null;
             /** Format: u-int64 */
@@ -3830,6 +3912,8 @@ export interface components {
             block_icloud_private_relay: boolean;
             /** @description Rules loaded from block lists and custom rules. */
             block_rules: number;
+            /** @description Lists without `mirrors` fall back to the other address of their catalog entry. */
+            catalog_mirrors: boolean;
             /** @description Hosts files answered by the filter; absent: the system's. */
             hosts_files?: string[] | null;
             /** Format: u-int64 */
@@ -4207,6 +4291,15 @@ export interface components {
             /** Format: int64 */
             until_ms: number;
         };
+        /** @description An address a list can be fetched from after its `url`. */
+        ListAddress: {
+            /** @description The stored copy comes from this address. */
+            in_use: boolean;
+            /** @description `config`: a `mirrors` entry; `catalog`: the other address of the list's catalog entry. */
+            origin: string;
+            /** @description With credentials and query shown as `********`. */
+            url: string;
+        };
         /** @description The block lists of the catalog, with the values to filter them by. */
         ListCatalogInfo: {
             /** @description The group names, in the catalog's order. */
@@ -4253,6 +4346,13 @@ export interface components {
              * @description Distinct rules the list holds.
              */
             rules: number;
+            /** @description The host of the mirror the copy comes from, while the list's own address does not give it. */
+            served_from?: string | null;
+            /**
+             * Format: date-time
+             * @description Since when the copy has come from a mirror.
+             */
+            served_since?: string | null;
             /**
              * Format: u-int64
              * @description The hits where this was the only list of the client holding the rule.
@@ -4274,9 +4374,16 @@ export interface components {
              *     does not).
              */
             unique_rules: number;
+            /** @description Why the list's own address did not give it the last time a mirror answered. */
+            url_error?: string | null;
         };
         /** @description A filter list with what its last refresh found. */
         ListInfo: components["schemas"]["FilterListConfig"] & {
+            /**
+             * @description The other addresses tried when `url` fails, in order: the list's `mirrors`, or else what
+             *     the catalog knows (credentials and query shown as `********`).
+             */
+            addresses: components["schemas"]["ListAddress"][];
             /**
              * Format: date-time
              * @description Last refresh attempt.
@@ -4286,6 +4393,13 @@ export interface components {
             error?: string | null;
             /** @description Rules in the cached copy. */
             rule_lines: number;
+            /** @description The host of the mirror the stored copy comes from, while `url` does not give the list. */
+            served_from?: string | null;
+            /**
+             * Format: date-time
+             * @description Since when the copy has come from a mirror.
+             */
+            served_since?: string | null;
             /** @description The list's own title (`! Title:`). */
             title?: string | null;
             /**
@@ -4293,6 +4407,8 @@ export interface components {
              * @description Last change of content.
              */
             updated?: string | null;
+            /** @description Why `url` did not give the list the last time a mirror answered. */
+            url_error?: string | null;
         };
         /**
          * @description Whether a filter list allows or blocks.
@@ -4330,6 +4446,12 @@ export interface components {
             comment?: string | null;
             enabled?: boolean;
             kind?: components["schemas"]["ListKind"];
+            /**
+             * @description Other addresses, tried in order when `url` fails (at most 4, `http(s)`). Absent: the
+             *     other address of the list's catalog entry, when it has one (`[filtering]
+             *     catalog_mirrors`); `[]`: none.
+             */
+            mirrors?: string[] | null;
             /** @description A trial list never blocks: it counts what it would have blocked (block lists only). */
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
@@ -4437,6 +4559,8 @@ export interface components {
             answer?: string | null;
             client: string;
             client_name?: string | null;
+            /** @description The ClientID the query arrived with (DoT/DoH/DoQ), when it carried one. */
+            dns_client_id?: string | null;
             dnssec?: boolean | null;
             /** Format: u-int32 */
             elapsed_us: number;
@@ -4448,6 +4572,11 @@ export interface components {
             list?: number | null;
             /** @description For the whole cluster: the node that answered. */
             node?: string | null;
+            /**
+             * @description Whether `client_name` is a configured (persistent) client's name; false for a name
+             *     learned at run time. Absent in a row from a node that does not know it yet.
+             */
+            persistent?: boolean;
             protocol: string;
             qname: string;
             qtype: string;
@@ -4565,6 +4694,12 @@ export interface components {
              */
             id?: number | null;
             kind?: components["schemas"]["ListKind"];
+            /**
+             * @description Other addresses, tried in order when `url` fails (at most 4, `http(s)`). Absent: the
+             *     other address of the list's catalog entry, when it has one (`[filtering]
+             *     catalog_mirrors`); `[]`: none.
+             */
+            mirrors?: string[] | null;
             /** @description A trial list never blocks: it counts what it would have blocked (block lists only). */
             mode?: components["schemas"]["ListMode"];
             name?: string | null;
@@ -5196,11 +5331,15 @@ export interface components {
             before: string;
             client: string;
             client_name?: string | null;
+            /** @description The ClientID the query arrived with. */
+            dns_client_id?: string | null;
             /**
              * Format: int64
              * @description The query log entry.
              */
             id: number;
+            /** @description Whether `client_name` is a configured (persistent) client's name. */
+            persistent: boolean;
             qname: string;
             qtype: string;
             /** Format: date-time */
@@ -5827,6 +5966,11 @@ export interface components {
             text: string;
         };
         ServiceInfo: {
+            /**
+             * @description `own`: a service of yours; `extends`: domains of yours added to the catalog's service;
+             *     `replaces`: yours instead of the catalog's. Absent for a catalog service.
+             */
+            custom?: string | null;
             /** @description No longer in the catalog's upstream; its rules may be out of date. */
             deprecated: boolean;
             /** @description `video`, `social_network`, ... */
@@ -5838,7 +5982,7 @@ export interface components {
             name: string;
             /** @description How many rules block it. */
             rules: number;
-            /** @description The catalog source it comes from (`adguard`, `netronym`). */
+            /** @description The catalog source it comes from (`adguard`, `netronym`; `custom` for your own). */
             source: string;
         };
         SessionInfo: {
@@ -12007,6 +12151,143 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_custom_services: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomService"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_custom_service: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lowercase letters, digits and `_` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomServiceBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomService"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_custom_service: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

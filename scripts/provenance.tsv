@@ -32,6 +32,7 @@ crates/netronym-api/src/routes/cluster.rs	original
 crates/netronym-api/src/routes/dhcp.rs	original
 crates/netronym-api/src/routes/filtering.rs	derived:adguard
 crates/netronym-api/src/routes/filtering/catalog.rs	original
+crates/netronym-api/src/routes/filtering/custom.rs	original
 crates/netronym-api/src/routes/filtering/health.rs	original
 crates/netronym-api/src/routes/filtering/preview.rs	original
 crates/netronym-api/src/routes/logs.rs	original
@@ -148,7 +149,7 @@ crates/netronym-filter/src/rewrites.rs	derived:adguard
 crates/netronym-filter/src/rule.rs	derived:adguard
 crates/netronym-filter/src/safesearch.rs	derived:adguard
 crates/netronym-filter/src/schedule.rs	derived:adguard
-crates/netronym-filter/src/services.rs	derived:adguard
+crates/netronym-filter/src/services.rs	derived:adguard+telltale
 crates/netronym-filter/tests/adguard_xcheck.rs	original
 crates/netronym-filter/tests/memory.rs	original
 crates/netronym-filter/tests/xcheck/format.rs	original
@@ -255,7 +256,8 @@ crates/netronym-server/src/encrypted.rs	original
 crates/netronym-server/src/events.rs	original
 crates/netronym-server/src/features.rs	derived:adguard+technitium
 crates/netronym-server/src/filtercmd.rs	original
-crates/netronym-server/src/filterlists.rs	derived:adguard
+crates/netronym-server/src/filterlists.rs	derived:adguard+telltale
+crates/netronym-server/src/filterlists/mirrors.rs	derived:telltale
 crates/netronym-server/src/filterlists/tests.rs	original
 crates/netronym-server/src/identify.rs	derived:telltale
 crates/netronym-server/src/identify/catalog.rs	derived:telltale

@@ -294,6 +294,8 @@ mod tests {
             time_ms,
             client: "c".into(),
             client_name: None,
+            persistent: false,
+            dns_client_id: None,
             group: None,
             protocol: "udp".into(),
             qname: format!("q{id}.test"),

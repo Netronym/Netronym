@@ -650,6 +650,9 @@ fn entries_recorded_with_full_list_urls_read_back_redacted() {
         {"path": "filtering.filter_list[1].url", "old": raw, "new": "https://u:p@b.example/x?k=v"},
         {"path": "filtering.filter_list[2]", "new": {"id": 2, "url": raw}},
         {"path": "filtering.filter_list", "added": [raw], "removed": []},
+        {"path": "filtering.filter_list[1].mirrors", "old": [raw], "new": [raw, "https://u:p@c.example/y?k=v"]},
+        {"path": "filtering.filter_list[1].mirrors[0]", "old": raw, "new": "https://u:p@d.example/z?k=v"},
+        {"path": "filtering.filter_list[3]", "new": {"id": 3, "url": "https://e.example/", "mirrors": [raw]}},
         {"path": "filtering.rewrites", "new": "https://x.example/p?q=1"},
     ]);
     let changes = json!([{"kind": "filtering", "ops": ops}]);
@@ -668,6 +671,8 @@ fn entries_recorded_with_full_list_urls_read_back_redacted() {
     );
     assert!(shown.contains("https://********@lists.example/l.txt?********"));
     assert!(shown.contains("https://********@b.example/x?********"));
+    assert!(shown.contains("https://********@c.example/y?********"));
+    assert!(shown.contains("https://********@d.example/z?********"));
     // Other paths are left as they are.
     assert!(shown.contains("https://x.example/p?q=1"), "{shown}");
 }

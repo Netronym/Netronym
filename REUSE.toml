@@ -39,9 +39,9 @@ SPDX-License-Identifier = "GPL-3.0-only"
 [[annotations]]
 path = "crates/netronym-filter/data/catalog/*.json"
 precedence = "override"
-SPDX-FileComment = "Built by scripts/update-catalog.sh from Netronym/Catalog: AdGuard HostlistsRegistry data (reformatted) and Netronym's own entries."
-SPDX-FileCopyrightText = ["AdGuard Software Ltd", "Netronym contributors"]
-SPDX-License-Identifier = "GPL-3.0-only"
+SPDX-FileComment = "Built by scripts/update-catalog.sh from Netronym/Catalog: AdGuard HostlistsRegistry data (reformatted), Netronym's own entries and, in lists.json, the mirror families adapted from TelltaleDNS presets/list-mirrors.toml (MIT)."
+SPDX-FileCopyrightText = ["AdGuard Software Ltd", "Netronym contributors", "2026 The TelltaleDNS Authors"]
+SPDX-License-Identifier = "GPL-3.0-only AND MIT"
 
 [[annotations]]
 path = ["crates/netronym-server/data/devices.toml", "crates/netronym-server/src/clients/sources/lease_file_golden.leases"]
@@ -91,6 +91,13 @@ SPDX-FileComment = "Computed by scripts/bigrams.py from words_alpha.txt of dwyl/
 SPDX-FileCopyrightText = "Netronym contributors"
 SPDX-License-Identifier = "Unlicense"
 
+[[annotations]]
+path = "web/src/components/clientlabel.ts"
+precedence = "override"
+SPDX-FileComment = "Adapted from AdGuard Home client_v2/src/components/QueryLog/helpers.ts (getClientDisplayName). Not a Rust or Go file, so scripts/provenance.tsv does not list it."
+SPDX-FileCopyrightText = ["Netronym contributors", "AdGuard Software Ltd"]
+SPDX-License-Identifier = "GPL-3.0-only"
+
 # Provenance blocks (generated; keep last).
 [[annotations]]
 path = [
@@ -108,9 +115,7 @@ path = [
     "crates/netronym-filter/src/rule.rs",
     "crates/netronym-filter/src/safesearch.rs",
     "crates/netronym-filter/src/schedule.rs",
-    "crates/netronym-filter/src/services.rs",
     "crates/netronym-server/src/clients.rs",
-    "crates/netronym-server/src/filterlists.rs",
     "crates/netronym-server/src/pipeline/filter.rs",
 ]
 precedence = "override"
@@ -126,6 +131,16 @@ precedence = "override"
 SPDX-FileComment = "provenance:adguard+technitium"
 SPDX-FileCopyrightText = ["Netronym contributors", "AdGuard Software Ltd", "2015-2026 Shreyas Zare <shreyas@technitium.com>"]
 SPDX-License-Identifier = "GPL-3.0-only"
+
+[[annotations]]
+path = [
+    "crates/netronym-filter/src/services.rs",
+    "crates/netronym-server/src/filterlists.rs",
+]
+precedence = "override"
+SPDX-FileComment = "provenance:adguard+telltale"
+SPDX-FileCopyrightText = ["Netronym contributors", "AdGuard Software Ltd", "2026 The TelltaleDNS Authors"]
+SPDX-License-Identifier = "GPL-3.0-only AND MIT"
 
 [[annotations]]
 path = [
@@ -275,6 +290,7 @@ path = [
     "crates/netronym-server/src/clients/sources/tests.rs",
     "crates/netronym-server/src/clients/sources/unifi.rs",
     "crates/netronym-server/src/dnstap.rs",
+    "crates/netronym-server/src/filterlists/mirrors.rs",
     "crates/netronym-server/src/identify.rs",
     "crates/netronym-server/src/identify/catalog.rs",
     "crates/netronym-server/src/identify/score.rs",

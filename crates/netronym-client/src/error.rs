@@ -32,6 +32,9 @@ pub enum ClientError {
     Http(String),
     #[error("[{server}] returned HTTP status {status}")]
     HttpStatus { server: String, status: u16 },
+    /// A download is larger than the limit.
+    #[error("{url}: the download exceeds the limit of {limit} bytes")]
+    BodyTooLarge { url: String, limit: usize },
     #[error("QUIC: {0}")]
     Quic(String),
     #[error("proxy: {0}")]

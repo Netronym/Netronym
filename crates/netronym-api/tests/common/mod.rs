@@ -357,12 +357,27 @@ impl Env {
         qtype: netronym_proto::Rtype,
         from: &str,
     ) -> netronym_proto::Message {
+        self.query_as(name, qtype, from, None).await
+    }
+
+    /// A query from `from` over DoT, with the ClientID `client_id`.
+    pub async fn query_as(
+        &self,
+        name: &str,
+        qtype: netronym_proto::Rtype,
+        from: &str,
+        client_id: Option<&str>,
+    ) -> netronym_proto::Message {
         use netronym_proto::{Message, Name, Question};
         let ctx = netronym_server::RequestContext {
             remote: format!("{from}:5353").parse().unwrap(),
             local: "127.0.0.1:53".parse().unwrap(),
-            protocol: netronym_server::Protocol::Udp,
-            client_id: None,
+            protocol: if client_id.is_some() {
+                netronym_server::Protocol::Tls
+            } else {
+                netronym_server::Protocol::Udp
+            },
+            client_id: client_id.map(|c| netronym_server::ClientId::new(c).unwrap()),
         };
         let mut q = Message::query(1, Question::new(Name::parse(name).unwrap(), qtype));
         q.header.rd = true;

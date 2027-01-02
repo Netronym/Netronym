@@ -587,6 +587,8 @@ mod tests {
             time_ms: 0,
             client: "192.0.2.1".into(),
             client_name: None,
+            persistent: false,
+            dns_client_id: None,
             group: None,
             protocol: "udp".into(),
             qname: "a.test".into(),

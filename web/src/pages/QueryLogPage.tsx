@@ -1,5 +1,5 @@
 // The query log: newest first, filtered on the server, paged with "Load more".
-import { ActionIcon, Autocomplete, Badge, Button, Card, Code, Group, Menu, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Anchor, Autocomplete, Badge, Button, Card, Code, Group, Menu, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { IconDownload, IconPlayerPause, IconPlayerPlay, IconRefresh, IconShieldCheck, IconTrash } from "@tabler/icons-react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router";
 import { api, unwrap, type Schemas } from "../api/client";
 import { useAuth } from "../auth";
+import { clientLabel, clientSecondary } from "../components/clientlabel";
 import { dedupeById, useLiveQueryLog } from "../components/live";
 import { NodeSelect } from "../components/NodeSelect";
 import { PageHeader } from "../components/PageHeader";
@@ -104,17 +105,11 @@ export function QueryLogPage() {
       setLive(false);
     }
   }, [stream.error]);
-  const clients = useQuery({
-    queryKey: ["clients"],
-    queryFn: () => unwrap(api.GET("/filtering/clients")),
-    enabled: can("filtering"),
-  });
   const groups = useQuery({
     queryKey: ["groups"],
     queryFn: () => unwrap(api.GET("/filtering/groups")),
     enabled: can("filtering"),
   });
-  const persistent = new Set((clients.data ?? []).map((c) => c.name));
   const exportLog = async (format: "csv" | "jsonl") => {
     const q = new URLSearchParams({ format });
     for (const [k, v] of Object.entries(filters)) if (v) q.set(k, v);
@@ -319,11 +314,20 @@ export function QueryLogPage() {
                     </Text>
                   </Table.Td>
                   <Table.Td>
-                    <Text size="sm">{r.client_name ?? r.client}</Text>
+                    <Anchor
+                      component="button"
+                      type="button"
+                      size="sm"
+                      c="inherit"
+                      onClick={() => {
+                        setClient(clientLabel(r));
+                        setParam("client", clientLabel(r));
+                      }}
+                    >
+                      {clientLabel(r)}
+                    </Anchor>
                     <Text size="xs" c="dimmed">
-                      {r.client_name ? r.client : ""}
-                      {r.group ? `${r.client_name ? " · " : ""}${r.group}` : ""} · {r.protocol}
-                      {r.node ? ` · ${r.node}` : ""}
+                      {[...clientSecondary(r), ...(r.group ? [r.group] : []), r.protocol, ...(r.node ? [r.node] : [])].join(" · ")}
                     </Text>
                   </Table.Td>
                   <Table.Td>
@@ -389,7 +393,7 @@ export function QueryLogPage() {
                       blocked={r.kind === "blocked"}
                       client={r.client}
                       clientName={r.client_name}
-                      persistentClient={!!r.client_name && persistent.has(r.client_name)}
+                      persistentClient={r.persistent}
                       group={r.group}
                       onFilter={() => {
                         setName(r.qname);

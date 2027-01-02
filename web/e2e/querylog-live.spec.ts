@@ -32,6 +32,24 @@ test("the query log follows new queries live, and pauses", async ({ page }) => {
   expect((await page.request.delete("/api/v1/stats")).status()).toBe(204);
 });
 
+test("a persistent client's rows show its name", async ({ page }) => {
+  await login(page);
+  const made = await page.request.post("/api/v1/filtering/clients", { data: { name: "e2e-named", ids: ["127.0.0.1"] } });
+  expect(made.status()).toBe(201);
+  try {
+    expect((await page.request.post("/api/v1/tools/dns-query", { data: { server: "this", name: "named.e2e.test" } })).status()).toBe(200);
+    await page.getByRole("link", { name: "Query log" }).click();
+    const main = page.getByRole("main");
+    const row = main.getByTestId("querylog-row").filter({ hasText: "named.e2e.test" });
+    await expect(row).toHaveCount(1, { timeout: 5000 });
+    await expect(row.getByRole("button", { name: "e2e-named" })).toBeVisible();
+    await expect(row).toContainText("127.0.0.1");
+  } finally {
+    await page.request.delete("/api/v1/filtering/clients/e2e-named");
+    await page.request.delete("/api/v1/stats");
+  }
+});
+
 test("the dashboard shows a protection change without a reload", async ({ page }) => {
   await login(page);
   const card = page.locator("div.mantine-Card-root", { has: page.getByRole("heading", { name: "Protection" }) });

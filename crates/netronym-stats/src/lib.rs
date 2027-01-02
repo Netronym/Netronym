@@ -69,6 +69,9 @@ pub struct ReplayRow {
     pub time_ms: i64,
     pub client: String,
     pub client_name: Option<String>,
+    /// Whether `client_name` is a configured (persistent) client's name.
+    pub persistent: bool,
+    pub dns_client_id: Option<String>,
     pub qname: String,
     pub qtype: String,
 }
@@ -128,8 +131,14 @@ pub struct Entry {
     /// Unix milliseconds.
     pub time_ms: i64,
     pub client: IpAddr,
-    /// The persistent client's name.
+    /// The client's name: the persistent client's, else the name learned at run time (DHCP,
+    /// hosts, router, PTR, mDNS).
     pub client_name: Option<String>,
+    /// Whether `client_name` is a configured (persistent) client's name; false for a name
+    /// learned at run time.
+    pub persistent: bool,
+    /// The ClientID the query arrived with (`<id>.server_name`, `/dns-query/<id>`), as sent.
+    pub dns_client_id: Option<String>,
     pub group: Option<String>,
     /// The ids of the persistent client and of the group (counted, not stored in the log).
     pub client_id: Option<Arc<str>>,

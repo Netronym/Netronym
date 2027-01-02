@@ -363,6 +363,7 @@ impl Pipeline {
                     )
                 }
             };
+        let persistent = client_name.is_some();
         // Clients that are not configured are named by what is learned at run time.
         let client_name = client_name.or_else(|| {
             let filtering = self.filters.get().map(|f| f.current());
@@ -392,6 +393,8 @@ impl Pipeline {
             time_ms,
             client,
             client_name,
+            persistent,
+            dns_client_id: ctx.client_id.as_ref().map(|c| c.as_str().to_owned()),
             group,
             client_id,
             group_id,

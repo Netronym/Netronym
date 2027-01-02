@@ -292,6 +292,38 @@ test("blocked services, pause, dark mode, API token, logout", async ({ page }) =
   await expect(page).toHaveURL(/\/login$/);
 });
 
+test("a service of your own is blocked like a built-in one", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "Blocked services" }).click();
+  await page.getByRole("button", { name: "Add a service" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Id", { exact: true }).fill("e2e_own");
+  await dialog.getByLabel("Name", { exact: true }).fill("E2E own");
+  // A rule that is not a plain domain is refused before it is sent.
+  await dialog.getByLabel("Domains").fill("*.own.e2e-service.test");
+  await expect(dialog.getByText("Line 1:")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+  await dialog.getByLabel("Domains").fill("own.e2e-service.test\n||other.e2e-service.test^");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByTestId("custom-services").getByRole("cell", { name: "e2e_own", exact: true })).toBeVisible();
+  try {
+    await page.getByPlaceholder("Search services").fill("e2e own");
+    await page.getByRole("checkbox", { name: "E2E own" }).check();
+    await expect(page.getByTestId("custom-badge")).toBeVisible();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Saved").last()).toBeVisible();
+    await page.goto("/filtering/check?name=www.own.e2e-service.test&client=192.0.2.99");
+    await expect(page.getByText("Blocked service", { exact: true })).toBeVisible();
+    // Still named by the global settings: it cannot be deleted.
+    expect((await page.request.delete("/api/v1/filtering/services/custom/e2e_own")).status()).toBe(409);
+  } finally {
+    const global = await (await page.request.get("/api/v1/filtering/global")).json();
+    const ids: string[] = (global.blocked_services?.ids ?? []).filter((id: string) => id !== "e2e_own");
+    await page.request.patch("/api/v1/filtering/global", { data: { blocked_services: { ...global.blocked_services, ids } } });
+    expect((await page.request.delete("/api/v1/filtering/services/custom/e2e_own")).status()).toBe(204);
+  }
+});
+
 test("list fields as text, filter list picker, notifications", async ({ page }) => {
   await login(page);
   // A list field switches to one entry per line (for every list field), kept A-Z.
@@ -504,6 +536,48 @@ test("a seen address can be put in a group", async ({ page }) => {
   // Later tests rely on 127.0.0.1 being unconfigured.
   expect((await page.request.delete(`${api}/clients/${encodeURIComponent(made?.name ?? "")}`)).status()).toBe(204);
   expect((await page.request.delete(`${api}/groups/Lab`)).status()).toBe(204);
+});
+
+test("a list with a mirror shows where its copy comes from", async ({ page }) => {
+  test.skip(!process.env.NETRONYM_CONFIG, "needs the server's configuration directory");
+  await login(page);
+  await page.getByRole("link", { name: "Filter lists" }).click();
+  await page.getByRole("button", { name: "Add a list" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "URL or file" }).fill("http://127.0.0.1:9/e2e-own.txt");
+  await dialog.getByRole("combobox", { name: /^Mirrors/ }).fill("http://user:pw@mirror.e2e.test:8443/e2e.txt?key=K");
+  await dialog.getByRole("combobox", { name: /^Mirrors/ }).press("Enter");
+  await dialog.getByRole("switch", { name: "Enabled" }).click();
+  await dialog.getByRole("button", { name: "Add and download" }).click();
+  await expect(page.getByRole("dialog", { name: "Add a filter list" })).toHaveCount(0);
+  const row = page.getByRole("row").filter({ hasText: "e2e-own.txt" });
+  // The mirror is shown without its secrets.
+  await row.locator("summary", { hasText: "Addresses" }).click();
+  await expect(row.getByText(/^http:\/\/\*{8}@mirror\.e2e\.test:8443\/e2e\.txt\?\*{8} · mirror/)).toBeVisible();
+  await expect(row.getByTestId("badge-mirror")).toHaveCount(0);
+
+  // What a refresh that took the mirror's copy leaves behind.
+  const lists = await (await page.request.get("/api/v1/filtering/lists")).json();
+  const id = lists.find((l: { url: string }) => l.url.includes("e2e-own.txt")).id;
+  const dir = path.join(path.dirname(process.env.NETRONYM_CONFIG ?? ""), "data", "filters");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, `${id}.json`),
+    JSON.stringify({
+      source: "http://127.0.0.1:9/e2e-own.txt",
+      served_from: "http://user:pw@mirror.e2e.test:8443/e2e.txt?key=K",
+      fallback_since: Math.floor(Date.now() / 1000) - 3600,
+      url_error: "[127.0.0.1:9] returned HTTP status 500",
+    }),
+  );
+  await page.reload();
+  await expect(row.getByTestId("badge-mirror")).toHaveText("Mirror: mirror.e2e.test:8443");
+  await row.locator("summary", { hasText: "Addresses" }).click();
+  await expect(row.getByText(/in use/)).toBeVisible();
+
+  await row.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await expect(row).toHaveCount(0);
 });
 
 test("a trial list counts what it would block and can be enforced", async ({ page }) => {

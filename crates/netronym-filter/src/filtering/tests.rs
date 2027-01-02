@@ -397,6 +397,47 @@ fn unknown_services_are_reported() {
 }
 
 #[test]
+fn a_group_blocks_a_service_of_your_own() {
+    let config: FilteringConfig = toml::from_str(
+        r#"
+blocked_services = { ids = ["mine", "youtube"] }
+
+[[service]]
+id = "mine"
+name = "My things"
+rules = ["thing.example", "||other.example^"]
+
+[[service]]
+id = "youtube"
+rules = ["yt-extra.example"]
+"#,
+    )
+    .unwrap();
+    let f = Filtering::new(&config, &lists(), HostsTable::default()).unwrap();
+    assert!(f.missing_services().is_empty());
+    for (name, service) in [
+        ("www.thing.example", "mine"),
+        ("other.example", "mine"),
+        ("www.youtube.com", "youtube"),
+        ("yt-extra.example", "youtube"),
+    ] {
+        let v = decide(&f, "192.168.1.5", None, name, Rtype::A);
+        assert_eq!(v.service.as_deref(), Some(service), "{name}");
+    }
+    assert!(f.services()["mine"].custom.is_some());
+    let bad: FilteringConfig = toml::from_str(
+        r#"
+[[service]]
+id = "mine"
+rules = ["@@thing.example"]
+"#,
+    )
+    .unwrap();
+    let e = Filtering::new(&bad, &lists(), HostsTable::default()).unwrap_err();
+    assert!(e.contains("mine") && e.contains("@@thing.example"), "{e}");
+}
+
+#[test]
 fn invalid_configurations() {
     let bad = |toml_text: &str| {
         let config: FilteringConfig = toml::from_str(toml_text).unwrap();

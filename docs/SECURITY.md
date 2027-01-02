@@ -95,6 +95,18 @@ The defaults:
 - **Local files through the API:** filter list and hosts file paths set by filtering editors
   must be under the configuration or data directory (or be `/etc/hosts`), after resolving
   symbolic links; `..` is refused.
+- **List mirrors:** a mirror is a second origin for the same list. The catalog's pairs come from
+  AdGuard's registry (the same trust as the catalog); `mirrors` are your choice. Only a failing
+  `url` makes the server ask another address, and a copy from one must be a list, at most 48
+  hours older than the copy in use and within half to twice the size of the last copy from `url`.
+  That bounds a hostile or broken mirror but does not prevent it: it can still add up to twice the
+  rules. Addresses you did not type (the catalog's other address for a list and the mirror
+  families' addresses) are used over `https` only and their copy is held to plain block rules
+  (no exceptions, rewrites or wildcards beyond one leading `*.`), because you never chose them. Logs, errors and messages name a mirror by its host only.
+- **Services of your own:** `[[filtering.service]]` rules are plain domains (no exceptions,
+  options, wildcards or regular expressions), so a definition can only block the names it
+  spells out. `replace = true` lets a user with Filtering Modify access narrow what a catalog
+  service blocks; that is the same authority as editing the policy that names the service.
 - **Optional hardening:** `[http] acl` limits who reaches the web service, `read_only` refuses
   all changes through it, and `login_attempts`/`login_block_secs` tune the lockout.
 - **The command line token:** at each start the server writes a new random token to

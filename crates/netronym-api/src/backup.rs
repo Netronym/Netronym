@@ -816,6 +816,8 @@ mod tests {
                     time_ms: netronym_stats::now_ms() - 1000,
                     client: "192.0.2.1".parse().unwrap(),
                     client_name: None,
+                    persistent: false,
+                    dns_client_id: None,
                     group: None,
                     client_id: None,
                     group_id: None,

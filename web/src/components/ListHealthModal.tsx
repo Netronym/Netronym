@@ -60,6 +60,12 @@ export function ListHealthModal({
           <Text size="sm">{t("In use since: {{when}}", { when: when(health.loaded_since) })}</Text>
           {health.stale_since && <Text size="sm">{t("Unchanged since: {{when}}", { when: when(health.stale_since) })}</Text>}
         </Group>
+        {health.served_from && (
+          <Text size="sm" data-testid="served-from">
+            {t("Served from: {{host}} since {{when}}", { host: health.served_from, when: when(health.served_since) })}
+            {health.url_error ? ` (${t("the list's own address failed: {{error}}", { error: health.url_error })})` : ""}
+          </Text>
+        )}
         {removalSuggested(health) && health.covered_by && (
           <Alert color="blue" variant="light" data-testid="removal-suggested">
             <Stack gap="xs">

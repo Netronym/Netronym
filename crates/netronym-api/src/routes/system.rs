@@ -780,6 +780,44 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
             Some("/filtering/lists?failed=1"),
         ),
     }
+    let on_mirror: Vec<(String, String, u64, String)> = filtering
+        .lists
+        .iter()
+        .filter(|l| l.enabled)
+        .filter_map(|l| {
+            let m = server.filters.store().meta(l.id)?;
+            let from = m.served_from.as_deref()?;
+            Some((
+                netronym_server::filterlists::list_label(l),
+                netronym_server::filterlists::mirrors::host_of(from).to_owned(),
+                m.fallback_since,
+                m.url_error.unwrap_or_default(),
+            ))
+        })
+        .collect();
+    match on_mirror.as_slice() {
+        [] => {}
+        [(name, host, since, why)] => add(
+            Level::Info,
+            "filter_list_on_mirror",
+            format!(
+                "Filter list {name} comes from mirror {host} since {}: {why}",
+                day(*since)
+            ),
+            Some("/filtering/lists"),
+        ),
+        [(name, host, since, _), ..] => add(
+            Level::Info,
+            "filter_list_on_mirror",
+            format!(
+                "{} filter lists come from a mirror because their own address fails, e.g. {name} \
+                 (from {host} since {})",
+                on_mirror.len(),
+                day(*since)
+            ),
+            Some("/filtering/lists"),
+        ),
+    }
     let duplicates = netronym_server::filterlists::duplicate_lists(&filtering.lists);
     if !duplicates.is_empty() {
         add(

@@ -19,7 +19,7 @@ export function FilterSettingsPage() {
   const status = useQuery({ queryKey: ["filtering"], queryFn: () => unwrap(api.GET("/filtering")) });
   const global = useQuery({ queryKey: ["global"], queryFn: () => unwrap(api.GET("/filtering/global")) });
   const [policy, setPolicy] = useState<Policy>({});
-  const [opts, setOpts] = useState({ protection: true, update_interval_hours: 24, max_list_size_mb: 256, stale_after_days: 30, hosts: [] as string[], systemHosts: true, firefox: false, icloud: false });
+  const [opts, setOpts] = useState({ protection: true, update_interval_hours: 24, max_list_size_mb: 256, stale_after_days: 30, hosts: [] as string[], systemHosts: true, firefox: false, icloud: false, catalogMirrors: true });
   useEffect(() => {
     if (global.data) setPolicy(global.data);
   }, [global.data]);
@@ -35,6 +35,7 @@ export function FilterSettingsPage() {
         systemHosts: s.hosts_files == null,
         firefox: s.block_firefox_doh,
         icloud: s.block_icloud_private_relay,
+        catalogMirrors: s.catalog_mirrors,
       });
     }
   }, [status.data]);
@@ -55,6 +56,7 @@ export function FilterSettingsPage() {
     hosts_files: opts.systemHosts ? null : opts.hosts,
     block_firefox_doh: opts.firefox,
     block_icloud_private_relay: opts.icloud,
+    catalog_mirrors: opts.catalogMirrors,
   });
   const savePolicy = useMutation({
     mutationFn: async () => {
@@ -100,6 +102,13 @@ export function FilterSettingsPage() {
               max={3650}
               value={opts.stale_after_days}
               onChange={(v) => setOpts({ ...opts, stale_after_days: Number(v) || 0 })}
+            />
+            <Switch
+              label={t("Use catalog mirrors")}
+              description={t("A list that is in the catalog is also fetched from the catalog's other address when its own address fails. A list's own mirrors take precedence.")}
+              checked={opts.catalogMirrors}
+              disabled={!modify}
+              onChange={(e) => setOpts({ ...opts, catalogMirrors: e.currentTarget.checked })}
             />
             <Switch label={t("Answer from the system's hosts file")} checked={opts.systemHosts} onChange={(e) => setOpts({ ...opts, systemHosts: e.currentTarget.checked })} />
             {!opts.systemHosts && (

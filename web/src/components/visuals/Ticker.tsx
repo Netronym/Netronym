@@ -1,6 +1,7 @@
 import { Group, Text } from "@mantine/core";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { clientLabel } from "../clientlabel";
 import { useLiveQueryLog } from "../live";
 import { TICKER_CAP, pushTicker } from "./wall";
 
@@ -21,7 +22,7 @@ export function Ticker({ enabled, paused }: { enabled: boolean; paused: boolean 
       )}
       {rows.map((r) => (
         <Text key={r.id} size="sm" ff="monospace" c={r.kind === "blocked" ? "red" : undefined} style={{ whiteSpace: "nowrap" }}>
-          {time(r.time_ms)} {r.client_name ?? r.client} → {r.qname} ({r.kind})
+          {time(r.time_ms)} {clientLabel(r)} → {r.qname} ({r.kind})
         </Text>
       ))}
     </Group>
