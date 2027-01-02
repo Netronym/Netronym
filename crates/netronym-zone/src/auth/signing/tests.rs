@@ -55,16 +55,22 @@ fn zone() -> AuthZones {
 }
 
 fn keys(alg: Algorithm) -> Vec<ZoneKey> {
-    vec![
-        ZoneKey::new(
-            SigningKey::generate_with_size(alg, 1024).unwrap(),
-            KeyType::KeySigning,
-        ),
-        ZoneKey::new(
-            SigningKey::generate_with_size(alg, 1024).unwrap(),
-            KeyType::ZoneSigning,
-        ),
-    ]
+    // Random keys: two with the same 16-bit tag (1 in 65,536) are refused, so draw again.
+    loop {
+        let keys = vec![
+            ZoneKey::new(
+                SigningKey::generate_with_size(alg, 1024).unwrap(),
+                KeyType::KeySigning,
+            ),
+            ZoneKey::new(
+                SigningKey::generate_with_size(alg, 1024).unwrap(),
+                KeyType::ZoneSigning,
+            ),
+        ];
+        if keys[0].key_tag() != keys[1].key_tag() {
+            return keys;
+        }
+    }
 }
 
 fn signed(proof: NxProof) -> AuthZones {
