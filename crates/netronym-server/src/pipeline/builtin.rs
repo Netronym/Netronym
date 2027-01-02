@@ -4,6 +4,11 @@
 //! `Apps/NxDomainOverrideApp/App.cs`, `Apps/DropRequestsApp/App.cs` and
 //! `Apps/DefaultRecordsApp/App.cs` (GPL-3.0), translated to Rust and modified.
 //!
+//! Adapted from TelltaleDNS `crates/telltale/src/pipeline_answers.rs` (`find_address`,
+//! `exemption`) and `crates/telltale/src/pipeline.rs` (Apache-2.0 OR MIT, used under MIT, see
+//! NOTICE): the rebinding exemption judged by the asked name and by the routes that forward
+//! it, the SVCB/HTTPS address hints, and no DNS64 from refused answers.
+//!
 //! - Request dropping: before rate limiting.
 //! - DNS64: AAAA answers made from A records, and PTR queries for
 //!   synthesized addresses answered with a CNAME to the IPv4 reverse name.
@@ -22,8 +27,8 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use netronym_filter::features::{Dns64, FilterAaaa, NxdomainOverride, Rebinding};
-use netronym_filter::{ClientInfo, Effective};
-use netronym_proto::rdata::Soa;
+use netronym_filter::{ClientInfo, Effective, Reason};
+use netronym_proto::rdata::{Soa, SvcParamValue};
 
 use super::*;
 use crate::features::DefaultRecords;
@@ -94,6 +99,18 @@ impl Pipeline {
     fn lookup(&self, name: Name, qtype: Rtype) -> super::filter::HookFuture<'_, Option<Message>> {
         Box::pin(async move {
             self.direct_query(Question::new(name, qtype), false, A_QUERY_TIMEOUT)
+                .await
+        })
+    }
+
+    /// [`Pipeline::lookup`] that also returns what the request's filtering decided.
+    fn lookup_noted(
+        &self,
+        name: Name,
+        qtype: Rtype,
+    ) -> super::filter::HookFuture<'_, Option<(Message, super::meta::QueryMeta)>> {
+        Box::pin(async move {
+            self.direct_query_noted(Question::new(name, qtype), false, false, A_QUERY_TIMEOUT)
                 .await
         })
     }
@@ -174,7 +191,10 @@ impl Pipeline {
             response = nxdomain_override(nx, request, &q, response);
         }
         if let Some(d) = &eff.dns64 {
-            response = self.dns64(d, request, &q, response).await;
+            let exempt = super::meta::read(|m| m.rebinding_exempt).unwrap_or(false);
+            response = self
+                .dns64(d, eff.rebinding.as_ref(), exempt, request, &q, response)
+                .await;
         } else if let Some(f) = &eff.filter_aaaa {
             response = self.filter_aaaa(f, request, &q, response).await;
         }
@@ -234,9 +254,17 @@ impl Pipeline {
     }
 
     /// DNS64 (RFC 6147 5.1): AAAA records the answer lacks are synthesized from A records.
+    ///
+    /// With rebinding protection on for the client, an A record the protection would remove is
+    /// not turned into an AAAA record, unless the request is exempt or the A lookup was
+    /// answered locally (a hosted zone, a DNS rewrite, a `$dnsrewrite` rule or a hosts file):
+    /// only what came from upstream can rebind. The A lookup is an own lookup, so it runs under the policy that
+    /// matches `0.0.0.0`, which may already have removed records: that is stricter, and fine.
     async fn dns64(
         &self,
         d: &Dns64,
+        rebinding: Option<&Rebinding>,
+        exempt: bool,
         request: &Message,
         q: &Question,
         response: Message,
@@ -255,9 +283,16 @@ impl Pipeline {
             response.answers = kept;
             return response;
         }
-        let Some(a) = self.lookup(q.name.clone(), Rtype::A).await else {
+        let Some((a, noted)) = self.lookup_noted(q.name.clone(), Rtype::A).await else {
             return response;
         };
+        let local = a.header.aa
+            || noted.reason.is_some_and(|r| {
+                matches!(
+                    r,
+                    Reason::Rewritten | Reason::RewrittenRule | Reason::RewrittenHosts
+                )
+            });
         let soa_ttl = response
             .authority
             .first()
@@ -265,8 +300,11 @@ impl Pipeline {
             .map_or(600, |r| r.ttl);
         let mut out = response;
         out.answers = kept;
+        let qname = q.name.to_string();
+        let checked = rebinding.filter(|_| !exempt && !local);
         for r in &a.answers {
             if let Rdata::A(v4) = r.rdata
+                && !checked.is_some_and(|rb| rb.refuses(&qname, IpAddr::V4(v4), None))
                 && let Some(v6) = d.synthesize(v4)
             {
                 out.answers.push(ResourceRecord::new(
@@ -330,36 +368,53 @@ impl Pipeline {
         out
     }
 
-    /// Rebinding protection for a resolved answer on the default route (conditional forwarders
-    /// are trusted).
+    /// Rebinding protection for a resolved answer. It is judged by the name asked, not by the
+    /// record owners (a CNAME into `home.arpa` must not make a public name's answer pass), and
+    /// not applied when `exempt` (a conditional forwarder or a `[/domain/]` upstream of the
+    /// policy routes the name) or when a hosted zone answered.
     pub(super) fn rebinding_protection(
         &self,
         eff: &Effective,
-        route_default: bool,
+        exempt: bool,
         mut response: Message,
     ) -> Message {
         let Some(r) = &eff.rebinding else {
             return response;
         };
-        if !route_default || response.header.aa {
+        if exempt || response.header.aa {
             return response;
         }
+        let Some(qname) = response.question().map(|q| q.name.to_string()) else {
+            return response;
+        };
+        if r.exempt(&qname) {
+            return response;
+        }
+        let dns64 = eff.dns64.as_ref();
         let before = response.answers.len();
-        response.answers.retain(|rr| !refused(r, rr));
+        response.answers.retain(|rr| !refused(r, dns64, &qname, rr));
         if response.answers.len() != before {
-            tracing::debug!(name = ?response.question().map(|q| q.name.to_string()), removed = before - response.answers.len(), "rebinding protection removed private addresses");
+            tracing::debug!(name = %qname, removed = before - response.answers.len(), "rebinding protection removed private addresses");
         }
         response
     }
 }
 
-fn refused(r: &Rebinding, rr: &ResourceRecord) -> bool {
-    let ip = match rr.rdata {
-        Rdata::A(a) => IpAddr::V4(a),
-        Rdata::Aaaa(a) => IpAddr::V6(a),
-        _ => return false,
-    };
-    r.refuses(&rr.name.to_string(), ip)
+/// Whether `rr` (an answer to `qname`) carries an address the protection refuses: its own, or
+/// a hint of an HTTPS or SVCB record (the whole record goes; clients fall back to A and AAAA,
+/// which are judged on their own).
+fn refused(r: &Rebinding, dns64: Option<&Dns64>, qname: &str, rr: &ResourceRecord) -> bool {
+    let refuses = |ip: IpAddr| r.refuses(qname, ip, dns64);
+    match &rr.rdata {
+        Rdata::A(a) => refuses(IpAddr::V4(*a)),
+        Rdata::Aaaa(a) => refuses(IpAddr::V6(*a)),
+        Rdata::Https(s) | Rdata::Svcb(s) => s.params.iter().any(|(_, p)| match p {
+            SvcParamValue::Ipv4Hint(v) => v.iter().any(|a| refuses(IpAddr::V4(*a))),
+            SvcParamValue::Ipv6Hint(v) => v.iter().any(|a| refuses(IpAddr::V6(*a))),
+            _ => false,
+        }),
+        _ => false,
+    }
 }
 
 /// NXDOMAIN override, for names with a rule only.

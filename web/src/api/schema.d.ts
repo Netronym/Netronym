@@ -3790,7 +3790,10 @@ export interface components {
              * @description Overrides `[filtering] stale_after_days` for this list; 0: never.
              */
             stale_after_days?: number | null;
-            /** @description `http://`, `https://`, or a local path. */
+            /**
+             * @description `http://`, `https://`, or a local path. Shown with credentials and query as `********`;
+             *     sending it back unchanged keeps them.
+             */
             url: string;
         };
         /** @description The filtering configuration changed: refetch groups, clients and global settings. */
@@ -5346,7 +5349,12 @@ export interface components {
             private_domains?: string[];
             /**
              * @description Addresses not accepted from the internet. Default: loopback, private, link-local,
-             *     shared (CGNAT) and "this network" ranges of both families.
+             *     shared (CGNAT) and "this network" ranges of both families, and the deprecated
+             *     site-local range `fec0::/10`. An IPv6 address that carries an IPv4 one (mapped,
+             *     compatible, translated, `64:ff9b::/96`, 6to4, or under the policy's DNS64 prefix) is
+             *     also refused when the IPv4 address is in the list. `64:ff9b::/96` itself is not in the
+             *     default: NAT64 answers carry public IPv4 addresses, and listing the prefix would strip
+             *     every DNS64 answer.
              */
             private_networks?: string[];
         };

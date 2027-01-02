@@ -271,6 +271,17 @@ impl Head {
             .prepare_cached("SELECT changes, details FROM entries WHERE id = ?1")
             .and_then(|mut st| st.query_row([self.id], |r| Ok((r.get(0)?, r.get(1)?))))
             .map_err(err)?;
+        let mut changes =
+            serde_json::from_str::<Vec<Change>>(&changes).map_err(|e| e.to_string())?;
+        for change in &mut changes {
+            if let Change::Settings { ops, .. }
+            | Change::Filtering { ops, .. }
+            | Change::Users { ops, .. }
+            | Change::ZoneState { ops, .. } = change
+            {
+                super::diff::redact_list_urls(ops);
+            }
+        }
         Ok(Entry {
             id: self.id,
             uid: self.uid,
@@ -285,7 +296,7 @@ impl Head {
             },
             action: self.action,
             target: self.target,
-            changes: serde_json::from_str::<Vec<Change>>(&changes).map_err(|e| e.to_string())?,
+            changes,
             details: serde_json::from_str::<Map<String, Value>>(&details)
                 .map_err(|e| e.to_string())?,
             node: None,

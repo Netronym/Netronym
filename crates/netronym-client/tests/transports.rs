@@ -518,6 +518,36 @@ async fn doh_through_http_proxy() {
     assert_eq!((seen.count(), pseen.conns()), (1, 1));
 }
 
+#[tokio::test]
+async fn doh_status_is_logged_once_a_minute_and_only_when_asked() {
+    let cert = cert();
+    let (on, _) = doh_server(&cert, b"h2", answering()).await;
+    let (off, _) = doh_server(&cert, b"h2", answering()).await;
+    // Only `/dns-query` answers; any other path gets a 400.
+    let bad = |port: u16| format!("https://localhost:{port}/other (127.0.0.1)");
+    let mut s = settings(Some(&cert));
+    s.retries = 1;
+    s.log_http_status = true;
+    let logging = client(&[&bad(on.port())], s.clone());
+    s.log_http_status = false;
+    let quiet = client(&[&bad(off.port())], s);
+    for _ in 0..2 {
+        assert!(matches!(
+            logging.resolve(q("a.example.")).await,
+            Err(ClientError::HttpStatus { status: 400, .. })
+        ));
+        assert!(quiet.resolve(q("a.example.")).await.is_err());
+    }
+    assert_eq!(
+        netronym_client::statuslog::lines_written(&format!("localhost:{}", on.port())),
+        1
+    );
+    assert_eq!(
+        netronym_client::statuslog::lines_written(&format!("localhost:{}", off.port())),
+        0
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_workers_return_first_answer() {
     let slow_hits = Arc::new(AtomicUsize::new(0));

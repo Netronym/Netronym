@@ -33,6 +33,8 @@ async fn server() -> String {
                             body.len()
                         )
                     }
+                    "/signed" => "HTTP/1.1 302 Found\r\nLocation: /x?sig=S\r\nContent-Length: 0\r\n\r\n".to_string(),
+                    x if x.starts_with("/x?") => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_string(),
                     "/old" => "HTTP/1.1 301 Moved Permanently\r\nLocation: /list\r\nContent-Length: 0\r\n\r\n".to_string(),
                     "/big" => format!("HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\n{}", "x".repeat(2000)),
                     _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
@@ -98,6 +100,30 @@ async fn conditional_redirects_and_limits() {
             .await
             .is_err()
     );
+}
+
+/// Errors name the URL without its credentials and query, also after a redirect.
+#[tokio::test]
+async fn errors_do_not_carry_url_secrets() {
+    let base = server().await;
+    let s = settings();
+    let with_userinfo = base.replacen("http://", "http://u:p@", 1);
+    let err = download(
+        &format!("{with_userinfo}/l.txt?token=T"),
+        &Validators::default(),
+        &s,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("404") && err.contains("********"), "{err}");
+    assert!(!err.contains("u:p") && !err.contains("token=T"), "{err}");
+    let err = download(&format!("{base}/signed"), &Validators::default(), &s)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("500") && err.contains("/x?********"), "{err}");
+    assert!(!err.contains("sig=S"), "{err}");
 }
 
 /// `request` sends the method, headers and body as given and returns any status with its body.

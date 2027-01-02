@@ -2,12 +2,14 @@
 
 use serde_json::Value;
 
-use super::Op;
+use super::{Op, UrlKey};
 
 /// What a secret shows as once its fingerprint is dropped.
 const MASKED: &str = crate::reload::REDACTED;
 /// Marks a secret that still carries its fingerprint (so a change of it can be told).
 const FINGERPRINTED: &str = "********#";
+/// Separates a redacted URL from the fingerprint of its credentials and query.
+const URL_FINGERPRINT: char = '\u{1f}';
 
 const TOTAL_LIMIT: usize = 64 << 10;
 const OP_LIMIT: usize = 16 << 10;
@@ -15,11 +17,79 @@ const ITEM_LIMIT: usize = 50;
 const RECORD_LIMIT: usize = 500;
 const TOO_LARGE: &str = "(too large to show)";
 
+/// FNV-1a, for the fingerprints of settings secrets, which only live while a difference is
+/// computed. Stored fingerprints (list URLs) are keyed: see [`fingerprint_url`].
+fn hash(text: &str) -> String {
+    let h = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{h:016x}")
+}
+
 fn fingerprint(text: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
-    text.hash(&mut h);
-    format!("{FINGERPRINTED}{:016x}", h.finish())
+    format!("{FINGERPRINTED}{}", hash(text))
+}
+
+/// `url` with its credentials and query hidden (as `redact_url`), followed by a fingerprint of
+/// those, so a change of only a secret can be told. [`mask`] drops the fingerprint. A URL
+/// without credentials or query, or one already redacted, is returned as it is.
+///
+/// The fingerprint is stored in the history's snapshots, so it is an HMAC-SHA256 under `key`
+/// (kept outside `audit.db`), cut to 16 hex characters: a leaked `audit.db` does not allow
+/// guessing a password offline. Without a key the URL carries no fingerprint.
+pub fn fingerprint_url(url: &str, key: &UrlKey) -> String {
+    if url.contains(URL_FINGERPRINT) {
+        return url.to_string();
+    }
+    let Some(shown) = crate::recordtypes::redact_url(url).filter(|s| s != url) else {
+        return url.to_string();
+    };
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let user = authority.rfind('@').map_or("", |i| &authority[..i]);
+    let query = rest
+        .split('#')
+        .next()
+        .and_then(|r| r.split_once('?'))
+        .map_or("", |(_, q)| q);
+    match key.mac(&format!("{user}\n{query}")) {
+        Some(mac) => format!("{shown}{URL_FINGERPRINT}{mac}"),
+        None => shown,
+    }
+}
+
+/// Whether `path` is (or holds, or lies under) the filter lists of `[filtering]`.
+fn list_path(path: &str) -> bool {
+    path == "filtering"
+        || path
+            .strip_prefix("filtering.filter_list")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', '.']))
+}
+
+fn redact_strings(v: &mut Value) {
+    match v {
+        Value::String(s) => *s = crate::recordtypes::redact_urls(s),
+        Value::Array(a) => a.iter_mut().for_each(redact_strings),
+        Value::Object(o) => o.values_mut().for_each(redact_strings),
+        _ => {}
+    }
+}
+
+/// Hides the credentials and query of the URLs in the operations on filter lists. Entries
+/// are immutable, and the first version of the history recorded list URLs in full, so this is
+/// done whenever entries are read.
+pub fn redact_list_urls(ops: &mut [Op]) {
+    for op in ops.iter_mut().filter(|o| list_path(&o.path)) {
+        for v in op
+            .old
+            .iter_mut()
+            .chain(op.new.iter_mut())
+            .chain(op.added.iter_mut())
+            .chain(op.removed.iter_mut())
+        {
+            redact_strings(v);
+        }
+    }
 }
 
 /// Replaces every secret of a settings document by `********#<fingerprint>`, so a change of a
@@ -175,24 +245,45 @@ fn array(path: &str, a: &[Value], b: &[Value], out: &mut Vec<Op>) {
     }
 }
 
+/// `url` without the fingerprint [`fingerprint_url`] added.
+pub fn url_shown(url: &str) -> &str {
+    url.split_once(URL_FINGERPRINT)
+        .map_or(url, |(shown, _)| shown)
+}
+
+/// What a string that carries a fingerprint shows as.
+fn without_fingerprint(s: &str) -> Option<String> {
+    if s.starts_with(FINGERPRINTED) {
+        return Some(MASKED.into());
+    }
+    s.split_once(URL_FINGERPRINT).map(|(shown, _)| shown.into())
+}
+
 fn mask_value(v: &mut Value) {
     match v {
-        Value::String(s) if s.starts_with(FINGERPRINTED) => *s = MASKED.into(),
+        Value::String(s) if without_fingerprint(s).is_some() => {
+            *s = without_fingerprint(s).unwrap_or_default()
+        }
         Value::Array(a) => a.iter_mut().for_each(mask_value),
         Value::Object(o) => o.values_mut().for_each(mask_value),
         _ => {}
     }
 }
 
-fn is_fingerprint(v: &Option<Value>) -> bool {
-    matches!(v, Some(Value::String(s)) if s.starts_with(FINGERPRINTED))
+fn shown(v: &Option<Value>) -> Option<String> {
+    match v {
+        Some(Value::String(s)) => without_fingerprint(s),
+        _ => None,
+    }
 }
 
 /// Drops the fingerprints: a secret that changed shows as `********` on both sides with
-/// `secret` set.
+/// `secret` set (a URL keeps the rest of it, which then is the same on both sides).
 pub fn mask(ops: &mut [Op]) {
     for op in ops {
-        if is_fingerprint(&op.old) && is_fingerprint(&op.new) {
+        if let (Some(a), Some(b)) = (shown(&op.old), shown(&op.new))
+            && a == b
+        {
             op.secret = true;
         }
         for v in op

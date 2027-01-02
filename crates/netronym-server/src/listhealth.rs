@@ -165,7 +165,7 @@ pub fn stale_lists(section: &FilteringSection, store: &ListStore) -> Vec<(String
         .iter()
         .filter_map(|l| {
             let since = stale_since(section, l, store.meta(l.id).as_ref())?;
-            Some((l.name.clone().unwrap_or_else(|| l.url.clone()), since))
+            Some((crate::filterlists::list_label(l), since))
         })
         .collect()
 }

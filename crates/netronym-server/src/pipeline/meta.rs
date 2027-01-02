@@ -36,6 +36,9 @@ pub struct QueryMeta {
     pub dnssec: Option<bool>,
     /// The trial lists that would have blocked the query.
     pub trial: Vec<u32>,
+    /// Rebinding protection does not apply to the query: it is not on the default route, or
+    /// a `[/domain/]` upstream of the policy routes the name.
+    pub rebinding_exempt: bool,
 }
 
 tokio::task_local! {
@@ -69,6 +72,11 @@ pub fn note_verdict(v: &Verdict) {
         m.also = v.rules.first().map(|r| r.also.clone()).unwrap_or_default();
         m.service = v.service.clone();
     });
+}
+
+/// Reads the current request's notes (`None` outside a request).
+pub fn read<T>(f: impl FnOnce(&QueryMeta) -> T) -> Option<T> {
+    META.try_with(|m| f(&m.borrow())).ok()
 }
 
 fn taken() -> QueryMeta {

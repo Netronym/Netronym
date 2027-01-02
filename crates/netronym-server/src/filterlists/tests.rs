@@ -341,6 +341,54 @@ enabled = false
     ));
 }
 
+#[tokio::test]
+async fn a_failed_list_keeps_its_url_secrets_out_of_the_error() {
+    let srv = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = srv.base.replacen("http://", "http://u:pw@", 1) + "/missing?token=T";
+    let s = section(&format!(
+        "[filtering]\nhosts_files = []\n[[filtering.filter_list]]\nid = 1\nurl = \"{url}\"\n"
+    ));
+    let service =
+        Arc::new(FilterService::new(dir.path(), s.clone(), netronym_proto::Name::root()).unwrap());
+    let report = service.refresh(&http(), false).await;
+    let RefreshOutcome::Failed(e) = &report[0].1 else {
+        panic!("{report:?}")
+    };
+    let stored = service.store().meta(1).unwrap().error.unwrap();
+    for text in [e, &stored] {
+        assert!(text.contains("404"), "{text}");
+        assert!(
+            !text.contains("u:pw") && !text.contains("token=T"),
+            "{text}"
+        );
+    }
+    let label = list_label(&s.lists[0]);
+    assert!(
+        label.contains("********@") && label.ends_with("/missing?********"),
+        "{label}"
+    );
+    let named = FilterListConfig {
+        name: Some("Mine".into()),
+        ..s.lists[0].clone()
+    };
+    assert_eq!(list_label(&named), "Mine");
+    let path = FilterListConfig {
+        url: "/etc/list.txt".into(),
+        ..named
+    };
+    assert_eq!(
+        list_label(&FilterListConfig { name: None, ..path }),
+        "/etc/list.txt"
+    );
+    let bad = FilterListConfig {
+        url: "ftp://u:pw@h.example/l?k=1".into(),
+        ..s.lists[0].clone()
+    };
+    let err = check_list_url(&bad).unwrap_err();
+    assert!(!err.contains("pw") && !err.contains("k=1"), "{err}");
+}
+
 #[test]
 fn special_domains_and_rewrite_ptrs() {
     let s = section(
@@ -678,6 +726,25 @@ fn enabling_a_list_notes_when_its_rules_came_into_use() {
     let store = service.store();
     assert!(store.meta(2).unwrap().loaded_since > 1_000_000);
     assert_eq!(store.meta(1).unwrap().loaded_since, 0);
+}
+
+#[test]
+fn a_stored_error_is_shown_without_the_urls_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ListStore::new(dir.path(), &lists_section("")).unwrap();
+    std::fs::create_dir_all(dir.path().join("filters")).unwrap();
+    store.save_meta(
+        1,
+        &ListMeta {
+            error: Some("GET https://u:pw@h.example/l.txt?key=K failed: timed out".into()),
+            ..Default::default()
+        },
+    );
+    let shown = store.meta(1).unwrap().error.unwrap();
+    assert_eq!(
+        shown,
+        "GET https://********@h.example/l.txt?******** failed: timed out"
+    );
 }
 
 #[test]

@@ -18,6 +18,7 @@ pub mod proxy;
 pub mod quality;
 mod random;
 pub mod resolve;
+pub mod statuslog;
 pub mod strategy;
 pub mod tls;
 pub mod xfr;

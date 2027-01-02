@@ -586,3 +586,88 @@ fn searching_and_recording_do_not_wait_for_each_other() {
         );
     }
 }
+
+#[test]
+fn list_url_fingerprints_are_keyed_and_the_key_is_private() {
+    let url = "https://user:hunter2@lists.example/l.txt?token=abc";
+    let key = UrlKey::new([1; 32]);
+    let one = fingerprint_url(url, &key);
+    assert_eq!(one, fingerprint_url(url, &key), "stable for a key");
+    assert_ne!(one, fingerprint_url(url, &UrlKey::new([2; 32])));
+    assert_ne!(
+        one,
+        fingerprint_url("https://user:other@lists.example/l.txt?token=abc", &key)
+    );
+    let (shown, mac) = one.split_once('\u{1f}').unwrap();
+    assert_eq!(shown, "https://********@lists.example/l.txt?********");
+    assert_eq!(mac.len(), 16);
+    assert!(!one.contains("hunter2") && !one.contains("abc"));
+    // Without a key nothing is kept but the redacted URL.
+    assert_eq!(fingerprint_url(url, &UrlKey::none()), shown);
+
+    // The key is made on first use, kept, and readable by the server's user only.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(KEY_FILE);
+    let a = log(dir.path(), AuditConfig::default());
+    assert!(!path.exists(), "made when first needed");
+    let made = fingerprint_url(url, a.url_key());
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len(), 32);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert_eq!(made, fingerprint_url(url, &UrlKey::load(dir.path())));
+    assert!(
+        !std::fs::read(dir.path().join(FILE))
+            .unwrap()
+            .windows(32)
+            .any(|w| w == bytes.as_slice())
+    );
+    // A key that lost its content is replaced, and shows a different fingerprint.
+    std::fs::write(&path, b"short").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), 5);
+    assert_ne!(made, fingerprint_url(url, &UrlKey::load(dir.path())));
+    assert_eq!(std::fs::read(&path).unwrap().len(), 32);
+    // A key that cannot be read (here a directory in its place) is left alone.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_ne!(
+        fingerprint_url(url, &UrlKey::load(dir.path())),
+        fingerprint_url(url, &UrlKey::none())
+    );
+    assert!(path.is_dir(), "an unreadable key is not deleted");
+}
+
+#[test]
+fn entries_recorded_with_full_list_urls_read_back_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log(dir.path(), AuditConfig::default());
+    let raw = "https://user:hunter2@lists.example/l.txt?token=abc";
+    let ops = json!([
+        {"path": "filtering.filter_list[1].url", "old": raw, "new": "https://u:p@b.example/x?k=v"},
+        {"path": "filtering.filter_list[2]", "new": {"id": 2, "url": raw}},
+        {"path": "filtering.filter_list", "added": [raw], "removed": []},
+        {"path": "filtering.rewrites", "new": "https://x.example/p?q=1"},
+    ]);
+    let changes = json!([{"kind": "filtering", "ops": ops}]);
+    // What 0.3.0 wrote: directly, as the application no longer can.
+    let conn = rusqlite::Connection::open(dir.path().join(FILE)).unwrap();
+    conn.execute(
+        "INSERT INTO entries (uid, time, actor_kind, actor, via, action, target, changes, details)
+         VALUES ('old', ?1, 'user', 'a', 'api', 'filtering.lists.update', '', ?2, '{}')",
+        rusqlite::params![now_ms(), changes.to_string()],
+    )
+    .unwrap();
+    let shown = serde_json::to_string(&all(&log)).unwrap();
+    assert!(
+        !shown.contains("hunter2") && !shown.contains("abc") && !shown.contains("u:p@"),
+        "{shown}"
+    );
+    assert!(shown.contains("https://********@lists.example/l.txt?********"));
+    assert!(shown.contains("https://********@b.example/x?********"));
+    // Other paths are left as they are.
+    assert!(shown.contains("https://x.example/p?q=1"), "{shown}");
+}

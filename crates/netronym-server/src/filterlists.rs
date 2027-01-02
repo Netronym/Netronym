@@ -2,7 +2,8 @@
 //! `internal/filtering/{filter.go,rulelist/*}`).
 //!
 //! Derived from AdGuard Home `internal/filtering/filter.go` and `internal/filtering/rulelist/*`
-//! (GPL-3.0), translated to Rust and modified.
+//! (GPL-3.0), translated to Rust and modified, and, after AdGuard Home
+//! `internal/filtering/filter.go`, lists are logged by id rather than URL.
 //!
 //! ```toml
 //! [filtering]
@@ -38,7 +39,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
-use netronym_client::http::{Download, HttpSettings, Validators, download};
+use netronym_client::http::{
+    Download, HttpSettings, Validators, download, redact_url, redact_urls,
+};
 use netronym_filter::listfile::parse_list;
 use netronym_filter::{
     Filtering, FilteringConfig, HostsTable, ListContent, ListKind, ListMode, PauseTable,
@@ -156,7 +159,8 @@ pub struct FilterListConfig {
     pub id: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// `http://`, `https://`, or a local path.
+    /// `http://`, `https://`, or a local path. Shown with credentials and query as `********`;
+    /// sending it back unchanged keeps them.
     pub url: String,
     #[serde(default = "block", skip_serializing_if = "is_block")]
     pub kind: ListKind,
@@ -215,6 +219,14 @@ impl FilteringSection {
 
 pub fn is_remote(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// What names a list in messages: its name, else its URL with credentials and query hidden (a
+/// local path as it is).
+pub fn list_label(l: &FilterListConfig) -> String {
+    l.name
+        .clone()
+        .unwrap_or_else(|| redact_url(&l.url).unwrap_or_else(|| l.url.clone()))
 }
 
 /// Whether two list URLs name the same list: the same after trimming, with the scheme and host
@@ -318,7 +330,11 @@ fn now_secs() -> u64 {
 /// Rejects a list URL that is neither `http(s)://`, `file://` nor a plain path.
 pub fn check_list_url(l: &FilterListConfig) -> Result<(), String> {
     if l.url.contains("://") && !is_remote(&l.url) && !l.url.starts_with("file://") {
-        return Err(format!("filter list {}: unsupported URL {:?}", l.id, l.url));
+        return Err(format!(
+            "filter list {}: unsupported URL {:?}",
+            l.id,
+            redact_url(&l.url).unwrap_or_else(|| l.url.clone())
+        ));
     }
     Ok(())
 }
@@ -363,10 +379,13 @@ impl ListStore {
         self.dir.join(format!("{id}.json"))
     }
 
-    /// What is remembered about list `id`.
+    /// What is remembered about list `id`. An error stored by an earlier version may hold the
+    /// list's URL in full: its credentials and query are hidden here.
     pub fn meta(&self, id: u32) -> Option<ListMeta> {
         let text = std::fs::read_to_string(self.meta_path(id)).ok()?;
-        serde_json::from_str(&text).ok()
+        let mut meta: ListMeta = serde_json::from_str(&text).ok()?;
+        meta.error = meta.error.map(|e| redact_urls(&e));
+        Some(meta)
     }
 
     /// Notes that list `l`'s rules came into use now (it was enabled, or its URL, kind or mode
@@ -450,7 +469,7 @@ impl ListStore {
         let outcome = self.refresh_one(l, http, force).await;
         match &outcome {
             RefreshOutcome::Failed(e) => {
-                tracing::warn!(list = l.id, url = %l.url, error = %e, "filter list refresh failed")
+                tracing::warn!(list = l.id, name = ?l.name, error = %e, "filter list refresh failed")
             }
             RefreshOutcome::Updated { rule_lines } => {
                 tracing::info!(list = l.id, rule_lines, "filter list updated")
@@ -472,7 +491,7 @@ impl ListStore {
             match download(url, validators, http).await {
                 Ok(Download::NotModified) => Ok(None),
                 Ok(Download::Body { body, validators }) => Ok(Some((body, validators))),
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(redact_urls(&e.to_string())),
             }
         } else {
             let path = url.strip_prefix("file://").unwrap_or(url).to_string();

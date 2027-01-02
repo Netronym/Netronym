@@ -431,7 +431,12 @@ export function ListsPage() {
         <form onSubmit={form.onSubmit((v) => save.mutate(v))}>
           <Stack>
             <TextInput label={t("Name")} {...form.getInputProps("name")} />
-            <TextInput label={t("URL or file")} placeholder="https://… or /etc/netronym/my-list.txt" {...form.getInputProps("url")} />
+            <TextInput
+              label={t("URL or file")}
+              placeholder="https://… or /etc/netronym/my-list.txt"
+              description={form.values.url.includes("********") ? t("Credentials and query are hidden; leave them as they are to keep them.") : undefined}
+              {...form.getInputProps("url")}
+            />
             <SegmentedControl
               data={[
                 { value: "block", label: t("Block list") },

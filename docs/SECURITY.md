@@ -63,6 +63,12 @@ The defaults:
     the DNS Cookie when the upstream supports one.
   - Optional 0x20 case randomisation.
 - **Bailiwick:** records outside the zone cut are dropped.
+- **DNS rebinding protection** (per policy, see [CONFIGURATION.md](CONFIGURATION.md)) judges an
+  IPv6 address that carries an IPv4 one (mapped, compatible, translated, `64:ff9b::/96`, 6to4,
+  the policy's DNS64 prefix) by the IPv4 address, checks HTTPS/SVCB address hints, exempts by the
+  name asked (not by CNAME targets) and the names a policy's `[/domain/]` upstream routes, and
+  stops DNS64 from synthesizing from refused A records (answers from upstream only: a rewrite,
+  a `$dnsrewrite` rule, a hosts file or a hosted zone cannot rebind).
 - **DNSSEC validation** is on by default, with limits against KeyTrap (CVE-2023-50387) and NSEC3 iteration attacks (CVE-2023-50868).
 
 ## Web service
@@ -120,7 +126,15 @@ from where and the difference (see [CONFIGURATION.md](CONFIGURATION.md#audit)).
 - **Who may read it:** Administration: View (built-in Administrators, or a custom role given
   it). Nothing writes to the history through the API.
 - **No secrets.** Settings secrets, password hashes, second factors and token hashes are
-  recorded only as *changed*; request bodies are masked by key name. `audit.db` holds none.
+  recorded only as *changed*; request bodies are masked by key name. Filter list URLs are
+  recorded with their credentials and query hidden (`https://********@host/l.txt?********`); a
+  change of only such a secret shows as changed. `audit.db` holds no secret in the clear; its
+  snapshots keep, per list URL with credentials or a query, a *keyed* fingerprint of those parts
+  (the first 16 hex characters of an HMAC-SHA256), to tell that they changed. The key is 32
+  random bytes in `<data_dir>/audit.key` (mode 0600, made on first use), never in `audit.db`, so
+  a copy of the history alone (a History backup, a stray file) does not allow guessing a
+  password offline. Entries written by version 0.3.0 may hold list URLs in full (entries cannot
+  be rewritten); they are redacted whenever entries are read or exported.
 - **Not tamper-proof.** Whoever can edit `<data_dir>/audit.db` (root, or the server's user) can
   rewrite it; there is no hash chain, because without an anchor off the machine it would prove
   nothing. A trigger refuses updates to entries, so edits go around the application, not
@@ -161,7 +175,8 @@ file with its size and meaning, what was left out and why, and how many values w
   records and the client names of `[[anomalies.mute]]`.
 - **Secrets** are masked as `diagnose` masks them (the same code): values under keys named
   `secret`, `password`, `passwd`, `token`, `psk`, `private`, `credential`, `api_key` or
-  `webhook_url`, HTTP header values, an ntfy channel's `topic`, and credentials in URLs; the
+  `webhook_url`, HTTP header values, an ntfy channel's `topic`, and credentials in URLs (filter
+  list URLs included); the
   query string and fragment of every URL (`https://host/list.txt?key=...` becomes
   `https://host/list.txt?********`) and the path of a webhook channel's `url` and of
   `[log_export.http] url`; in log lines also `key=value` and `"key": "value"` forms of those
@@ -186,10 +201,16 @@ file with its size and meaning, what was left out and why, and how many values w
 
 - These are written mode 0600: `auth.json`, `cli.token`, the zone store (which holds DNSSEC private keys),
   `cluster.json`, `cluster-dnssec-keys.json` (a secondary's copy of the cluster's DNSSEC keys,
-  fetched over the pinned cluster channel with the cluster token), and the web and block-page
-  keys.
-- `audit.db` (the change history) holds no secrets; it is written with the server's umask, like the
-  other data files.
+  fetched over the pinned cluster channel with the cluster token), the web and block-page
+  keys, and `audit.key` (the key of the change history's list URL fingerprints).
+- A filter list URL with credentials or a token in its query (`https://user:pass@host/l.txt?key=…`)
+  is stored in `netronym.toml` as written. The web UI, the API, messages, logs and the change
+  history show it as `https://********@host/l.txt?********`; a secret in the URL's *path* cannot
+  be recognised, which is why log lines name a list by its id and never by its URL.
+- `audit.db` (the change history) holds no secrets in the clear: credentials and queries of list
+  URLs are kept only as a keyed fingerprint (see [Change history](#change-history)). It is written
+  with the server's umask, like the other data files. The fingerprint key, `audit.key`, is mode
+  0600, and is left out of backups and support packages.
 - The systemd unit sets `UMask=0027` and runs as the `netronym` user.
 - The minimal container image runs as uid 8053, with nothing in it but `netronymd`.
 

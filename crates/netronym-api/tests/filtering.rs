@@ -191,6 +191,65 @@ async fn rules_rewrites_and_options() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn list_urls_are_shown_without_their_secrets() {
+    let e = Env::new(CONFIG).await;
+    let secret = "http://u:pw@127.0.0.1:9/l.txt?key=K";
+    let shown = "http://********@127.0.0.1:9/l.txt?********";
+    let (status, list) = e
+        .call("POST", "/filtering/lists", Some(json!({"url": secret})))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{list}");
+    assert_eq!(list["url"], shown);
+    assert!(!list["error"].as_str().unwrap().contains("pw"), "{list}");
+    assert!(e.file().contains(secret), "stored as written");
+    let (_, lists) = e.call("GET", "/filtering/lists", None).await;
+    assert_eq!(lists[1]["url"], shown);
+    let (_, one) = e.call("GET", "/filtering/lists/2", None).await;
+    assert_eq!(one["url"], shown);
+    let (_, messages) = e.call("GET", "/messages", None).await;
+    let text = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["code"] == "filter_list_failed")
+        .unwrap()["text"]
+        .to_string();
+    assert!(text.contains(shown), "{text}");
+    assert!(!text.contains("pw") && !text.contains("key=K"), "{text}");
+
+    // The redacted URL comes back unchanged: the secrets stay.
+    let (status, body) = e
+        .call(
+            "PUT",
+            "/filtering/lists/2",
+            Some(json!({"name": "Renamed", "url": shown, "enabled": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["name"].clone(), body["url"].clone()),
+        (json!("Renamed"), json!(shown))
+    );
+    assert!(e.file().contains(secret), "{}", e.file());
+    // A URL for another host cannot take the secrets along, and a new list cannot hide any.
+    for other in ["http://********@other.example/l.txt?********"] {
+        let (status, body) = e
+            .call(
+                "PUT",
+                "/filtering/lists/2",
+                Some(json!({"name": "Renamed", "url": other, "enabled": false})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{other}: {body}");
+    }
+    let (status, _) = e
+        .call("POST", "/filtering/lists", Some(json!({"url": shown})))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(e.file().contains(secret), "{}", e.file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lists_groups_clients_and_check() {
     let e = Env::new(CONFIG).await;
 

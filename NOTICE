@@ -55,9 +55,11 @@ option of its Apache-2.0 OR MIT dual license:
     list of evicted keys, the reuse-distance steps and the advice thresholds), upstream
     answer checks (the sampled second opinion, the comparison classes, and the per-upstream
     DNSSEC verdict and Extended DNS Error counts), dnstap output (the Frame Streams writer,
-    its reconnect and drop policy and the message encoding), OpenTelemetry export (converting
-    the Prometheus exposition to OTLP metrics and query log rows to OTLP log records), and the
-    dnsmasq lease file test data.
+    its reconnect and drop policy and the message encoding), the DoH status log limit, DNS
+    rebinding hardening (the IPv6 forms that carry an IPv4 address, the exemption by the
+    asked name, SVCB/HTTPS address hints, and no DNS64 from refused answers), OpenTelemetry
+    export (converting the Prometheus exposition to OTLP metrics and query log rows to OTLP
+    log records), and the dnsmasq lease file test data.
 
 Bundled data (compiled into the program):
 

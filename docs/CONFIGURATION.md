@@ -159,6 +159,10 @@ is asked only while none of the other forwarders is available. `fallback` and
 `private_ptr_upstreams` accept `;weight` but not `;backup` (the fallback already is a backup
 tier), and at least one forwarder must not be a backup.
 
+**DoH status log.** A DoH upstream answering with a non-2xx HTTP status is logged (warning) at
+most once a minute per upstream (host and port, status, and the count held back); probes and
+checks don't log.
+
 **Circuit breakers.** Every upstream has a breaker. It opens after 3 failures in a row, or when
 more than half of the last 50 attempts failed (with at least 10 of them). Only transport
 failures count: timeouts, network, TLS or socket errors and malformed or mismatched responses.
@@ -1158,7 +1162,7 @@ list refreshes do not change it; compare it for equality to know whether to refe
 | --- | --- | --- | --- |
 | `id` | integer | required | Unique id, 1 to 1073741823; referenced by `lists` in policies. |
 | `name` | string | none | Display name. |
-| `url` | string | required | `http://` or `https://` URL, or a local file (plain path or `file://`, relative to the configuration file's directory), read on every refresh. |
+| `url` | string | required | `http://` or `https://` URL, or a local file (plain path or `file://`, relative to the configuration file's directory), read on every refresh. Credentials (`https://user:pass@…`) and query strings are hidden (`********`) in the web UI, the API, messages, logs and the change history; logs name the list by id. Sending the hidden URL back keeps them while the scheme, host and port stay the same (another host needs them entered again). |
 | `kind` | string | `"block"` | `block` or `allow`. |
 | `mode` | string | `"enforce"` | `enforce` or `trial`. A trial ("shadow") block list never blocks: what it would have blocked is counted (Filter lists page, `GET /filtering/lists/trial`). Allowlists can't be trial lists. |
 | `enabled` | boolean | `true` | Disabled lists keep their id valid but are not loaded. |
@@ -1424,8 +1428,23 @@ answers from conditional forwarders are never changed):
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | On when the table is present, unless set to `false`. |
-| `private_networks` | list of strings | `["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "::/128", "::1/128", "fc00::/7", "fe80::/10"]` | Addresses not accepted from the internet. |
+| `private_networks` | list of strings | `["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "::/128", "::1/128", "fc00::/7", "fe80::/10", "fec0::/10"]` | Addresses not accepted from the internet. `64:ff9b::/96` is not in the default: NAT64 answers carry public IPv4 addresses, and the prefix would strip every DNS64 answer (an address in it is judged by the IPv4 address it carries). |
 | `private_domains` | list of strings | `["home.arpa", "internal"]` | Domains (with subdomains) that may resolve to private addresses. |
+
+How the rules apply:
+
+- An IPv6 address that carries an IPv4 one (IPv4-mapped, -compatible or -translated, `64:ff9b::/96`,
+  6to4 `2002::/16`, and the policy's own DNS64 prefix) is judged by the IPv4 address (Teredo is
+  not recognised).
+- The exemption is by the **name asked**, not by the names in the answer: a public name whose CNAME
+  leads into `home.arpa` is still checked. To let such a target through, add the asked name to
+  `private_domains`.
+- Names a policy's `upstreams` route with a `[/domain/]` entry are exempt, as are the names
+  forwarded by conditional forwarders.
+- HTTPS and SVCB records with a private `ipv4hint` or `ipv6hint` are removed (the client falls
+  back to the A and AAAA records, which are judged on their own).
+- DNS64 does not synthesize an AAAA record from an A record that the protection refuses.
+- A list of `private_networks` spelled out in the file keeps its entries: add `fec0::/10` to it.
 
 `filter_aaaa` (an AAAA query for a name that also has A records gets an empty answer):
 
@@ -2029,6 +2048,10 @@ log; the file alone cannot prove it was not edited (see [SECURITY.md](SECURITY.m
 **Backups.** The History section of a backup holds a consistent copy of `audit.db`. A restore
 adds the backup's entries to this server's (an entry it already has stays once) and never rolls
 the history back; the restore itself is recorded.
+The key of the list URL fingerprints (`<data_dir>/audit.key`) is not part of any backup, and
+neither is it in a support package: a server restored from a backup makes a new one, and each list
+URL with credentials or a query then shows as changed once. A restore that brings entries from
+0.3.0 shows their list URLs redacted, as every read does.
 
 **Changes made outside the server.** The history keeps the last settings and users it saw
 (secrets hidden). When the server starts, on SIGHUP and when `auth.json` changes on disk, a

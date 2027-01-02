@@ -651,6 +651,7 @@ impl RecursiveResolver {
                 strategy: netronym_client::Strategy::Legacy,
                 health: None,
                 role: Some(netronym_client::observe::Role::Resolver),
+                log_http_status: false,
             },
         )
     }

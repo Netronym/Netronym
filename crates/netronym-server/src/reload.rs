@@ -256,11 +256,15 @@ impl Reloader {
         };
         let Some(new) = std::fs::read_to_string(&self.path)
             .ok()
-            .and_then(|t| snapshot_of(&t).ok())
+            .and_then(|t| snapshot_of(&t, audit.url_key()).ok())
         else {
             return;
         };
-        if let Some(old) = audit.snapshot("config")
+        let old = audit.snapshot("config").map(|mut old| {
+            refresh_list_urls(&mut old, &new, audit.url_key());
+            old
+        });
+        if let Some(old) = old
             && old != new
         {
             let changes = snapshot_changes(&old, &new);
@@ -303,11 +307,12 @@ impl Reloader {
         let Some(audit) = self.audit.get() else {
             return;
         };
-        let Ok(new) = snapshot_of(text) else {
+        let Ok(new) = snapshot_of(text, audit.url_key()) else {
             return;
         };
         let value = match audit.snapshot("config") {
             Some(mut old) if old.is_object() && new.get(part).is_some() => {
+                refresh_list_urls(&mut old, &new, audit.url_key());
                 old[part] = new[part].clone();
                 old
             }
@@ -592,12 +597,15 @@ impl Reloader {
         self.forget_removed_lists(&previous, &new.filtering);
         current.filtering = new.filtering;
         if let Some(audit) = self.audit.get() {
-            let (old, now) = (
+            let (mut old, mut now) = (
                 serde_json::to_value(&written).unwrap_or_default(),
                 serde_json::to_value(&section).unwrap_or_default(),
             );
-            let (ops, truncated) =
-                crate::audit::cap(crate::audit::diff_at("filtering", &old, &now));
+            fingerprint_list_urls(&mut old, audit.url_key());
+            fingerprint_list_urls(&mut now, audit.url_key());
+            let mut ops = crate::audit::diff_at("filtering", &old, &now);
+            crate::audit::mask(&mut ops);
+            let (ops, truncated) = crate::audit::cap(ops);
             if !ops.is_empty() {
                 audit.change(
                     crate::audit::Change::Filtering { ops, truncated },
@@ -778,7 +786,7 @@ enum Seen {
 }
 
 /// Shown instead of secrets; sending it back keeps the secret.
-pub const REDACTED: &str = "********";
+pub use netronym_client::http::REDACTED;
 
 /// The `[filtering]` section as written in the file (unresolved paths).
 fn written_filtering(
@@ -798,18 +806,19 @@ fn written_filtering(
 
 /// What the change history keeps of the file: the settings with secrets hidden, and the
 /// filtering section as written.
-fn snapshot_of(text: &str) -> Result<serde_json::Value, EditError> {
+fn snapshot_of(text: &str, key: &crate::audit::UrlKey) -> Result<serde_json::Value, EditError> {
     let mut settings = settings_json(text)?;
     redact(&mut settings);
     let doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| EditError::Io(e.to_string()))?;
-    let filtering =
+    let mut filtering =
         serde_json::to_value(written_filtering(&doc)?).map_err(|e| EditError::Io(e.to_string()))?;
+    fingerprint_list_urls(&mut filtering, key);
     Ok(serde_json::json!({"settings": settings, "filtering": filtering}))
 }
 
-/// The differences between two [`snapshot_of`] documents.
+/// The differences between two [`snapshot_of`] documents, with secrets only as changed.
 fn snapshot_changes(old: &serde_json::Value, new: &serde_json::Value) -> Vec<crate::audit::Change> {
     use crate::audit::{Change, cap, diff, diff_at};
     let null = serde_json::Value::Null;
@@ -819,11 +828,13 @@ fn snapshot_changes(old: &serde_json::Value, new: &serde_json::Value) -> Vec<cra
     if !ops.is_empty() {
         out.push(Change::Settings { ops, truncated });
     }
-    let (ops, truncated) = cap(diff_at(
+    let mut ops = diff_at(
         "filtering",
         &part(old, "filtering"),
         &part(new, "filtering"),
-    ));
+    );
+    crate::audit::mask(&mut ops);
+    let (ops, truncated) = cap(ops);
     if !ops.is_empty() {
         out.push(Change::Filtering { ops, truncated });
     }
@@ -835,6 +846,60 @@ fn settings_json(text: &str) -> Result<serde_json::Value, EditError> {
     let mut table: toml::Table = toml::from_str(text).map_err(|e| EditError::Io(e.to_string()))?;
     table.remove("filtering");
     serde_json::to_value(table).map_err(|e| EditError::Io(e.to_string()))
+}
+
+/// Hides the credentials and query of every filter list URL in a `[filtering]` document (the
+/// counterpart of [`for_each_secret`], which walks the settings), keeping a fingerprint of
+/// them so that a change of only a secret can be told. [`crate::audit::mask`] drops it again.
+fn fingerprint_list_urls(v: &mut serde_json::Value, key: &crate::audit::UrlKey) {
+    let lists = v.get_mut("filter_list").and_then(|l| l.as_array_mut());
+    for url in lists.into_iter().flatten().filter_map(|l| l.get_mut("url")) {
+        if let Some(text) = url.as_str() {
+            *url = crate::audit::fingerprint_url(text, key).into();
+        }
+    }
+}
+
+/// Brings the filter list URLs of a stored snapshot up to the form [`snapshot_of`] gives them.
+/// A snapshot from before URLs were redacted holds them in full: they are redacted here, so
+/// that no secret reaches the history. One from before they were fingerprinted holds them
+/// redacted: a URL that shows the same as one of `new` is taken to be unchanged.
+fn refresh_list_urls(
+    old: &mut serde_json::Value,
+    new: &serde_json::Value,
+    key: &crate::audit::UrlKey,
+) {
+    let urls = |v: &serde_json::Value| -> Vec<String> {
+        let lists = v
+            .pointer("/filtering/filter_list")
+            .and_then(|l| l.as_array());
+        lists
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.get("url")?.as_str().map(str::to_string))
+            .collect()
+    };
+    let current = urls(new);
+    let Some(lists) = old
+        .pointer_mut("/filtering/filter_list")
+        .and_then(|l| l.as_array_mut())
+    else {
+        return;
+    };
+    for url in lists.iter_mut().filter_map(|l| l.get_mut("url")) {
+        let Some(text) = url.as_str() else { continue };
+        let fresh = crate::audit::fingerprint_url(text, key);
+        let fresh = if fresh == text && text.contains(REDACTED) {
+            current
+                .iter()
+                .find(|c| crate::audit::url_shown(c) == text)
+                .cloned()
+                .unwrap_or(fresh)
+        } else {
+            fresh
+        };
+        *url = fresh.into();
+    }
 }
 
 fn redact(v: &mut serde_json::Value) {
@@ -1258,6 +1323,94 @@ rewrites = [{ domain = "rw.lan", answer = "10.0.0.1" }]
             Reloader::new(&path, config, pipeline.clone(), filters, None),
             pipeline,
         )
+    }
+
+    #[test]
+    fn the_history_shows_list_urls_without_their_secrets() {
+        let key = crate::audit::UrlKey::new([7; 32]);
+        let text =
+            |url: &str| format!("{BASE}\n[[filtering.filter_list]]\nid = 1\nurl = \"{url}\"\n");
+        let one = snapshot_of(&text("https://u:pw@h.example/l.txt?key=K"), &key).unwrap();
+        assert_eq!(
+            crate::audit::url_shown(one["filtering"]["filter_list"][0]["url"].as_str().unwrap()),
+            "https://********@h.example/l.txt?********"
+        );
+        assert!(!one.to_string().contains("pw") && !one.to_string().contains("key=K"));
+        // Only a secret changed: recorded as changed, without either value.
+        let two = snapshot_of(&text("https://u:other@h.example/l.txt?key=K2"), &key).unwrap();
+        let changes = snapshot_changes(&one, &two);
+        let Some(crate::audit::Change::Filtering { ops, .. }) = changes.first() else {
+            panic!("{changes:?}");
+        };
+        assert_eq!(ops.len(), 1);
+        assert!(ops[0].secret, "{ops:?}");
+        let shown = serde_json::to_string(&changes).unwrap();
+        assert!(shown.contains("https://********@h.example/l.txt?********"));
+        assert!(!shown.contains("other") && !shown.contains("K2") && !shown.contains('\u{1f}'));
+        assert!(snapshot_changes(&one, &one).is_empty());
+        // Only the query changed.
+        let query =
+            |q: &str| snapshot_of(&text(&format!("https://h.example/l.txt?{q}")), &key).unwrap();
+        let changes = snapshot_changes(&query("format=adblock"), &query("format=hosts"));
+        let shown = serde_json::to_string(&changes).unwrap();
+        assert!(!changes.is_empty(), "a changed query is recorded");
+        assert!(
+            !shown.contains("adblock") && !shown.contains("hosts"),
+            "{shown}"
+        );
+        let moved = snapshot_of(&text("https://u:pw@g.example/l.txt?key=K"), &key).unwrap();
+        let changes = serde_json::to_string(&snapshot_changes(&one, &moved)).unwrap();
+        assert!(
+            changes.contains("https://********@g.example/l.txt?********"),
+            "{changes}"
+        );
+        assert!(
+            !changes.contains("pw") && !changes.contains("key=K"),
+            "{changes}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_with_full_list_urls_leaves_no_secret_in_the_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netronym.toml");
+        let secret = "https://u:pw@127.0.0.1:1/l.txt?key=K";
+        std::fs::write(
+            &path,
+            format!("{BASE}\n[[filtering.filter_list]]\nid = 1\nurl = \"{secret}\"\n"),
+        )
+        .unwrap();
+        let (reloader, _pipeline) = setup_at(dir.path(), &path);
+        let audit = crate::audit::AuditLog::open(dir.path(), &crate::audit::AuditConfig::default())
+            .unwrap();
+        // What an earlier version stored: the URL in full.
+        let mut stored =
+            snapshot_of(&std::fs::read_to_string(&path).unwrap(), audit.url_key()).unwrap();
+        stored["filtering"]["filter_list"][0]["url"] = secret.into();
+        audit.set_snapshot("config", &stored);
+
+        reloader.set_audit(audit.clone());
+        assert!(entries(&audit).is_empty(), "{:?}", entries(&audit));
+        let kept = audit.snapshot("config").unwrap().to_string();
+        assert!(!kept.contains("pw") && !kept.contains("key=K"), "{kept}");
+
+        // A secret that changed while the server was stopped is noticed, and not shown.
+        std::fs::write(
+            &path,
+            format!(
+                "{BASE}\n[[filtering.filter_list]]\nid = 1\nurl = \"{}\"\n",
+                secret.replace("key=K", "key=K2")
+            ),
+        )
+        .unwrap();
+        let (again, _) = setup_at(dir.path(), &path);
+        stored["filtering"]["filter_list"][0]["url"] = secret.into();
+        audit.set_snapshot("config", &stored);
+        again.set_audit(audit.clone());
+        let e = entries(&audit);
+        assert_eq!(e.len(), 1);
+        let shown = serde_json::to_string(&e).unwrap();
+        assert!(!shown.contains("pw") && !shown.contains("key=K"), "{shown}");
     }
 
     async fn rw(p: &Pipeline) -> String {

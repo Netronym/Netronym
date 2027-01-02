@@ -705,9 +705,13 @@ fn secret_key(k: &str) -> bool {
         .any(|s| k.contains(s))
 }
 
-/// `v` with every value under a secret-looking key replaced by `********`.
+/// `v` with every value under a secret-looking key replaced by `********`, and the credentials
+/// and query of every URL in a string hidden.
 pub fn mask_body(v: &mut Value) {
     match v {
+        Value::String(s) if s.contains("://") => {
+            *s = netronym_server::recordtypes::redact_urls(s);
+        }
         Value::Object(o) => {
             for (k, v) in o.iter_mut() {
                 if secret_key(k) {
@@ -1010,12 +1014,13 @@ mod tests {
             "key": "k", "pem": "-----BEGIN", "key_data": "d", "minutes": 5,
             "totp": "123456", "code": "654321", "totp_code": "111111",
             "nested": {"client_secret": "s", "list": [{"private_key": "x", "ok": 1}]},
+            "url": "https://u:pw@lists.example/l.txt?auth=zz",
         });
         mask_body(&mut v);
         let text = v.to_string();
         for leaked in [
             "\"p\"", "\"q\"", "\"t\"", "\"j\"", "\"k\"", "BEGIN", "\"d\"", "\"s\"", "\"x\"",
-            "123456", "654321", "111111",
+            "123456", "654321", "111111", "pw@", "zz",
         ] {
             assert!(!text.contains(leaked), "{leaked} in {text}");
         }

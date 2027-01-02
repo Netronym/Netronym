@@ -87,6 +87,9 @@ pub struct ClientSettings {
     pub health: Option<Arc<HealthRegistry>>,
     /// Whose queries these are, for dnstap; `None`: not observed.
     pub role: Option<crate::observe::Role>,
+    /// Log a non-2xx DoH status (at most once a minute per upstream). Only for the clients that
+    /// carry real traffic: probes, upstream checks and tests leave it off.
+    pub log_http_status: bool,
 }
 
 impl Default for ClientSettings {
@@ -108,6 +111,7 @@ impl Default for ClientSettings {
             strategy: Strategy::default(),
             health: None,
             role: None,
+            log_http_status: false,
         }
     }
 }
@@ -442,6 +446,18 @@ fn outcome_of(r: &Result<Option<ClientResponse>, ClientError>) -> Option<Outcome
     }
 }
 
+fn log_status(
+    s: &ClientSettings,
+    server: &NameServerAddress,
+    r: &Result<Option<ClientResponse>, ClientError>,
+) {
+    if s.log_http_status
+        && let Err(ClientError::HttpStatus { status, .. }) = r
+    {
+        crate::statuslog::not_ok(server, *status);
+    }
+}
+
 fn record(entry: Option<&Arc<UpstreamEntry>>, outcome: Outcome, latency: Duration) {
     if let Some(e) = entry {
         e.health.record(outcome, latency, Instant::now());
@@ -536,6 +552,7 @@ async fn worker(shared: Arc<Shared>, mut cancel: watch::Receiver<bool>) -> Worke
                 break;
             }
         };
+        log_status(s, &server, &outcome);
         if let Some(o) = outcome_of(&outcome) {
             record(entry, o, started.elapsed());
         }
@@ -601,6 +618,7 @@ async fn hedged_attempt(shared: Arc<Shared>, index: usize, budget: Budget) -> At
         entry,
     )
     .await;
+    log_status(&shared.settings, &server, &result);
     if let Some(o) = outcome_of(&result) {
         match entry {
             // Possibly hedged over: a timeout recorded after the upstream answered other

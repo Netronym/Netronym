@@ -59,7 +59,7 @@ pub fn run(config: &Config, args: &[String], out: &mut dyn Write) -> Result<(), 
                     .name
                     .clone()
                     .or(meta.title.clone())
-                    .unwrap_or_else(|| l.url.clone());
+                    .unwrap_or_else(|| crate::filterlists::list_label(l));
                 writeln!(
                     out,
                     "{:>4} {:<5} {:<8}{:<6} {:>8} rules  updated {:<12} checked {:<12} {name}",
@@ -167,7 +167,7 @@ fn list_label(config: &Config, id: u32) -> String {
             format!("custom rules of group {name:?}")
         }
         i => match f.lists.iter().find(|l| l.id == i) {
-            Some(l) => format!("list {i}, {}", l.name.as_deref().unwrap_or(&l.url)),
+            Some(l) => format!("list {i}, {}", crate::filterlists::list_label(l)),
             None => format!("list {i}"),
         },
     }

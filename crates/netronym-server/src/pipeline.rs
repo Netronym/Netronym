@@ -458,6 +458,19 @@ impl Pipeline {
         checking_disabled: bool,
         timeout: std::time::Duration,
     ) -> Option<Message> {
+        self.direct_query_noted(question, dnssec_ok, checking_disabled, timeout)
+            .await
+            .map(|(message, _)| message)
+    }
+
+    /// `direct_query_cd` that also returns what the request's filtering decided.
+    pub(crate) async fn direct_query_noted(
+        &self,
+        question: Question,
+        dnssec_ok: bool,
+        checking_disabled: bool,
+        timeout: std::time::Duration,
+    ) -> Option<(Message, meta::QueryMeta)> {
         let mut request = Message::query(0, question);
         request.header.rd = true;
         request.header.cd = checking_disabled;
@@ -472,12 +485,12 @@ impl Pipeline {
             protocol: Protocol::Tcp,
             client_id: None,
         };
-        let answer = meta::scope(Box::pin(self.process_request(&ctx, &request, true, None)));
-        tokio::time::timeout(timeout, answer)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|mut m| (!m.is_empty()).then(|| m.remove(0)))
+        let answer = meta::scope(Box::pin(async {
+            let mut responses = self.process_request(&ctx, &request, true, None).await?;
+            let message = (!responses.is_empty()).then(|| responses.remove(0))?;
+            Some((message, meta::read(Clone::clone)?))
+        }));
+        tokio::time::timeout(timeout, answer).await.ok().flatten()
     }
 
     /// The zone's DS RRset at its parent, looked up fresh through this server (its cache

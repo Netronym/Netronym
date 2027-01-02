@@ -24,6 +24,65 @@ use crate::tls::{ALPN_H2, TlsSettings, server_name};
 
 const MAX_REDIRECTS: usize = 5;
 
+/// What shows in place of the credentials and the query of a URL.
+pub const REDACTED: &str = "********";
+
+/// `url` with its credentials and query replaced by [`REDACTED`] (`None` if it is no URL).
+pub fn redact_url(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = match authority.rfind('@') {
+        Some(i) => format!("{REDACTED}@{}", &authority[i + 1..]),
+        None => authority.to_string(),
+    };
+    let (before, fragment) = match tail.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (tail, None),
+    };
+    let tail = match before.split_once('?') {
+        Some((path, q)) if !q.is_empty() => format!("{path}?{REDACTED}"),
+        _ => before.to_string(),
+    };
+    let fragment = fragment.map(|f| format!("#{f}")).unwrap_or_default();
+    Some(format!("{scheme}://{host}{tail}{fragment}"))
+}
+
+/// `text` with the credentials and query of every URL in it replaced by [`REDACTED`].
+pub fn redact_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let start = rest[..i]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(0, |(p, c)| p + c.len_utf8());
+        let end = rest[i + 3..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
+            .map_or(rest.len(), |e| i + 3 + e);
+        let url = rest[start..end].trim_end_matches(['.', ',', ';', ':', ')', ']', '}']);
+        out.push_str(&rest[..start]);
+        out.push_str(&redact_url(url).unwrap_or_else(|| url.to_string()));
+        out.push_str(&rest[start + url.len()..end]);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `url` for an error message: redacted, or a placeholder when it is no URL.
+fn shown(url: impl std::fmt::Display) -> String {
+    redact_url(&url.to_string()).unwrap_or_else(|| "<url>".into())
+}
+
 /// How downloads are made.
 #[derive(Debug, Clone)]
 pub struct HttpSettings {
@@ -69,7 +128,7 @@ pub async fn download(
 ) -> Result<Download, ClientError> {
     timeout(settings.timeout, download_inner(url, previous, settings))
         .await
-        .map_err(|_| ClientError::NoResponse(url.to_string()))?
+        .map_err(|_| ClientError::NoResponse(shown(url)))?
 }
 
 async fn download_inner(
@@ -88,7 +147,10 @@ async fn download_inner(
                 .get(hyper::header::LOCATION)
                 .and_then(|l| l.to_str().ok())
                 .ok_or_else(|| {
-                    ClientError::Http(format!("{status} without a Location from {current}"))
+                    ClientError::Http(format!(
+                        "{status} without a Location from {}",
+                        shown(&current)
+                    ))
                 })?;
             current = current.join(location).map_err(http_err)?;
             continue;
@@ -98,7 +160,7 @@ async fn download_inner(
         }
         if !status.is_success() {
             return Err(ClientError::HttpStatus {
-                server: current.to_string(),
+                server: shown(&current),
                 status: status.as_u16(),
             });
         }
@@ -118,7 +180,8 @@ async fn download_inner(
             .await
             .map_err(|e| {
                 ClientError::Http(format!(
-                    "{current}: {e} (limit {} bytes)",
+                    "{}: {e} (limit {} bytes)",
+                    shown(&current),
                     settings.max_size
                 ))
             })?
@@ -129,7 +192,8 @@ async fn download_inner(
         });
     }
     Err(ClientError::Http(format!(
-        "more than {MAX_REDIRECTS} redirects from {url}"
+        "more than {MAX_REDIRECTS} redirects from {}",
+        shown(url)
     )))
 }
 
@@ -156,7 +220,7 @@ pub async fn probe(
         Ok(r.status().as_u16())
     })
     .await
-    .map_err(|_| ClientError::NoResponse(url.to_string()))?
+    .map_err(|_| ClientError::NoResponse(shown(url)))?
 }
 
 /// `POST`s `body` to `url` (no redirects) and returns the status and the answer's body (at
@@ -245,7 +309,7 @@ pub async fn exchange(
         let body = http_body_util::Limited::new(r.into_body(), settings.max_size)
             .collect()
             .await
-            .map_err(|e| ClientError::Http(format!("{url}: {e}")))?
+            .map_err(|e| ClientError::Http(format!("{}: {e}", shown(url))))?
             .to_bytes();
         Ok(Response {
             status,
@@ -254,7 +318,7 @@ pub async fn exchange(
         })
     })
     .await
-    .map_err(|_| ClientError::NoResponse(url.to_string()))?
+    .map_err(|_| ClientError::NoResponse(shown(url)))?
 }
 
 /// `POST`s a JSON body to `url` (no redirects); fails unless the answer is a success.
@@ -291,13 +355,13 @@ pub async fn post(
             Ok(())
         } else {
             Err(ClientError::HttpStatus {
-                server: url.to_string(),
+                server: shown(url),
                 status: r.status().as_u16(),
             })
         }
     })
     .await
-    .map_err(|_| ClientError::NoResponse(url.to_string()))?
+    .map_err(|_| ClientError::NoResponse(shown(url)))?
 }
 
 async fn request_once(
@@ -316,7 +380,7 @@ async fn request_once(
     };
     let host = url
         .host_str()
-        .ok_or_else(|| ClientError::Http(format!("no host in {url}")))?;
+        .ok_or_else(|| ClientError::Http(format!("no host in {}", shown(url))))?;
     let port = url
         .port_or_known_default()
         .unwrap_or(if https { 443 } else { 80 });
@@ -327,7 +391,7 @@ async fn request_once(
     };
     let port = connect.map_or(port, |a| a.port());
     let target = NameServerAddress::parse(&format!("{}://{connect_host}:{port}/", url.scheme()))
-        .map_err(|e| ClientError::Http(format!("{url}: {e}")))?;
+        .map_err(|e| ClientError::Http(format!("{}: {e}", shown(url))))?;
     let ctx = TransportContext {
         tls: settings.tls.clone(),
         resolver: settings.resolver.clone(),
@@ -403,5 +467,28 @@ async fn request_once(
             .map_err(http_err)?;
         tokio::spawn(conn);
         send.send_request(build(false)?).await.map_err(http_err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn redacts_credentials_and_queries() {
+        assert_eq!(
+            redact_url("https://u:pw@c.example/p?key=k#f").unwrap(),
+            "https://********@c.example/p?********#f"
+        );
+        assert_eq!(
+            redact_url("https://plain.example/p").unwrap(),
+            "https://plain.example/p"
+        );
+        assert_eq!(redact_url("not a url"), None);
+        assert_eq!(
+            redact_urls("see https://a:b@h.example/p?x=1, and ftp://z.example/ ok"),
+            "see https://********@h.example/p?********, and ftp://z.example/ ok"
+        );
     }
 }

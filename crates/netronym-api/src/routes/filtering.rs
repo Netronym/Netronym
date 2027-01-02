@@ -27,7 +27,7 @@ use netronym_filter::{
 };
 use netronym_proto::Rtype;
 use netronym_server::filterlists::{FilterListConfig, FilteringSection, RefreshOutcome};
-use netronym_server::reload::EditError;
+use netronym_server::reload::{EditError, REDACTED};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
@@ -851,14 +851,21 @@ pub struct ListInfo {
     error: Option<String>,
 }
 
+fn shown_url(url: &str) -> String {
+    netronym_server::recordtypes::redact_url(url).unwrap_or_else(|| url.to_string())
+}
+
 fn ts(secs: u64) -> Option<Timestamp> {
     (secs > 0)
         .then(|| Timestamp::from_second(i64::try_from(secs).ok()?).ok())
         .flatten()
 }
 
-fn list_info(server: &Server, config: FilterListConfig) -> ListInfo {
+fn list_info(server: &Server, mut config: FilterListConfig) -> ListInfo {
     let meta = server.filters.store().meta(config.id).unwrap_or_default();
+    if let Some(shown) = netronym_server::recordtypes::redact_url(&config.url) {
+        config.url = shown;
+    }
     ListInfo {
         config,
         rule_lines: meta.rule_lines,
@@ -969,14 +976,19 @@ async fn add_list(
 }
 
 fn apply_add_list(f: &mut FilteringSection, req: NewList) -> Result<FilterListConfig, EditError> {
+    if req.url.contains(REDACTED) {
+        return Err(EditError::Invalid(format!(
+            "the URL contains {REDACTED}: enter the real credentials and query"
+        )));
+    }
     if let Some(l) = f.lists.iter().find(|l| {
         l.mode == req.mode && netronym_server::filterlists::same_list_url(&l.url, &req.url)
     }) {
         return Err(EditError::Conflict(format!(
             "{} is already list {} ({}) in this mode",
-            req.url,
+            shown_url(&req.url),
             l.id,
-            l.name.as_deref().unwrap_or(&l.url)
+            netronym_server::filterlists::list_label(l)
         )));
     }
     let id = match req.id {
@@ -1077,8 +1089,22 @@ async fn put_list(
 fn apply_put_list(
     f: &mut FilteringSection,
     id: u32,
-    req: ListUpdate,
+    mut req: ListUpdate,
 ) -> Result<(FilterListConfig, bool), EditError> {
+    let old_url = f
+        .lists
+        .iter()
+        .find(|l| l.id == id)
+        .map(|l| l.url.as_str())
+        .ok_or_else(|| EditError::NotFound(format!("no filter list with id {id}")))?;
+    // The API shows the URL without its credentials and query; sending it back keeps them.
+    if req.url.contains(REDACTED) {
+        req.url = netronym_server::recordtypes::restore_url(&req.url, old_url).map_err(|_| {
+            EditError::Invalid(
+                "enter the URL's credentials and query again (the URL now points elsewhere)".into(),
+            )
+        })?;
+    }
     if f.lists.iter().any(|l| {
         l.id != id
             && l.mode == req.mode
@@ -1086,7 +1112,7 @@ fn apply_put_list(
     }) {
         return Err(EditError::Conflict(format!(
             "{} is already a list in this mode",
-            req.url
+            shown_url(&req.url)
         )));
     }
     let stale_after_days = req.stale_after_days.map(check_stale_days).transpose()?;
@@ -2648,7 +2674,7 @@ fn source_name(server: &Server, id: u32) -> String {
             .lists()
             .iter()
             .find(|l| l.id == id)
-            .map(|l| l.name.clone().unwrap_or_else(|| l.url.clone()))
+            .map(netronym_server::filterlists::list_label)
             .unwrap_or_else(|| format!("list {id}")),
     }
 }

@@ -781,6 +781,9 @@ token = "tech-token"
 name = "private list"
 url = "https://lists.example/hosts.txt?key=LISTKEY&x=1#frag"
 [[filtering.filter_list]]
+name = "credentialed list"
+url = "https://listuser:LISTPASS@lists.example/private.txt"
+[[filtering.filter_list]]
 name = "public list"
 url = "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt"
 [log_export.http]
@@ -807,6 +810,8 @@ token = "GOTIFYTOKEN"
         let (out, n) = config(text);
         for leaked in [
             "LISTKEY",
+            "LISTPASS",
+            "listuser",
             "frag",
             "PATHTOKEN",
             "QUERYTOKEN",
@@ -822,6 +827,7 @@ token = "GOTIFYTOKEN"
         }
         for kept in [
             "https://lists.example/hosts.txt?********",
+            "https://********@lists.example/private.txt",
             "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt",
             "https://logs.example/********?********",
             "https://hooks.example/********?********",
@@ -830,7 +836,7 @@ token = "GOTIFYTOKEN"
         ] {
             assert!(out.contains(kept), "{kept} missing from:\n{out}");
         }
-        assert_eq!(n, 7);
+        assert_eq!(n, 8);
         // Masking again changes nothing.
         assert_eq!(config(&out).0, out);
     }

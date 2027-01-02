@@ -908,6 +908,9 @@ mod tests {
         let log = AuditLog::open(&data, &AuditConfig::default()).unwrap();
         record(&log, "from.backup");
         record(&log, "in.both");
+        // The key of the list URL fingerprints stays on this server.
+        let _ = log.url_key();
+        assert!(data.join(netronym_server::audit::KEY_FILE).exists());
 
         // History alone brings it, without asking for the query log.
         let archive = create(
@@ -927,6 +930,10 @@ mod tests {
             names.push(e.unwrap().path().unwrap().to_string_lossy().into_owned());
         }
         assert!(names.contains(&"audit.db".to_string()), "{names:?}");
+        assert!(
+            !names.iter().any(|n| n.contains("audit.key")),
+            "the key is not backed up: {names:?}"
+        );
         let without = create(
             &cfg,
             &data,

@@ -252,7 +252,7 @@ fn source(side: &Filtering, section: &FilteringSection, list: ListId) -> String 
                 return format!("rules of {what} {name}");
             }
             match section.lists.iter().find(|l| l.id == id) {
-                Some(l) => l.name.clone().unwrap_or_else(|| l.url.clone()),
+                Some(l) => crate::filterlists::list_label(l),
                 None => format!("list {id}"),
             }
         }

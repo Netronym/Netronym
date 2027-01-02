@@ -26,9 +26,10 @@ use std::net::IpAddr;
 use std::pin::Pin;
 
 use netronym_filter::check::{HOSTS_LIST, REWRITES_LIST, SERVICES_LIST};
+use netronym_filter::features::carried_ipv4;
 use netronym_filter::filtering::{CLIENT_RULES, GROUP_RULES};
 use netronym_filter::{BlockingMode, ClientInfo, Effective, Filtering, Reason, Verdict};
-use netronym_proto::rdata::{Soa, SvcParamValue};
+use netronym_proto::rdata::{Soa, SvcParamValue, Svcb};
 
 use super::*;
 use crate::recursion::CustomUpstreams;
@@ -139,19 +140,25 @@ impl Pipeline {
             Route::Default => self.custom_upstreams(eff),
             _ => None,
         };
+        let route_default = matches!(route, Route::Default);
+        // Forwarded by a conditional forwarder, or by a `[/domain/]` upstream of the policy.
+        let rebinding_exempt = !route_default
+            || custom
+                .as_ref()
+                .is_some_and(|c| c.routes_domain(&question.name));
+        super::meta::note(|m| m.rebinding_exempt = rebinding_exempt);
         // A blocking app may let the name through the built-in blocking too (asked before any
         // blocking).
         let app_allowed = matches!(
             verdict.reason,
             Reason::BlockList | Reason::BlockedService | Reason::NotFiltered
         ) && self.app_allows(ctx, request).await;
-        let route_default = matches!(route, Route::Default);
         if app_allowed {
             if let Some(r) = self.special_answer(request, &route) {
                 return Some(r);
             }
             let response = self.resolve_recursive(ctx, request, route, custom).await?;
-            return Some(self.rebinding_protection(eff, route_default, response));
+            return Some(self.rebinding_protection(eff, rebinding_exempt, response));
         }
         match verdict.reason {
             Reason::BlockList | Reason::BlockedService => {
@@ -187,7 +194,7 @@ impl Pipeline {
             super::meta::note_verdict(&v);
             return Some(self.blocked_response(request, eff, &v));
         }
-        Some(self.rebinding_protection(eff, route_default, response))
+        Some(self.rebinding_protection(eff, rebinding_exempt, response))
     }
 
     /// The special-use zone answer (`special.rs`) for a query on the default route (the name is
@@ -490,20 +497,25 @@ fn check_response(
         let v = filtering.check_rules(eff, info, &host, qtype, now);
         v.is_blocked().then_some(v)
     };
+    // An IPv6 address that carries an IPv4 one is also judged as that IPv4 address.
+    let check_v6 = |a: std::net::Ipv6Addr, qtype: Rtype| {
+        check(a.to_string(), qtype)
+            .or_else(|| carried_ipv4(a).and_then(|v4| check(v4.to_string(), Rtype::A)))
+    };
+    let check_hints = |svcb: &Svcb, qtype: Rtype| {
+        svcb.params.iter().find_map(|(_, p)| match p {
+            SvcParamValue::Ipv4Hint(ips) => ips.iter().find_map(|ip| check(ip.to_string(), qtype)),
+            SvcParamValue::Ipv6Hint(ips) => ips.iter().find_map(|ip| check_v6(*ip, qtype)),
+            _ => None,
+        })
+    };
     for rr in &response.answers {
         let found = match &rr.rdata {
             Rdata::Cname(target) => check(target.to_string(), Rtype::CNAME),
             Rdata::A(a) => check(a.to_string(), Rtype::A),
-            Rdata::Aaaa(a) => check(a.to_string(), Rtype::AAAA),
-            Rdata::Https(svcb) => svcb.params.iter().find_map(|(_, p)| match p {
-                SvcParamValue::Ipv4Hint(ips) => ips
-                    .iter()
-                    .find_map(|ip| check(ip.to_string(), Rtype::HTTPS)),
-                SvcParamValue::Ipv6Hint(ips) => ips
-                    .iter()
-                    .find_map(|ip| check(ip.to_string(), Rtype::HTTPS)),
-                _ => None,
-            }),
+            Rdata::Aaaa(a) => check_v6(*a, Rtype::AAAA),
+            Rdata::Https(svcb) => check_hints(svcb, Rtype::HTTPS),
+            Rdata::Svcb(svcb) => check_hints(svcb, Rtype::SVCB),
             _ => None,
         };
         if found.is_some() {

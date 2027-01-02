@@ -333,6 +333,14 @@ impl CustomUpstreams {
         matches!(self.route(name), CustomRoute::Servers(_))
     }
 
+    /// Whether a `[/domain/]servers` entry of the policy sends `name` to servers of its own.
+    pub fn routes_domain(&self, name: &Name) -> bool {
+        self.domains
+            .iter()
+            .find(|(d, _)| name.is_subdomain_of(d))
+            .is_some_and(|(_, c)| c.is_some())
+    }
+
     /// The servers for `name`: the most specific domain entry, else the default ones.
     pub fn route(&self, name: &Name) -> CustomRoute<'_> {
         let chosen = self
@@ -838,11 +846,13 @@ impl Recursor {
             strategy: settings.forwarder_strategy,
             health: Some(health.clone()),
             role: Some(netronym_client::observe::Role::Forwarder),
+            log_http_status: true,
         };
         let plain_settings = ClientSettings {
             strategy: Strategy::Legacy,
             health: None,
             role: None,
+            log_http_status: false,
             ..client_settings.clone()
         };
         let client = |servers: &[(NameServerAddress, UpstreamOptions)],
@@ -971,6 +981,7 @@ impl Recursor {
             health: None,
             retries: 1,
             role: None,
+            log_http_status: false,
             ..self.client_settings.clone()
         };
         let limit = Arc::new(Semaphore::new(MAX_PROBES));

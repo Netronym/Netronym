@@ -6,6 +6,10 @@
 //! `Apps/DnsRebindingProtectionApp/App.cs`, `Apps/FilterAaaaApp/App.cs` and
 //! `Apps/NxDomainOverrideApp/App.cs` (GPL-3.0), translated to Rust and modified.
 //!
+//! Adapted from TelltaleDNS `crates/telltale-policy/src/clients.rs` (`embedded_v4`,
+//! `is_private`, `under_nat64`) (Apache-2.0 OR MIT, used under MIT, see NOTICE): which IPv6
+//! forms carry an IPv4 address, and judging an address under the policy's DNS64 prefix.
+//!
 //! Each is one value in [`crate::Policy`], inherited as a whole like safe search: the most
 //! specific level that sets it decides. The pipeline applies them (`netronym-server`); this
 //! module holds their settings, checked when the filtering configuration loads.
@@ -71,7 +75,12 @@ pub struct RebindingConfig {
     #[serde(default = "yes")]
     pub enabled: bool,
     /// Addresses not accepted from the internet. Default: loopback, private, link-local,
-    /// shared (CGNAT) and "this network" ranges of both families.
+    /// shared (CGNAT) and "this network" ranges of both families, and the deprecated
+    /// site-local range `fec0::/10`. An IPv6 address that carries an IPv4 one (mapped,
+    /// compatible, translated, `64:ff9b::/96`, 6to4, or under the policy's DNS64 prefix) is
+    /// also refused when the IPv4 address is in the list. `64:ff9b::/96` itself is not in the
+    /// default: NAT64 answers carry public IPv4 addresses, and listing the prefix would strip
+    /// every DNS64 answer.
     #[serde(default = "default_private_networks")]
     pub private_networks: Vec<String>,
     /// Domains (with their subdomains) that may resolve to private addresses. Default
@@ -93,6 +102,7 @@ fn default_private_networks() -> Vec<String> {
         "::1/128",
         "fc00::/7",
         "fe80::/10",
+        "fec0::/10",
     ]
     .map(String::from)
     .into()
@@ -235,12 +245,39 @@ fn under(name: &str, domain: &str) -> bool {
             && name.as_bytes()[name.len() - domain.len() - 1] == b'.')
 }
 
-/// IPv4-mapped IPv6 addresses as IPv4.
-fn canonical(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(a) => a.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        v4 => v4,
+/// The IPv4 address an IPv6 address carries: IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible
+/// (`::/96`, but not `::` and `::1`, which are addresses of their own), IPv4-translated
+/// (`::ffff:0:0:0/96`, RFC 2765), NAT64's well-known prefix (`64:ff9b::/96`, RFC 6052) and
+/// 6to4 (`2002::/16`, RFC 3056). Teredo (`2001::/32`, whose IPv4 address is obfuscated) is
+/// left out.
+pub fn carried_ipv4(a: Ipv6Addr) -> Option<Ipv4Addr> {
+    let o = a.octets();
+    let last_four = Ipv4Addr::new(o[12], o[13], o[14], o[15]);
+    match a.segments() {
+        [0, 0, 0, 0, 0, 0, 0, 0 | 1] => None,
+        [0, 0, 0, 0, 0, 0 | 0xffff, ..]
+        | [0, 0, 0, 0, 0xffff, 0, ..]
+        | [0x64, 0xff9b, 0, 0, 0, 0, ..] => Some(last_four),
+        [0x2002, ..] => Some(Ipv4Addr::new(o[2], o[3], o[4], o[5])),
+        _ => None,
     }
+}
+
+/// `ip` and the IPv4 addresses it carries, each to be judged on its own.
+fn candidates(ip: IpAddr, dns64: Option<&Dns64>) -> impl Iterator<Item = IpAddr> {
+    let v6 = match ip {
+        IpAddr::V6(a) => Some(a),
+        IpAddr::V4(_) => None,
+    };
+    [
+        Some(ip),
+        v6.and_then(carried_ipv4).map(IpAddr::V4),
+        v6.zip(dns64)
+            .and_then(|(a, d)| d.extract(a))
+            .map(IpAddr::V4),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Loaded DNS64 settings.
@@ -321,11 +358,12 @@ impl Dns64 {
         Some(Ipv6Addr::from(b))
     }
 
-    /// The IPv4 address inside `v6`, when `v6` is in the prefix.
+    /// The IPv4 address inside `v6`, when `v6` is in the prefix (and, for a prefix shorter than
+    /// /96, its reserved octet 8 is zero: RFC 6052 2.2).
     pub fn extract(&self, v6: Ipv6Addr) -> Option<Ipv4Addr> {
         let b = v6.octets();
         let n = self.len as usize / 8;
-        if b[..n] != self.prefix[..n] {
+        if b[..n] != self.prefix[..n] || (self.len < 96 && b[8] != 0) {
             return None;
         }
         let p = self.positions();
@@ -366,14 +404,18 @@ impl Rebinding {
         })
     }
 
-    /// Whether an answer `name` → `ip` from the internet is refused.
-    pub fn refuses(&self, name: &str, ip: IpAddr) -> bool {
-        let ip = canonical(ip);
-        if !self.networks.iter().any(|n| n.contains(ip)) {
-            return false;
-        }
-        let name = plain(name);
-        !self.domains.iter().any(|d| under(&name, d))
+    /// Whether an answer `ip` for the asked name `qname`, from the internet, is refused: `ip`, or
+    /// an IPv4 address it carries (also under the policy's own DNS64 prefix), is in the
+    /// private networks and `qname` is not exempt.
+    pub fn refuses(&self, qname: &str, ip: IpAddr, dns64: Option<&Dns64>) -> bool {
+        candidates(ip, dns64).any(|c| self.networks.iter().any(|n| n.contains(c)))
+            && !self.exempt(qname)
+    }
+
+    /// Whether the asked name may resolve to private addresses (`private_domains`).
+    pub fn exempt(&self, qname: &str) -> bool {
+        let name = plain(qname);
+        self.domains.iter().any(|d| under(&name, d))
     }
 }
 
@@ -498,6 +540,16 @@ mod tests {
                 .is_some()
         );
         assert_eq!(wkp.extract("2001:db8::1".parse().unwrap()), None);
+        // Octet 8 is reserved (RFC 6052 2.2): an address that sets it holds no IPv4 address.
+        let d = dns64("2001:db8:122:344::/64");
+        assert_eq!(
+            d.extract("2001:db8:122:344:100:c0:2:2100".parse().unwrap()),
+            None
+        );
+        assert_eq!(
+            d.extract("2001:db8:122:344:c0:2:2100:0".parse().unwrap()),
+            Some(Ipv4Addr::new(192, 0, 2, 33))
+        );
         assert!(wkp.excluded("::ffff:1.2.3.4".parse().unwrap()));
         assert!(!wkp.excluded("2001:db8::1".parse().unwrap()));
     }
@@ -530,14 +582,72 @@ mod tests {
     #[test]
     fn rebinding() {
         let r = Rebinding::new(&RebindingConfig::default()).unwrap();
-        assert!(r.refuses("evil.example.", "192.168.1.1".parse().unwrap()));
-        assert!(r.refuses("evil.example", "0.0.0.0".parse().unwrap()));
-        assert!(r.refuses("evil.example", "::ffff:127.0.0.1".parse().unwrap()));
-        assert!(r.refuses("evil.example", "fe80::1".parse().unwrap()));
-        assert!(!r.refuses("evil.example", "93.184.216.34".parse().unwrap()));
-        assert!(!r.refuses("nas.home.arpa.", "192.168.1.1".parse().unwrap()));
-        assert!(!r.refuses("Router.Internal", "10.0.0.1".parse().unwrap()));
-        assert!(r.refuses("notinternal", "10.0.0.1".parse().unwrap()));
+        let refuses = |name: &str, ip: &str| r.refuses(name, ip.parse().unwrap(), None);
+        assert!(refuses("evil.example.", "192.168.1.1"));
+        assert!(refuses("evil.example", "0.0.0.0"));
+        assert!(refuses("evil.example", "::ffff:127.0.0.1"));
+        assert!(refuses("evil.example", "fe80::1"));
+        assert!(!refuses("evil.example", "93.184.216.34"));
+        assert!(!refuses("nas.home.arpa.", "192.168.1.1"));
+        assert!(!refuses("Router.Internal", "10.0.0.1"));
+        assert!(refuses("notinternal", "10.0.0.1"));
+        assert!(r.exempt("nas.home.arpa.") && !r.exempt("notinternal"));
+    }
+
+    #[test]
+    fn rebinding_judges_the_ipv4_an_ipv6_address_carries() {
+        let r = Rebinding::new(&RebindingConfig::default()).unwrap();
+        let refuses = |ip: &str| r.refuses("evil.example", ip.parse().unwrap(), None);
+        for private in [
+            "::ffff:10.0.0.1",
+            "::10.0.0.1",
+            "::ffff:0:10.0.0.1",
+            "64:ff9b::a00:1",
+            "2002:c0a8:0101::1",
+            "fec0::1",
+            "::",
+            "::1",
+        ] {
+            assert!(refuses(private), "{private}");
+        }
+        for public in [
+            "2002:0808:0808::1",
+            "64:ff9b::808:808",
+            "::ffff:8.8.8.8",
+            "2606:4700::1111",
+        ] {
+            assert!(!refuses(public), "{public}");
+        }
+        // A DNS64 prefix of the policy's own: refused only with that prefix at hand.
+        let dns64 = Dns64::new(&Dns64Config {
+            prefix: "2001:db8:64::/64".into(),
+            ..Dns64Config::default()
+        })
+        .unwrap();
+        let ip: IpAddr = "2001:db8:64:0:c0:a801:100:0".parse().unwrap();
+        assert!(!r.refuses("evil.example", ip, None));
+        assert!(r.refuses("evil.example", ip, Some(&dns64)));
+        assert!(!r.refuses("nas.home.arpa", ip, Some(&dns64)));
+    }
+
+    #[test]
+    fn carried_ipv4_forms() {
+        let carried = |s: &str| carried_ipv4(s.parse().unwrap());
+        let v4 = |s: &str| Some(s.parse::<Ipv4Addr>().unwrap());
+        assert_eq!(carried("::ffff:1.2.3.4"), v4("1.2.3.4"));
+        assert_eq!(carried("::1.2.3.4"), v4("1.2.3.4"));
+        assert_eq!(carried("::ffff:0:1.2.3.4"), v4("1.2.3.4"));
+        assert_eq!(carried("64:ff9b::1.2.3.4"), v4("1.2.3.4"));
+        assert_eq!(carried("2002:0102:0304::9"), v4("1.2.3.4"));
+        for none in [
+            "::",
+            "::1",
+            "2001:db8::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "64:ff9b:1::1.2.3.4",
+        ] {
+            assert_eq!(carried(none), None, "{none}");
+        }
     }
 
     #[test]

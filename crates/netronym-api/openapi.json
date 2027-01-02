@@ -18084,7 +18084,7 @@
           },
           "url": {
             "type": "string",
-            "description": "`http://`, `https://`, or a local path."
+            "description": "`http://`, `https://`, or a local path. Shown with credentials and query as `********`;\nsending it back unchanged keeps them."
           }
         }
       },
@@ -22474,7 +22474,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Addresses not accepted from the internet. Default: loopback, private, link-local,\nshared (CGNAT) and \"this network\" ranges of both families."
+            "description": "Addresses not accepted from the internet. Default: loopback, private, link-local,\nshared (CGNAT) and \"this network\" ranges of both families, and the deprecated\nsite-local range `fec0::/10`. An IPv6 address that carries an IPv4 one (mapped,\ncompatible, translated, `64:ff9b::/96`, 6to4, or under the policy's DNS64 prefix) is\nalso refused when the IPv4 address is in the list. `64:ff9b::/96` itself is not in the\ndefault: NAT64 answers carry public IPv4 addresses, and listing the prefix would strip\nevery DNS64 answer."
           }
         },
         "additionalProperties": false

@@ -45,6 +45,13 @@ mapped.test. 3600 IN AAAA ::ffff:192.0.2.5
 private.test. 3600 IN A 192.168.1.20
 private.test. 3600 IN A 192.0.2.6
 alias.test. 3600 IN CNAME www.other.
+evil.test. 3600 IN CNAME nas.lan.test.
+nas.lan.test. 3600 IN A 192.168.1.2
+hintprivate.test. 3600 IN HTTPS 1 . ipv4hint=10.0.0.1
+hintpublic.test. 3600 IN HTTPS 1 . ipv4hint=192.0.2.7
+svcbprivate.test. 3600 IN SVCB 1 . ipv4hint=10.0.0.1
+mappedprivate.test. 3600 IN AAAA ::ffff:10.0.0.1
+onlyprivate.test. 3600 IN A 10.0.0.5
 sub.test. 3600 IN NS ns.other.
 ";
 
@@ -1620,6 +1627,91 @@ async fn builtin_policy_features() {
     assert_eq!(r.rcode, Rcode::NXDOMAIN);
     let r = ask_from(&p, &query("missing.test.", Rtype::A), anyone).await;
     assert_eq!(r.rcode, Rcode::NXDOMAIN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rebinding_protection_judges_the_name_asked_and_the_hints() {
+    let net = Net::start().await;
+    let p = net.pipeline(net.settings(), &[]);
+    let (filters, _dir) = filter_service(&format!(
+        r#"hosts_files = []
+rules = ["||10.0.0.1^", "||rule.test^$dnsrewrite=192.168.1.11"]
+rewrites = [{{ domain = "local.test", answer = "192.168.1.10" }}]
+
+[[group]]
+name = "lan"
+networks = ["198.51.102.0/24"]
+rebinding_protection = {{ private_domains = ["lan.test"] }}
+
+[[group]]
+name = "guarded64"
+networks = ["198.51.103.0/24"]
+rebinding_protection = {{}}
+dns64 = {{ prefix = "2001:db8:64::/96" }}
+
+[[group]]
+name = "plain64"
+networks = ["198.51.104.0/24"]
+dns64 = {{ prefix = "2001:db8:64::/96" }}
+
+[[group]]
+name = "routed"
+networks = ["198.51.105.0/24"]
+rebinding_protection = {{}}
+upstreams = ["[/test/]127.0.0.3:{port}"]
+"#,
+        port = net.port
+    ));
+    p.set_filters(filters);
+    let (lan, guarded64, plain64, routed) = (
+        "198.51.102.7",
+        "198.51.103.7",
+        "198.51.104.7",
+        "198.51.105.7",
+    );
+
+    // The exemption is by the name asked: a CNAME into an exempt name does not carry it.
+    let r = ask_from(&p, &query("evil.test.", Rtype::A), lan).await;
+    assert_eq!(rdata_strings(&r), ["CNAME nas.lan.test."]);
+    let r = ask_from(&p, &query("nas.lan.test.", Rtype::A), lan).await;
+    assert_eq!(a_records(&r), ["192.168.1.2"]);
+
+    // A private address hint removes the whole HTTPS or SVCB record.
+    let r = ask_from(&p, &query("hintprivate.test.", Rtype::HTTPS), lan).await;
+    assert!(r.answers.is_empty(), "{r:?}");
+    let r = ask_from(&p, &query("hintpublic.test.", Rtype::HTTPS), lan).await;
+    assert_eq!(r.answers.len(), 1);
+    let r = ask_from(&p, &query("svcbprivate.test.", Rtype::SVCB), lan).await;
+    assert!(r.answers.is_empty(), "{r:?}");
+
+    // DNS64 makes nothing of an A record that the protection refuses.
+    let r = ask_from(&p, &query("onlyprivate.test.", Rtype::AAAA), plain64).await;
+    assert_eq!(rdata_strings(&r), ["AAAA 2001:db8:64::a00:5"]);
+    let r = ask_from(&p, &query("onlyprivate.test.", Rtype::AAAA), guarded64).await;
+    assert!(r.answers.is_empty(), "{r:?}");
+    let r = ask_from(&p, &query("www.test.", Rtype::AAAA), guarded64).await;
+    assert_eq!(rdata_strings(&r), ["AAAA 2001:db8:64::c000:201"]);
+    // Local answers (a rewrite, a `$dnsrewrite` rule) cannot rebind: they are synthesized.
+    let r = ask_from(&p, &query("local.test.", Rtype::AAAA), guarded64).await;
+    assert_eq!(rdata_strings(&r), ["AAAA 2001:db8:64::c0a8:10a"], "{r:?}");
+    let r = ask_from(&p, &query("rule.test.", Rtype::AAAA), guarded64).await;
+    assert_eq!(rdata_strings(&r), ["AAAA 2001:db8:64::c0a8:10b"], "{r:?}");
+
+    // Names the policy's own `[/domain/]` upstream routes are left alone.
+    let r = ask_from(&p, &query("private.test.", Rtype::A), routed).await;
+    assert_eq!(a_records(&r).len(), 2, "{r:?}");
+
+    // A block-by-IP rule also catches the IPv4 address an AAAA answer or hint carries.
+    let anyone = "192.0.2.200";
+    let r = ask_from(&p, &query("mappedprivate.test.", Rtype::AAAA), anyone).await;
+    assert_eq!(rdata_strings(&r), ["AAAA ::"], "{r:?}");
+    let r = ask_from(&p, &query("svcbprivate.test.", Rtype::SVCB), anyone).await;
+    assert!(
+        r.answers.iter().all(|a| !matches!(a.rdata, Rdata::Svcb(_))),
+        "{r:?}"
+    );
+    let r = ask_from(&p, &query("hintpublic.test.", Rtype::HTTPS), anyone).await;
+    assert!(matches!(r.answers[0].rdata, Rdata::Https(_)), "{r:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

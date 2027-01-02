@@ -679,6 +679,11 @@ mod tests {
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("zones.db"), "x").unwrap();
+        std::fs::write(
+            data.join(netronym_server::audit::KEY_FILE),
+            "history-key-marker",
+        )
+        .unwrap();
         let config = dir.path().join("netronym.toml");
         std::fs::write(
             &config,
@@ -722,6 +727,10 @@ mod tests {
         assert!(get("probes.json").is_none() && get("log.txt").is_none());
         assert!(get("version.txt").is_some() && get("certificates.json").is_some());
         assert!(get("data-dir.txt").unwrap().contains("zones.db  1 bytes"));
+        assert!(
+            f.iter().all(|(_, t)| !t.contains("history-key-marker")),
+            "the history key is never in a package"
+        );
         assert!(get("checks.txt").unwrap().contains("configuration: valid"));
         assert!(get("watchdog.json").is_some());
         assert!(manifest.contains("2 secret values masked"), "{manifest}");

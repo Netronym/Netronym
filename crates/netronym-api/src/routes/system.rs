@@ -758,7 +758,7 @@ pub fn collect(server: &Server) -> Vec<ServerMessage> {
         .filter(|l| l.enabled)
         .filter_map(|l| {
             let e = server.filters.store().meta(l.id).and_then(|m| m.error)?;
-            Some((l.name.clone().unwrap_or_else(|| l.url.clone()), e))
+            Some((netronym_server::filterlists::list_label(l), e))
         })
         .collect();
     match failed.as_slice() {

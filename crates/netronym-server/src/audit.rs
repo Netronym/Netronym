@@ -21,19 +21,23 @@
 use std::cell::RefCell;
 use std::future::Future;
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 mod diff;
+mod key;
 mod store;
 #[cfg(test)]
 mod tests;
 
-pub use diff::{cap, diff, diff_at, fingerprint_secrets, mask, records};
+pub use diff::{
+    cap, diff, diff_at, fingerprint_secrets, fingerprint_url, mask, records, url_shown,
+};
+pub use key::{KEY_FILE, UrlKey};
 pub use store::{backup_copy_file, merge_into};
 
 /// The database's file name in the data directory.
@@ -308,6 +312,8 @@ pub struct AuditLog {
     reader: Mutex<store::Reader>,
     config: RwLock<AuditConfig>,
     restored: AtomicBool,
+    data_dir: PathBuf,
+    url_key: OnceLock<UrlKey>,
 }
 
 impl std::fmt::Debug for AuditLog {
@@ -327,7 +333,14 @@ impl AuditLog {
             reader: Mutex::new(reader),
             config: RwLock::new(config.clone()),
             restored: AtomicBool::new(false),
+            data_dir: data_dir.to_path_buf(),
+            url_key: OnceLock::new(),
         }))
+    }
+
+    /// The key of the list URL fingerprints, read (or made) on first use.
+    pub fn url_key(&self) -> &UrlKey {
+        self.url_key.get_or_init(|| UrlKey::load(&self.data_dir))
     }
 
     fn config(&self) -> AuditConfig {
