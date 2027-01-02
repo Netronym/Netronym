@@ -520,6 +520,37 @@ async fn system_messages_metrics_and_ranges() {
         (1.into(), 1.into())
     );
     assert_eq!(of("192.0.2.51")["blocked"], 0);
+    let row = of("192.0.2.50");
+    let mut keys: Vec<&str> = row
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "blocked",
+            "client",
+            "client_name",
+            "first_ms",
+            "last_ms",
+            "queries"
+        ]
+    );
+
+    // The per-client totals belong to the query log: clearing the statistics leaves them,
+    // clearing the log empties them.
+    let (status, _) = e.call("DELETE", "/stats", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, after) = e.call("GET", "/querylog/clients", None).await;
+    assert_eq!(after, v);
+    let (status, _) = e.call("DELETE", "/querylog", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, after) = e.call("GET", "/querylog/clients", None).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(after.as_array().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

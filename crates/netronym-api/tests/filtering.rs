@@ -1149,6 +1149,39 @@ async fn a_signatures_file_that_does_not_load_is_refused_and_reported() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn runtime_clients_include_the_logged_addresses() {
+    use netronym_stats::Kind;
+    let e = Env::new(CONFIG).await;
+    let stats = e.pipeline.stats().unwrap().clone();
+    let now = netronym_stats::now_ms();
+    stats.record(logged(
+        now - 9000,
+        "203.0.113.77",
+        "a.test.",
+        Kind::Recursive,
+    ));
+    stats.record(logged(now - 5000, "203.0.113.77", "b.test.", Kind::Blocked));
+    stats.record(logged(
+        now - 1000,
+        "203.0.113.77",
+        "c.test.",
+        Kind::Recursive,
+    ));
+    stats.flush();
+    let (status, body) = e.call("GET", "/filtering/runtime-clients", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let c = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["ip"] == "203.0.113.77")
+        .unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(c["queries"], 3, "{c}");
+    assert_eq!(c["first_seen_ms"], now - 9000, "{c}");
+    assert_eq!(c["last_seen_ms"], now - 1000, "{c}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn runtime_clients_and_mac_checks() {
     use netronym_server::clients::Mac;
     let e = Env::new(CONFIG).await;

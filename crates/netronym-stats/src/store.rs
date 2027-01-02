@@ -1,6 +1,6 @@
 //! SQLite storage: the query log and the hourly counters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -48,6 +48,16 @@ CREATE TABLE IF NOT EXISTS list_hours (
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS stats_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS queries_listed ON queries(time) WHERE list IS NOT NULL;
+CREATE TABLE IF NOT EXISTS client_hours (
+    hour INTEGER NOT NULL,
+    client TEXT NOT NULL,
+    queries INTEGER NOT NULL,
+    blocked INTEGER NOT NULL,
+    first_ms INTEGER NOT NULL,
+    last_ms INTEGER NOT NULL,
+    last_name TEXT,
+    PRIMARY KEY (hour, client)
+) WITHOUT ROWID;
 ";
 
 /// Top-list entries kept per stored hour.
@@ -95,7 +105,7 @@ fn add_missing_columns(c: &Connection) -> Result<(), String> {
 }
 
 pub fn open(path: &Path) -> Result<Connection, String> {
-    let c = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut c = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     c.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(err)?;
     c.pragma_update(None, "journal_mode", "WAL").map_err(err)?;
@@ -104,7 +114,299 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     c.execute_batch(SCHEMA)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     add_missing_columns(&c).map_err(|e| format!("{}: {e}", path.display()))?;
+    check_client_hours(&mut c)?;
     Ok(c)
+}
+
+/// Starts the rollup build when the rollup is not known to match the log: a log from a build
+/// without the rollup, or rows stored by such a build after a downgrade (the log has ids above
+/// `client_hours_id`). The rollup is emptied, the mark and `client_hours_id` are stored together
+/// in one transaction, and the writer then builds it from the rows below the newest one (see
+/// [`backfill_client_hours`]).
+fn check_client_hours(c: &mut Connection) -> Result<(), String> {
+    let tx = c.transaction().map_err(err)?;
+    let newest: Option<i64> = tx
+        .query_row("SELECT MAX(id) FROM queries", [], |r| r.get(0))
+        .map_err(err)?;
+    let built: Option<i64> = tx
+        .query_row(
+            "SELECT value FROM stats_meta WHERE key = ?1",
+            [BUILT_KEY],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let stale = match (built, newest) {
+        (None, _) => true,
+        (Some(built), Some(newest)) => newest > built,
+        // An empty log (an older build cleared it): whatever the rollup holds is gone too.
+        (Some(_), None) => {
+            tx.execute("DELETE FROM client_hours", []).map_err(err)?;
+            false
+        }
+    };
+    if stale {
+        tx.execute("DELETE FROM client_hours", []).map_err(err)?;
+        tx.execute("DELETE FROM stats_meta WHERE key = ?1", [BACKFILL_KEY])
+            .map_err(err)?;
+        if let Some(newest) = newest {
+            tx.execute(
+                "INSERT OR REPLACE INTO stats_meta (key, value) VALUES (?1, ?2)",
+                params![BACKFILL_KEY, newest + 1],
+            )
+            .map_err(err)?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO stats_meta (key, value) VALUES (?1, ?2)",
+            params![BUILT_KEY, newest.unwrap_or(0)],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
+/// The mark of a rollup build in progress, if any.
+fn backfill_mark(conn: &Connection) -> Result<Option<i64>, String> {
+    conn.query_row(
+        "SELECT value FROM stats_meta WHERE key = ?1",
+        [BACKFILL_KEY],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(err)
+}
+
+/// The `stats_meta` key that marks a rollup still being built: rows with a lower id are not in
+/// it yet.
+const BACKFILL_KEY: &str = "client_hours_below";
+
+/// The `stats_meta` key with the newest log id the rollup is consistent with (every insert
+/// commit moves it). A log with a larger id was written by a build without the rollup.
+const BUILT_KEY: &str = "client_hours_id";
+
+/// Ids read per step of the build.
+pub(crate) const BACKFILL_CHUNK: i64 = 20_000;
+
+/// What one client did in one hour (or, merged, over several).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Acc {
+    queries: i64,
+    blocked: i64,
+    first_ms: i64,
+    last_ms: i64,
+    /// The name of the row with the largest time (ties: the later row).
+    last_name: Option<String>,
+}
+
+type HourAccs = HashMap<(i64, String), Acc>;
+
+impl Acc {
+    fn of(time: i64, blocked: bool, name: Option<&str>) -> Acc {
+        Acc {
+            queries: 1,
+            blocked: i64::from(blocked),
+            first_ms: time,
+            last_ms: time,
+            last_name: name.map(str::to_string),
+        }
+    }
+
+    /// Adds `o`, which is not older than what is already here (so it wins a tie).
+    fn merge(&mut self, o: Acc) {
+        self.queries += o.queries;
+        self.blocked += o.blocked;
+        self.first_ms = self.first_ms.min(o.first_ms);
+        if o.last_ms >= self.last_ms {
+            self.last_ms = o.last_ms;
+            self.last_name = o.last_name;
+        }
+    }
+}
+
+/// Folds one row into `acc`; rows come in id order.
+fn fold(acc: &mut HourAccs, client: &str, time: i64, blocked: bool, name: Option<&str>) {
+    let row = Acc::of(time, blocked, name);
+    match acc.entry((crate::floor(time, crate::HOUR_MS), client.to_string())) {
+        std::collections::hash_map::Entry::Occupied(mut o) => o.get_mut().merge(row),
+        std::collections::hash_map::Entry::Vacant(v) => {
+            v.insert(row);
+        }
+    }
+}
+
+/// Adds `acc` to the rollup. `newer`: the rows come after those already counted (stored
+/// batches); otherwise they come before (the build, newest first), and win no tie.
+fn upsert_client_hours(conn: &Connection, acc: &HourAccs, newer: bool) -> Result<(), String> {
+    let mut st = conn
+        .prepare_cached(if newer {
+            UPSERT_NEWER_SQL
+        } else {
+            UPSERT_OLDER_SQL
+        })
+        .map_err(err)?;
+    for ((hour, client), a) in acc {
+        st.execute(params![
+            hour,
+            client,
+            a.queries,
+            a.blocked,
+            a.first_ms,
+            a.last_ms,
+            a.last_name
+        ])
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+macro_rules! upsert_sql {
+    ($newer:literal) => {
+        concat!(
+            "INSERT INTO client_hours (hour, client, queries, blocked, first_ms, last_ms, last_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(hour, client) DO UPDATE SET
+               queries = queries + excluded.queries,
+               blocked = blocked + excluded.blocked,
+               first_ms = MIN(first_ms, excluded.first_ms),
+               last_name = CASE WHEN excluded.last_ms ",
+            $newer,
+            " last_ms THEN excluded.last_name ELSE last_name END,
+               last_ms = MAX(last_ms, excluded.last_ms)"
+        )
+    };
+}
+
+const UPSERT_NEWER_SQL: &str = upsert_sql!(">=");
+const UPSERT_OLDER_SQL: &str = upsert_sql!(">");
+
+/// Builds the rollup from the rows of a log that had none, in chunks of [`BACKFILL_CHUNK`] ids,
+/// newest first (recent hours are complete first); each chunk and the mark that says where the
+/// build stands are stored together, so it resumes after a restart. Returns the rows read and the
+/// chunks, or `None` when nothing was to build.
+/// Whether the build of the per-client hourly totals has chunks left.
+pub(crate) fn backfill_pending(conn: &Connection) -> Result<bool, String> {
+    Ok(backfill_mark(conn)?.is_some())
+}
+
+#[cfg(test)]
+pub fn backfill_client_hours(conn: &mut Connection) -> Result<Option<(u64, u64)>, String> {
+    backfill_chunks(conn, BACKFILL_CHUNK, u64::MAX)
+}
+
+/// [`backfill_client_hours`] with `chunk` ids per step and at most `steps` steps.
+pub(crate) fn backfill_chunks(
+    conn: &mut Connection,
+    chunk: i64,
+    steps: u64,
+) -> Result<Option<(u64, u64)>, String> {
+    let Some(mut hi) = backfill_mark(conn)? else {
+        return Ok(None);
+    };
+    let oldest: i64 = conn
+        .query_row("SELECT COALESCE(MIN(id), 0) FROM queries", [], |r| r.get(0))
+        .map_err(err)?;
+    let (mut rows, mut chunks) = (0u64, 0u64);
+    while hi > oldest && chunks < steps {
+        let lo = (hi - chunk).max(oldest);
+        let tx = conn.transaction().map_err(err)?;
+        let mut acc = HourAccs::new();
+        {
+            let mut st = tx
+                .prepare_cached(
+                    "SELECT time, client, kind, client_name FROM queries NOT INDEXED
+                     WHERE id >= ?1 AND id < ?2 ORDER BY id",
+                )
+                .map_err(err)?;
+            let mut it = st.query(params![lo, hi]).map_err(err)?;
+            while let Some(r) = it.next().map_err(err)? {
+                let kind: String = r.get(2).map_err(err)?;
+                let name: Option<String> = r.get(3).map_err(err)?;
+                fold(
+                    &mut acc,
+                    &r.get::<_, String>(1).map_err(err)?,
+                    r.get(0).map_err(err)?,
+                    kind == "blocked",
+                    name.as_deref(),
+                );
+                rows += 1;
+            }
+        }
+        upsert_client_hours(&tx, &acc, false)?;
+        if lo <= oldest {
+            tx.execute("DELETE FROM stats_meta WHERE key = ?1", [BACKFILL_KEY])
+                .map_err(err)?;
+        } else {
+            tx.execute(
+                "UPDATE stats_meta SET value = ?2 WHERE key = ?1",
+                params![BACKFILL_KEY, lo],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        chunks += 1;
+        hi = lo;
+    }
+    if hi <= oldest {
+        conn.execute("DELETE FROM stats_meta WHERE key = ?1", [BACKFILL_KEY])
+            .map_err(err)?;
+    }
+    Ok(Some((rows, chunks)))
+}
+
+/// After rows were deleted from the log: drops the hours that no row is left in and rebuilds
+/// the oldest one and `hours` (the hours of rows deleted by id, which need not be the oldest when
+/// time is not monotonic in id), which may have lost some of their rows. While the rollup is
+/// being built (the mark is set), only the rows above the mark are in it, so only those count.
+fn trim_client_hours(conn: &Connection, hours: &[i64]) -> Result<(), String> {
+    let oldest: Option<i64> = conn
+        .query_row("SELECT MIN(time) FROM queries", [], |r| r.get(0))
+        .map_err(err)?;
+    let Some(oldest) = oldest else {
+        conn.execute("DELETE FROM client_hours", []).map_err(err)?;
+        return Ok(());
+    };
+    let h0 = crate::floor(oldest, crate::HOUR_MS);
+    conn.execute("DELETE FROM client_hours WHERE hour < ?1", [h0])
+        .map_err(err)?;
+    let mut rebuild: Vec<i64> = hours.iter().copied().filter(|h| *h >= h0).collect();
+    rebuild.push(h0);
+    rebuild.sort_unstable();
+    rebuild.dedup();
+    let from_id = backfill_mark(conn)?.unwrap_or(0);
+    for hour in rebuild {
+        rebuild_client_hour(conn, hour, from_id)?;
+    }
+    Ok(())
+}
+
+/// Recounts one hour of the rollup from the rows of the log with an id of at least `from_id`.
+fn rebuild_client_hour(conn: &Connection, hour: i64, from_id: i64) -> Result<(), String> {
+    conn.execute("DELETE FROM client_hours WHERE hour = ?1", [hour])
+        .map_err(err)?;
+    let mut acc = HourAccs::new();
+    {
+        let mut st = conn
+            .prepare_cached(
+                "SELECT time, client, kind, client_name FROM queries INDEXED BY queries_time
+                 WHERE time >= ?1 AND time < ?2 AND id >= ?3 ORDER BY time, id",
+            )
+            .map_err(err)?;
+        let mut it = st
+            .query(params![hour, hour + crate::HOUR_MS, from_id])
+            .map_err(err)?;
+        while let Some(r) = it.next().map_err(err)? {
+            let kind: String = r.get(2).map_err(err)?;
+            let name: Option<String> = r.get(3).map_err(err)?;
+            fold(
+                &mut acc,
+                &r.get::<_, String>(1).map_err(err)?,
+                r.get(0).map_err(err)?,
+                kind == "blocked",
+                name.as_deref(),
+            );
+        }
+    }
+    upsert_client_hours(conn, &acc, true)
 }
 
 /// The newest id ever stored: the larger of the newest row and the remembered `last_id`.
@@ -135,6 +437,7 @@ pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<Vec<i64>, S
     }
     let tx = conn.transaction().map_err(err)?;
     let mut ids = Vec::with_capacity(batch.len());
+    let mut hours: HourAccs = HashMap::new();
     let mut next = tx
         .query_row(
             "SELECT MAX(COALESCE((SELECT MAX(id) FROM queries), 0),
@@ -154,9 +457,17 @@ pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<Vec<i64>, S
             )
             .map_err(err)?;
         for e in batch {
+            let client = e.client.to_string();
+            fold(
+                &mut hours,
+                &client,
+                e.time_ms,
+                e.kind == Kind::Blocked,
+                e.client_name.as_deref(),
+            );
             st.execute(params![
                 e.time_ms,
-                e.client.to_string(),
+                client,
                 e.client_name,
                 e.persistent,
                 e.dns_client_id,
@@ -181,10 +492,16 @@ pub fn insert(conn: &mut Connection, batch: &[Box<Entry>]) -> Result<Vec<i64>, S
             next += 1;
         }
     }
+    upsert_client_hours(&tx, &hours, true)?;
     if let Some(last) = ids.last() {
         tx.execute(
             "INSERT OR REPLACE INTO stats_meta (key, value) VALUES ('last_id', ?1)",
             [last],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO stats_meta (key, value) VALUES (?1, ?2)",
+            params![BUILT_KEY, last],
         )
         .map_err(err)?;
     }
@@ -276,7 +593,12 @@ pub fn hours(conn: &Connection, from: i64, to: i64) -> Result<Vec<(i64, Counts)>
 }
 
 pub fn clear_log(conn: &Connection) -> Result<(), String> {
-    conn.execute("DELETE FROM queries", []).map_err(err)?;
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    tx.execute("DELETE FROM queries", []).map_err(err)?;
+    tx.execute("DELETE FROM client_hours", []).map_err(err)?;
+    tx.execute("DELETE FROM stats_meta WHERE key = ?1", [BACKFILL_KEY])
+        .map_err(err)?;
+    tx.commit().map_err(err)?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
         .map_err(err)
 }
@@ -389,19 +711,42 @@ pub fn rule_hits(conn: &Connection, since_ms: i64, limit: u32) -> Result<Vec<Rul
 /// Removes queries and hours past their retention.
 pub fn clean(conn: &Connection, s: &Settings, now: i64) -> Result<(), String> {
     const DAY: i64 = 86_400_000;
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    let mut removed = 0;
     if s.query_log.retention_days > 0 {
         let cutoff = now - i64::from(s.query_log.retention_days) * DAY;
-        conn.execute("DELETE FROM queries WHERE time < ?1", [cutoff])
+        removed += tx
+            .execute("DELETE FROM queries WHERE time < ?1", [cutoff])
             .map_err(err)?;
     }
+    let mut hours = Vec::new();
     if let Some(max) = s.query_log.max_entries {
         let max = i64::try_from(max).unwrap_or(i64::MAX);
-        conn.execute(
-            "DELETE FROM queries WHERE id <= (SELECT MAX(id) FROM queries) - ?1",
-            [max],
-        )
-        .map_err(err)?;
+        // Time is not always in id order (the clock stepped), so the rows pruned by id can lie
+        // in hours above the oldest one.
+        let mut st = tx
+            .prepare(
+                "SELECT DISTINCT time - ((time % 3600000) + 3600000) % 3600000 FROM queries
+                 WHERE id <= (SELECT MAX(id) FROM queries) - ?1",
+            )
+            .map_err(err)?;
+        hours = st
+            .query_map([max], |r| r.get::<_, i64>(0))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        drop(st);
+        removed += tx
+            .execute(
+                "DELETE FROM queries WHERE id <= (SELECT MAX(id) FROM queries) - ?1",
+                [max],
+            )
+            .map_err(err)?;
     }
+    if removed > 0 {
+        trim_client_hours(&tx, &hours)?;
+    }
+    tx.commit().map_err(err)?;
     let cutoff = now - i64::from(s.statistics.retention_days.max(1)) * DAY;
     conn.execute("DELETE FROM stats_hours WHERE hour < ?1", [cutoff])
         .map_err(err)?;
@@ -522,35 +867,76 @@ pub struct ClientActivity {
     pub last_ms: i64,
 }
 
-/// Every client address in the log since `since` (Unix ms), most recently seen first, at most
-/// `limit`.
+/// The head of the window, before its first whole hour: the rows of the log.
+pub(crate) const ACTIVITY_HEAD_SQL: &str =
+    "SELECT client, kind, time, client_name FROM queries INDEXED BY queries_time
+     WHERE time >= ?1 AND time < ?2 ORDER BY time, id";
+
+/// The whole hours of the window, from the rollup.
+pub(crate) const ACTIVITY_HOURS_SQL: &str =
+    "SELECT client, queries, blocked, first_ms, last_ms, last_name FROM client_hours
+     WHERE hour >= ?1 ORDER BY hour";
+
+/// Every client address in the log since `since` (Unix ms), most recently seen first (ties:
+/// by address), at most `limit`: the whole hours from `client_hours`, the part of the hour
+/// `since` falls in from the log.
 pub fn client_activity(
     conn: &Connection,
     since: i64,
     limit: u32,
 ) -> Result<Vec<ClientActivity>, String> {
-    let mut st = conn
-        .prepare_cached(
-            "SELECT client,
-                    (SELECT q2.client_name FROM queries q2 WHERE q2.client = q.client
-                     ORDER BY q2.id DESC LIMIT 1),
-                    COUNT(*), SUM(kind = 'blocked'), MIN(time), MAX(time)
-             FROM queries q WHERE time >= ?1 GROUP BY client ORDER BY MAX(time) DESC LIMIT ?2",
-        )
-        .map_err(err)?;
-    let rows = st
-        .query_map(params![since, limit], |r| {
-            Ok(ClientActivity {
-                client: r.get(0)?,
-                client_name: r.get(1)?,
-                queries: r.get::<_, i64>(2)? as u64,
-                blocked: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
-                first_ms: r.get(4)?,
-                last_ms: r.get(5)?,
-            })
+    let first_hour = crate::floor(since.saturating_add(crate::HOUR_MS - 1), crate::HOUR_MS);
+    let mut clients: HashMap<String, Acc> = HashMap::new();
+    let mut add = |client: String, a: Acc| match clients.entry(client) {
+        std::collections::hash_map::Entry::Occupied(mut o) => o.get_mut().merge(a),
+        std::collections::hash_map::Entry::Vacant(v) => {
+            v.insert(a);
+        }
+    };
+    if first_hour > since {
+        let mut st = conn.prepare_cached(ACTIVITY_HEAD_SQL).map_err(err)?;
+        let mut it = st.query(params![since, first_hour]).map_err(err)?;
+        while let Some(r) = it.next().map_err(err)? {
+            let kind: String = r.get(1).map_err(err)?;
+            let name: Option<String> = r.get(3).map_err(err)?;
+            add(
+                r.get(0).map_err(err)?,
+                Acc::of(r.get(2).map_err(err)?, kind == "blocked", name.as_deref()),
+            );
+        }
+    }
+    let mut st = conn.prepare_cached(ACTIVITY_HOURS_SQL).map_err(err)?;
+    let mut it = st.query(params![first_hour]).map_err(err)?;
+    while let Some(r) = it.next().map_err(err)? {
+        add(
+            r.get(0).map_err(err)?,
+            Acc {
+                queries: r.get(1).map_err(err)?,
+                blocked: r.get(2).map_err(err)?,
+                first_ms: r.get(3).map_err(err)?,
+                last_ms: r.get(4).map_err(err)?,
+                last_name: r.get(5).map_err(err)?,
+            },
+        );
+    }
+    let mut out: Vec<ClientActivity> = clients
+        .into_iter()
+        .map(|(client, a)| ClientActivity {
+            client,
+            client_name: a.last_name,
+            queries: a.queries as u64,
+            blocked: a.blocked as u64,
+            first_ms: a.first_ms,
+            last_ms: a.last_ms,
         })
-        .map_err(err)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+        .collect();
+    out.sort_by(|a, b| {
+        b.last_ms
+            .cmp(&a.last_ms)
+            .then_with(|| a.client.cmp(&b.client))
+    });
+    out.truncate(limit as usize);
+    Ok(out)
 }
 
 /// `+id` keeps SQLite from using its min/max shortcut, which walks the table from the oldest row

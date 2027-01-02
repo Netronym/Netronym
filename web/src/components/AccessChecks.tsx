@@ -12,9 +12,9 @@ export function AccessHeaders() {
   const { t } = useTranslation();
   const names: Record<Access, string> = { view: t("View"), modify: t("Modify"), delete: t("Delete") };
   return (
-    <Group gap={0} wrap="nowrap">
+    <Group gap={0} wrap="nowrap" miw={COLUMN_WIDTH * ACCESS.length}>
       {ACCESS.map((a) => (
-        <Text key={a} size="xs" w={COLUMN_WIDTH} ta="center">
+        <Text key={a} size="xs" w={COLUMN_WIDTH} miw={COLUMN_WIDTH} ta="center" style={{ flexShrink: 0 }}>
           {names[a]}
         </Text>
       ))}
@@ -33,9 +33,9 @@ export function AccessChecks({ value, onChange, label, disabled }: { value: Acce
     onChange(ACCESS.filter((x) => next.includes(x)));
   };
   return (
-    <Group gap={0} wrap="nowrap">
+    <Group gap={0} wrap="nowrap" miw={COLUMN_WIDTH * ACCESS.length}>
       {ACCESS.map((a) => (
-        <Box key={a} w={COLUMN_WIDTH} style={{ display: "flex", justifyContent: "center" }}>
+        <Box key={a} w={COLUMN_WIDTH} miw={COLUMN_WIDTH} style={{ display: "flex", justifyContent: "center", flexShrink: 0 }}>
           <Checkbox
             aria-label={`${label}: ${names[a]}`}
             checked={value.includes(a)}

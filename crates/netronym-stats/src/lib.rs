@@ -317,6 +317,14 @@ const BATCH: usize = 1_000;
 const FLUSH_EVERY: Duration = Duration::from_millis(500);
 const COALESCE: Duration = Duration::from_millis(5);
 const SAVE_HOUR_EVERY: Duration = Duration::from_secs(60);
+/// The pause before the first retry of a failed build of the rollup, and the longest one.
+const BACKFILL_RETRY_FIRST: Duration = Duration::from_secs(5);
+/// Chunks of the per-client totals built per pass of the writer (20k ids each, a few ms).
+const BACKFILL_STEPS: u64 = 4;
+/// Under constant load, the longest wait between two passes of that build.
+const BACKFILL_EVERY: Duration = Duration::from_millis(50);
+const BACKFILL_RETRY_LAST: Duration = Duration::from_secs(600);
+
 const CLEAN_EVERY: Duration = Duration::from_secs(3600);
 /// Top list entries shown by default, and at most.
 pub const TOP_SHOWN: usize = 10;
@@ -427,11 +435,39 @@ pub struct Stats {
     tx: SyncSender<Msg>,
     live: Arc<Mutex<Live>>,
     sink: Arc<OnceLock<Arc<dyn LiveSink>>>,
-    reader: Mutex<rusqlite::Connection>,
+    readers: Mutex<Vec<rusqlite::Connection>>,
     settings: Mutex<Settings>,
     dropped: std::sync::atomic::AtomicU64,
     path: PathBuf,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// Idle read connections kept for reuse.
+const READERS_KEPT: usize = 4;
+
+/// A read connection checked out of the pool; it goes back when dropped.
+pub(crate) struct Reader<'a> {
+    stats: &'a Stats,
+    conn: Option<rusqlite::Connection>,
+}
+
+impl std::ops::Deref for Reader<'_> {
+    type Target = rusqlite::Connection;
+    #[allow(clippy::expect_used)] // the connection is only taken in `drop`
+    fn deref(&self) -> &rusqlite::Connection {
+        self.conn.as_ref().expect("connection is held until drop")
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.conn.take() {
+            let mut idle = self.stats.readers.lock().unwrap_or_else(|e| e.into_inner());
+            if idle.len() < READERS_KEPT {
+                idle.push(c);
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for Stats {
@@ -449,6 +485,7 @@ impl LogReader {
         store::open_read_only(&dir.join("querylog.db")).map(LogReader)
     }
 
+    /// Searches the query log, newest first.
     pub fn search(&self, q: &Search) -> Result<Page, String> {
         store::search(&self.0, q)
     }
@@ -470,8 +507,11 @@ pub fn snapshot(dir: &Path, out: &Path, queries: bool) -> Result<bool, String> {
         .map_err(|e| format!("copying the query log: {e}"))?;
     if !queries {
         let copy = rusqlite::Connection::open(out).map_err(|e| e.to_string())?;
-        copy.execute_batch("DELETE FROM queries; VACUUM;")
-            .map_err(|e| format!("trimming the copy: {e}"))?;
+        copy.execute_batch(
+            "DELETE FROM queries; DELETE FROM client_hours;
+             DELETE FROM stats_meta WHERE key = 'client_hours_below'; VACUUM;",
+        )
+        .map_err(|e| format!("trimming the copy: {e}"))?;
     }
     Ok(true)
 }
@@ -506,7 +546,7 @@ impl Stats {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join("querylog.db");
         let writer = store::open(&path)?;
-        let reader = store::open(&path)?;
+        let reader = store::open_read_only(&path)?;
         store::init_list_hits_since(&writer, floor(now_ms(), HOUR_MS))?;
         let live = Arc::new(Mutex::new(Live::default()));
         if let Some((h, c)) = store::load_hour(&writer, floor(now_ms(), HOUR_MS))? {
@@ -527,7 +567,7 @@ impl Stats {
             tx,
             live,
             sink,
-            reader: Mutex::new(reader),
+            readers: Mutex::new(vec![reader]),
             settings: Mutex::new(settings),
             dropped: Default::default(),
             path,
@@ -543,6 +583,20 @@ impl Stats {
     /// The database file.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// A read connection: an idle one, else a new one. Readers never wait for each other (WAL),
+    /// so a long read holds up no other.
+    pub(crate) fn reader(&self) -> Result<Reader<'_>, String> {
+        let idle = self.readers.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let conn = match idle {
+            Some(c) => c,
+            None => store::open_read_only(&self.path)?,
+        };
+        Ok(Reader {
+            stats: self,
+            conn: Some(conn),
+        })
     }
 
     /// Queues a query; never blocks (a full queue drops it and counts the loss).
@@ -632,16 +686,17 @@ impl Stats {
         }
     }
 
-    /// Searches the query log, newest first.
-    /// Every client in the query log since `since` (Unix ms), most recently seen first.
+    /// Every client in the query log since `since` (Unix ms), most recently seen first; from
+    /// the hourly totals kept beside the log, so it reads at most an hour of the log itself;
+    /// blocking.
     pub fn client_activity(&self, since: i64, limit: u32) -> Result<Vec<ClientActivity>, String> {
-        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        self.flush();
+        let conn = self.reader()?;
         store::client_activity(&conn, since, limit.clamp(1, 10_000))
     }
 
     /// The names each of `clients` asked for since `since` (Unix ms), counted, from its
-    /// `max_rows` latest logged queries; one connection of its own for the batch (searches aren't
-    /// held up); blocking, for `spawn_blocking`.
+    /// `max_rows` latest logged queries; blocking, for `spawn_blocking`.
     pub fn client_names(
         &self,
         clients: &[String],
@@ -649,7 +704,7 @@ impl Stats {
         max_rows: u32,
     ) -> Result<HashMap<String, Vec<(String, u64)>>, String> {
         self.flush();
-        let conn = store::open_read_only(&self.path)?;
+        let conn = self.reader()?;
         let Some(min_id) = store::first_id_since(&conn, since)? else {
             return Ok(clients.iter().map(|c| (c.clone(), Vec::new())).collect());
         };
@@ -674,7 +729,7 @@ impl Stats {
             .unwrap_or_else(|e| e.into_inner())
             .hour
             .clone();
-        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.reader()?;
         let mut lists = store::list_hits(&conn, from, live.as_ref().map(|(h, _)| *h))?;
         if let Some((h, c)) = live
             && h >= from
@@ -698,13 +753,12 @@ impl Stats {
 
     /// The rules that decided the most logged queries since `since` (Unix ms); blocking.
     pub fn rule_hits(&self, since_ms: i64, limit: u32) -> Result<Vec<RuleHits>, String> {
-        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.reader()?;
         store::rule_hits(&conn, since_ms, limit)
     }
 
     /// The logged queries the filter decided (kind recursive, cached, blocked or rewritten) from
-    /// `since` to `until` (Unix ms), newest first, at most `max`, read on a connection of its own
-    /// (searches aren't held up); `each` returns false to stop. Returns the rows read.
+    /// `since` to `until` (Unix ms), newest first, at most `max`; `each` returns false to stop. Returns the rows read.
     pub fn replay(
         &self,
         since: i64,
@@ -713,7 +767,7 @@ impl Stats {
         each: impl FnMut(ReplayRow) -> bool,
     ) -> Result<u64, String> {
         self.flush();
-        let conn = store::open_read_only(&self.path)?;
+        let conn = self.reader()?;
         store::replay(&conn, since, until, max, each)
     }
 
@@ -737,8 +791,9 @@ impl Stats {
         Ok(out)
     }
 
+    /// Searches the query log, newest first.
     pub fn search(&self, q: &Search) -> Result<Page, String> {
-        let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.reader()?;
         store::search(&conn, q)
     }
 
@@ -794,9 +849,10 @@ impl Stats {
         };
         let mut buckets: Vec<(i64, Counts)> = Vec::new();
         if source_hours {
-            let conn = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-            let mut rows = store::hours(&conn, floor(start, HOUR_MS), end + unit)?;
-            drop(conn);
+            let mut rows = {
+                let conn = self.reader()?;
+                store::hours(&conn, floor(start, HOUR_MS), end + unit)?
+            };
             if let Some((h, c)) = hour
                 && h >= floor(start, HOUR_MS)
                 && h <= end + unit
@@ -883,6 +939,10 @@ fn writer_loop(
             tracing::warn!(error = %e, "statistics not saved");
         }
     };
+    // The build of the per-client hourly totals; when it fails part way, the remaining chunks
+    // are tried again after a growing pause (the mark in the log says where it stands).
+    let mut backfill = Some((Instant::now(), BACKFILL_RETRY_FIRST));
+    let mut last_pass: Option<Instant> = None;
     let mut coalesce = false;
     loop {
         // After a busy spell, pause before waiting again: entries queue up meanwhile, and a
@@ -895,12 +955,18 @@ fn writer_loop(
                 if std::mem::take(&mut coalesce) {
                     std::thread::sleep(COALESCE);
                 }
-                rx.recv_timeout(FLUSH_EVERY)
+                // While the per-client totals are being built, only look for waiting entries.
+                let wait = match backfill {
+                    Some((at, _)) if Instant::now() >= at => Duration::ZERO,
+                    _ => FLUSH_EVERY,
+                };
+                rx.recv_timeout(wait)
             }
         };
         if matches!(msg, Ok(Msg::Entry(_))) {
             coalesce = true;
         }
+        let idle = matches!(msg, Err(RecvTimeoutError::Timeout));
         let mut stop = false;
         let mut ack = None;
         match msg {
@@ -1005,6 +1071,32 @@ fn writer_loop(
         if stop || ack.is_some() || last_save.elapsed() >= SAVE_HOUR_EVERY {
             save_hour(&conn, &live);
             last_save = Instant::now();
+        }
+        // A pass of the build when the queue is empty, or at least every BACKFILL_EVERY under
+        // constant load: entries keep flowing at full speed between passes.
+        if let Some((at, pause)) = backfill
+            && Instant::now() >= at
+            && (idle || last_pass.is_none_or(|t| t.elapsed() >= BACKFILL_EVERY))
+        {
+            // A few chunks per pass, so entries, flushes and clears are served in between.
+            backfill =
+                match store::backfill_chunks(&mut conn, store::BACKFILL_CHUNK, BACKFILL_STEPS) {
+                    Ok(Some(_)) if store::backfill_pending(&conn).unwrap_or(false) => {
+                        Some((Instant::now(), BACKFILL_RETRY_FIRST))
+                    }
+                    Ok(Some(_)) => {
+                        tracing::info!("per-client hourly totals built from the query log");
+                        None
+                    }
+                    Ok(None) => None,
+                    Err(e) => {
+                        tracing::warn!(error = %e, retry_in_seconds = pause.as_secs(),
+                        "per-client hourly totals not built");
+                        Some((Instant::now() + pause, (pause * 2).min(BACKFILL_RETRY_LAST)))
+                    }
+                };
+            // Counted from the end of the pass: the queue always gets BACKFILL_EVERY to drain.
+            last_pass = Some(Instant::now());
         }
         if last_clean.elapsed() >= CLEAN_EVERY {
             if let Err(e) = store::clean(&conn, &settings, now_ms()) {

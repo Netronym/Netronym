@@ -2107,9 +2107,9 @@ async fn runtime_clients(
 ) -> ApiResult<Json<Vec<RuntimeClientInfo>>> {
     auth.require(Section::Filtering, Access::View)?;
     let server = s.server()?;
-    let f = server.filters.current();
+    let (section, f) = server.filters.serving();
     let list = runtime_list(server, &f).await;
-    let config = written(server).await?.config;
+    let config = section.config;
     let guesses = server.pipeline.identifier().snapshot();
     let out = list
         .into_iter()

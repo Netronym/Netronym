@@ -1982,6 +1982,15 @@ columns `persistent` and `dns_client_id` at the end, and the JSON Lines export h
 fields (`persistent` only when true, `dns_client_id` when set). An existing query log gets the
 two columns when it is opened.
 
+Per-client hourly totals (queries, blocked, first and last seen, the latest name) are kept beside
+the log. They are trimmed with it (`retention_days`, `max_entries`) and cleared by
+`DELETE /api/v1/querylog`, not by `DELETE /api/v1/stats`. They answer
+`GET /api/v1/querylog/clients` and the 7-day part of `GET /api/v1/filtering/runtime-clients`
+without reading the log, so both stay fast on a large log. An existing log has them built once
+when this version first opens it, newest hours first and a few chunks at a time, so queries keep
+being logged meanwhile; the client list lacks the older hours until it is done (about a second per
+million entries; also after an older version wrote to the log). There is no setting for it.
+
 ## [statistics]
 
 Per-minute counters for the last hour and per-hour counters for longer. Reload: applies live.

@@ -524,6 +524,13 @@ fn snapshots_for_backups() {
         )
         .unwrap();
     assert_eq!(tables, 1, "the statistics stay");
+    let hours = |c: &rusqlite::Connection| -> i64 {
+        c.query_row("SELECT COUNT(*) FROM client_hours", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(hours(&c), 0, "the per-client totals go with the queries");
+    let c = rusqlite::Connection::open(&full).unwrap();
+    assert_eq!(hours(&c), 1);
 }
 
 #[test]
@@ -1685,4 +1692,612 @@ fn counts_by_client_and_group_id() {
     assert_eq!(get(&merged.group_ids, "g1"), 6);
     let round: Counts = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(get(&round.client_ids, "c1"), 2);
+}
+
+/// The query the rollup replaced, as a reference (ordered like the new one).
+const ACTIVITY_REFERENCE_SQL: &str = "SELECT client,
+        (SELECT q2.client_name FROM queries q2 WHERE q2.client = q.client
+         ORDER BY q2.id DESC LIMIT 1),
+        COUNT(*), SUM(kind = 'blocked'), MIN(time), MAX(time)
+     FROM queries q WHERE time >= ?1 GROUP BY client ORDER BY MAX(time) DESC, client LIMIT ?2";
+
+fn reference_activity(c: &rusqlite::Connection, since: i64, limit: u32) -> Vec<ClientActivity> {
+    let mut st = c.prepare(ACTIVITY_REFERENCE_SQL).unwrap();
+    st.query_map(rusqlite::params![since, limit], |r| {
+        Ok(ClientActivity {
+            client: r.get(0)?,
+            client_name: r.get(1)?,
+            queries: r.get::<_, i64>(2)? as u64,
+            blocked: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+            first_ms: r.get(4)?,
+            last_ms: r.get(5)?,
+        })
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// `n` pseudo-random entries over `hours` hours from `start`, in time order, with 20 clients
+/// whose names change and sometimes go missing; equal times happen.
+fn fixture(start: i64, hours: i64, n: usize) -> Vec<Entry> {
+    let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut times: Vec<i64> = (0..n)
+        .map(|_| start + (next() % (hours * HOUR_MS) as u64) as i64 / 1000 * 1000)
+        .collect();
+    times.sort_unstable();
+    times
+        .into_iter()
+        .map(|t| {
+            let c = next() % 20;
+            let kind = if next() % 4 == 0 {
+                Kind::Blocked
+            } else {
+                Kind::Recursive
+            };
+            let mut e = entry(t, &format!("192.0.2.{}", c + 1), "a.test", kind);
+            e.client_name = match next() % 3 {
+                0 => None,
+                1 => Some(format!("name-{c}-a")),
+                _ => Some(format!("name-{c}-b")),
+            };
+            e
+        })
+        .collect()
+}
+
+fn insert_all(c: &mut rusqlite::Connection, rows: &[Entry]) {
+    for part in rows.chunks(500) {
+        let part: Vec<Box<Entry>> = part.iter().cloned().map(Box::new).collect();
+        store::insert(c, &part).unwrap();
+    }
+}
+
+fn rollup_rows(c: &rusqlite::Connection) -> i64 {
+    c.query_row("SELECT COUNT(*) FROM client_hours", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn same_activity(c: &rusqlite::Connection, sinces: &[i64]) {
+    for &since in sinces {
+        for limit in [1, 5, 10_000] {
+            assert_eq!(
+                store::client_activity(c, since, limit).unwrap(),
+                reference_activity(c, since, limit),
+                "since {since}, limit {limit}"
+            );
+        }
+    }
+}
+
+type RollRow = (i64, String, i64, i64, i64, i64, Option<String>);
+
+/// The per-client hours straight from the log.
+fn direct_hours(c: &rusqlite::Connection) -> Vec<RollRow> {
+    let mut st = c
+        .prepare(
+            "SELECT (time - time % 3600000), client, COUNT(*), SUM(kind = 'blocked'), MIN(time),
+                    MAX(time),
+                    (SELECT q2.client_name FROM queries q2 WHERE q2.client = q.client
+                     AND q2.time - q2.time % 3600000 = q.time - q.time % 3600000
+                     ORDER BY q2.time DESC, q2.id DESC LIMIT 1)
+             FROM queries q GROUP BY 1, 2 ORDER BY 1, 2",
+        )
+        .unwrap();
+    st.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+        ))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// The rollup, as stored.
+fn rolled_hours(c: &rusqlite::Connection) -> Vec<RollRow> {
+    let mut st = c
+        .prepare(
+            "SELECT hour, client, queries, blocked, first_ms, last_ms, last_name
+             FROM client_hours ORDER BY 1, 2",
+        )
+        .unwrap();
+    st.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+        ))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+#[test]
+fn client_hours_follow_inserts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    let s = Stats::open(dir.path(), settings.clone()).unwrap();
+    let base = floor(now_ms(), HOUR_MS) - 5 * HOUR_MS;
+    for i in 0..30 {
+        let kind = if i % 4 == 0 {
+            Kind::Blocked
+        } else {
+            Kind::Recursive
+        };
+        let mut e = entry(
+            base + i * 20 * 60_000 + 7,
+            &format!("192.0.2.{}", i % 3 + 1),
+            "a.test",
+            kind,
+        );
+        e.client_name = (i % 5 != 0).then(|| format!("name-{}", i / 7));
+        s.record(e);
+    }
+    s.flush();
+    settings.query_log.anonymize_client_ip = true;
+    assert!(s.reconfigure(settings));
+    for i in 0..6 {
+        s.record(entry(
+            base + 4 * HOUR_MS + i * 1000,
+            "198.51.100.77",
+            "a.test",
+            Kind::Blocked,
+        ));
+    }
+    s.flush();
+
+    let c = store::open_read_only(s.path()).unwrap();
+    let direct = direct_hours(&c);
+    let rolled = rolled_hours(&c);
+    assert!(rolled.len() > 6);
+    assert!(rolled.iter().any(|r| r.1 == "198.51.100.0" && r.2 == 6));
+    assert_eq!(rolled, direct);
+}
+
+#[test]
+fn client_activity_matches_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = store::open(&dir.path().join("querylog.db")).unwrap();
+    let start = floor(1_800_000_000_000, HOUR_MS) + 17 * 60_000;
+    let rows = fixture(start, 30, 5000);
+    insert_all(&mut c, &rows);
+    let last = rows.last().unwrap().time_ms;
+    same_activity(
+        &c,
+        &[
+            0,
+            start - 1,
+            start + 1,
+            floor(start, HOUR_MS) + 5 * HOUR_MS,
+            floor(start, HOUR_MS) + 5 * HOUR_MS + 1,
+            start + 12 * HOUR_MS + 1_234_567,
+            floor(last, HOUR_MS),
+            last,
+            last + 1,
+            last + 10 * HOUR_MS,
+        ],
+    );
+    assert!(
+        store::client_activity(&c, last + 1, 100)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store::client_activity(&c, 0, 100).unwrap().len(), 20);
+
+    // Many rows share a second: the name of the later row wins, and equal times sort by address.
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = store::open(&dir.path().join("querylog.db")).unwrap();
+    let rows = fixture(start, 2, 3000);
+    insert_all(&mut c, &rows);
+    same_activity(
+        &c,
+        &[0, start, floor(start, HOUR_MS) + HOUR_MS, start + 1_800_000],
+    );
+}
+
+#[test]
+fn client_activity_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = store::open(&dir.path().join("querylog.db")).unwrap();
+    let plan = |sql: &str, n: usize| -> Vec<String> {
+        let params: Vec<i64> = vec![0; n];
+        c.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(rusqlite::params_from_iter(params), |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let hours = plan(store::ACTIVITY_HOURS_SQL, 1);
+    assert!(
+        hours
+            .iter()
+            .any(|p| p.contains("client_hours") && p.contains("hour>?")),
+        "{hours:?}"
+    );
+    assert!(!hours.iter().any(|p| p.contains("SCAN")), "{hours:?}");
+    let head = plan(store::ACTIVITY_HEAD_SQL, 2);
+    assert!(
+        head.iter()
+            .any(|p| p.contains("queries_time") && p.contains("time>? AND time<?")),
+        "{head:?}"
+    );
+    assert!(!head.iter().any(|p| p.contains("SCAN")), "{head:?}");
+    assert!(!head.iter().any(|p| p.contains("TEMP B-TREE")), "{head:?}");
+}
+
+/// Turns a log into what v0.3.1 left: no `client_hours`.
+fn as_before_the_rollup(path: &Path) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch(
+        "DROP TABLE client_hours;
+         DELETE FROM stats_meta WHERE key IN ('client_hours_below', 'client_hours_id');",
+    )
+    .unwrap();
+}
+
+fn mark(c: &rusqlite::Connection) -> Option<i64> {
+    c.query_row(
+        "SELECT value FROM stats_meta WHERE key = 'client_hours_below'",
+        [],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+#[test]
+fn old_logs_are_backfilled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("querylog.db");
+    let rows = fixture(1_800_000_000_000, 30, 5000);
+    {
+        let mut c = store::open(&path).unwrap();
+        insert_all(&mut c, &rows);
+    }
+    as_before_the_rollup(&path);
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    s.flush();
+    let c = store::open_read_only(&path).unwrap();
+    assert_eq!(mark(&c), None);
+    same_activity(&c, &[0, rows[2500].time_ms, rows[4000].time_ms]);
+    assert_eq!(s.client_activity(0, 100).unwrap().len(), 20);
+    drop(s);
+
+    // Stopped half way (the mark says where), then picked up by the next start.
+    as_before_the_rollup(&path);
+    {
+        let mut w = store::open(&path).unwrap();
+        assert_eq!(mark(&w), Some(5001));
+        let (read, steps) = store::backfill_chunks(&mut w, 700, 3).unwrap().unwrap();
+        assert_eq!((read, steps), (2100, 3));
+        assert_eq!(mark(&w), Some(5001 - 2100));
+        assert!(rollup_rows(&w) > 0);
+    }
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    s.flush();
+    assert_eq!(mark(&c), None);
+    same_activity(&c, &[0, rows[100].time_ms, rows[4000].time_ms]);
+    drop(s);
+
+    // A log with no rows has nothing to build.
+    let empty = tempfile::tempdir().unwrap();
+    let s = Stats::open(empty.path(), Settings::default()).unwrap();
+    s.flush();
+    let c = store::open_read_only(s.path()).unwrap();
+    assert_eq!((mark(&c), rollup_rows(&c)), (None, 0));
+}
+
+#[test]
+fn a_long_build_leaves_the_writer_serving() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("querylog.db");
+    let rows = fixture(1_800_000_000_000, 48, 200_000);
+    {
+        let mut c = store::open(&path).unwrap();
+        insert_all(&mut c, &rows);
+    }
+    as_before_the_rollup(&path);
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    // The first pass builds a few chunks only: a flush is answered before the build ends.
+    s.flush();
+    let c = store::open_read_only(&path).unwrap();
+    assert!(mark(&c).is_some(), "built in one pass");
+    let started = std::time::Instant::now();
+    while mark(&c).is_some() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "never finished"
+        );
+        s.flush();
+    }
+    same_activity(&c, &[0, rows[50_000].time_ms, rows[150_000].time_ms]);
+
+    // An older build that emptied the log leaves no clients behind.
+    drop(s);
+    {
+        let w = store::open(&path).unwrap();
+        w.execute("DELETE FROM queries", []).unwrap();
+    }
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    s.flush();
+    assert_eq!(rollup_rows(&c), 0);
+    assert!(s.client_activity(0, 100).unwrap().is_empty());
+}
+
+#[test]
+fn pruning_keeps_client_hours_exact() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = store::open(&dir.path().join("querylog.db")).unwrap();
+    let now = 1_800_000_000_000 + 23 * 60_000 + 4_567;
+    let rows = fixture(now - 72 * HOUR_MS, 72, 5000);
+    insert_all(&mut c, &rows);
+    let mut settings = Settings::default();
+    settings.query_log.retention_days = 1;
+    store::clean(&c, &settings, now).unwrap();
+    let kept: i64 = c
+        .query_row("SELECT COUNT(*) FROM queries", [], |r| r.get(0))
+        .unwrap();
+    assert!((1000..4000).contains(&kept), "{kept}");
+    assert!(
+        c.query_row("SELECT MIN(time) >= ?1 FROM queries", [now - DAY_MS], |r| {
+            r.get::<_, bool>(0)
+        })
+        .unwrap()
+    );
+    same_activity(&c, &[0, now - 30 * HOUR_MS, now - 10 * HOUR_MS]);
+
+    settings.query_log.max_entries = Some(700);
+    store::clean(&c, &settings, now).unwrap();
+    assert_eq!(
+        c.query_row("SELECT COUNT(*) FROM queries", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        700
+    );
+    same_activity(&c, &[0, now - 30 * HOUR_MS, now - 3 * HOUR_MS]);
+
+    settings.query_log.max_entries = None;
+    store::clean(&c, &settings, now + 3 * DAY_MS).unwrap();
+    assert_eq!(rollup_rows(&c), 0, "an emptied log leaves no totals");
+}
+
+/// A row as an older build stored it: in the log, not in the rollup.
+fn insert_unrolled(c: &rusqlite::Connection, id: i64, time: i64, client: &str) {
+    c.execute(
+        "INSERT INTO queries (id, time, client, protocol, qname, qtype, rcode, kind, elapsed_us)
+         VALUES (?1, ?2, ?3, 'udp', 'a.test', 'A', 'NOERROR', 'recursive', 1)",
+        rusqlite::params![id, time, client],
+    )
+    .unwrap();
+}
+
+fn state(c: &rusqlite::Connection, key: &str) -> Option<i64> {
+    c.query_row("SELECT value FROM stats_meta WHERE key = ?1", [key], |r| {
+        r.get(0)
+    })
+    .ok()
+}
+
+#[test]
+fn pruning_by_id_with_a_clock_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = store::open(&dir.path().join("querylog.db")).unwrap();
+    let base = floor(1_800_000_000_000, HOUR_MS);
+    let mut rows = vec![entry(
+        base + 10 * HOUR_MS + 5,
+        "192.0.2.9",
+        "a.test",
+        Kind::Recursive,
+    )];
+    rows.extend(fixture(base, 3, 300));
+    rows.push(entry(
+        base - 5 * HOUR_MS + 9,
+        "192.0.2.8",
+        "a.test",
+        Kind::Blocked,
+    ));
+    insert_all(&mut c, &rows);
+    assert_eq!(rolled_hours(&c), direct_hours(&c));
+    assert!(rolled_hours(&c).iter().any(|r| r.0 == base + 10 * HOUR_MS));
+
+    let mut settings = Settings::default();
+    settings.query_log.max_entries = Some(100);
+    store::clean(&c, &settings, base + 20 * HOUR_MS).unwrap();
+    let left: i64 = c
+        .query_row("SELECT COUNT(*) FROM queries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 100);
+    let rolled = rolled_hours(&c);
+    assert!(
+        rolled.iter().all(|r| r.0 != base + 10 * HOUR_MS),
+        "the future-dated row is gone, and so is its hour"
+    );
+    assert!(rolled.iter().any(|r| r.0 == base - 5 * HOUR_MS));
+    assert_eq!(rolled, direct_hours(&c));
+}
+
+#[test]
+fn pruning_while_the_build_is_unfinished() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("querylog.db");
+    let now = 1_800_000_000_000 + 23 * 60_000 + 4_567;
+    let rows = fixture(now - 30 * HOUR_MS, 30, 5000);
+    {
+        let mut c = store::open(&path).unwrap();
+        insert_all(&mut c, &rows);
+    }
+    as_before_the_rollup(&path);
+    let mut c = store::open(&path).unwrap();
+    store::backfill_chunks(&mut c, 700, 3).unwrap().unwrap();
+    let below = mark(&c).unwrap();
+    assert_eq!(below, 5001 - 2100);
+
+    // The oldest hour kept holds rows below the mark, which are not in the rollup yet.
+    let mut settings = Settings::default();
+    settings.query_log.retention_days = 1;
+    settings.query_log.max_entries = Some(3500);
+    store::clean(&c, &settings, now).unwrap();
+    let oldest: i64 = c
+        .query_row("SELECT MIN(id) FROM queries", [], |r| r.get(0))
+        .unwrap();
+    assert!(oldest < below);
+    assert_eq!(mark(&c), Some(below));
+    store::backfill_client_hours(&mut c).unwrap().unwrap();
+    assert_eq!(mark(&c), None);
+    assert_eq!(rolled_hours(&c), direct_hours(&c));
+    same_activity(&c, &[0, now - 20 * HOUR_MS, now - 5 * HOUR_MS]);
+}
+
+#[test]
+fn a_rollup_without_state_is_rebuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("querylog.db");
+    let rows = fixture(1_800_000_000_000, 30, 3000);
+    {
+        let mut c = store::open(&path).unwrap();
+        insert_all(&mut c, &rows);
+        assert_eq!(state(&c, "client_hours_id"), Some(3000));
+        assert_eq!(mark(&c), None);
+    }
+    // The table exists (half done, or from a build that did not finish), but nothing says what
+    // it holds.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM stats_meta WHERE key IN ('client_hours_below', 'client_hours_id')",
+        )
+        .unwrap();
+    let mut c = store::open(&path).unwrap();
+    assert_eq!(mark(&c), Some(3001));
+    assert_eq!(rollup_rows(&c), 0);
+    store::backfill_client_hours(&mut c).unwrap().unwrap();
+    assert_eq!(rolled_hours(&c), direct_hours(&c));
+    drop(c);
+
+    // A consistent rollup is left alone.
+    let c = store::open(&path).unwrap();
+    assert_eq!(mark(&c), None);
+    assert!(rollup_rows(&c) > 0);
+}
+
+#[test]
+fn rows_from_an_older_build_are_rolled_up_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("querylog.db");
+    let base = 1_800_000_000_000;
+    {
+        let mut c = store::open(&path).unwrap();
+        insert_all(&mut c, &fixture(base, 10, 1000));
+        // Downgrade: the older build adds rows and knows nothing of the rollup.
+        insert_unrolled(&c, 1001, base + 11 * HOUR_MS, "192.0.2.50");
+        insert_unrolled(&c, 1002, base + 11 * HOUR_MS + 1, "192.0.2.51");
+        assert_ne!(rolled_hours(&c), direct_hours(&c));
+    }
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    s.flush();
+    let c = store::open_read_only(&path).unwrap();
+    assert_eq!(mark(&c), None);
+    assert_eq!(rolled_hours(&c), direct_hours(&c));
+    assert_eq!(state(&c, "client_hours_id"), Some(1002));
+    same_activity(&c, &[0, base + 11 * HOUR_MS]);
+}
+
+#[test]
+fn clearing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    s.record(entry(now - 2000, "192.0.2.1", "a.test", Kind::Recursive));
+    s.record(entry(now - 1000, "192.0.2.2", "b.test", Kind::Blocked));
+    s.flush();
+    let before = s.client_activity(0, 100).unwrap();
+    assert_eq!(before.len(), 2);
+    s.clear_stats();
+    assert_eq!(s.client_activity(0, 100).unwrap(), before);
+    s.clear_log();
+    assert!(s.client_activity(0, 100).unwrap().is_empty());
+    let c = store::open_read_only(s.path()).unwrap();
+    assert_eq!(rollup_rows(&c), 0);
+}
+
+#[test]
+fn span_counts_never_read_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    let now = now_ms();
+    for i in 0..4 {
+        s.record(entry(
+            now - 2000 + i,
+            "192.0.2.1",
+            "a.test",
+            Kind::Recursive,
+        ));
+    }
+    s.record(entry(now - 1000, "192.0.2.2", "b.test", Kind::Blocked));
+    s.flush();
+    store::open(s.path())
+        .unwrap()
+        .execute("DELETE FROM queries", [])
+        .unwrap();
+    for span in [Span::Day, Span::Week, Span::Month] {
+        let c = s.span_counts(span).unwrap();
+        assert_eq!(c.total, 5, "{span:?}");
+        assert_eq!(c.clients.len(), 2);
+        assert_eq!(s.span_counts_in(span).unwrap().0.total, 5);
+    }
+}
+
+#[test]
+fn reader_not_held_by_a_long_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Stats::open(dir.path(), Settings::default()).unwrap();
+    s.record(entry(
+        now_ms() - 1000,
+        "192.0.2.1",
+        "a.test",
+        Kind::Recursive,
+    ));
+    s.flush();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let holder = s.clone();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let r = holder.reader().unwrap();
+            r.execute_batch("BEGIN").unwrap();
+            r.query_row("SELECT COUNT(*) FROM queries", [], |r| r.get::<_, i64>(0))
+                .unwrap();
+            held_tx.send(()).unwrap();
+            let got = done_rx.recv_timeout(Duration::from_secs(5));
+            r.execute_batch("ROLLBACK").unwrap();
+            assert!(got.is_ok(), "reads waited for the reader that was held");
+        });
+        held_rx.recv().unwrap();
+        let t = Instant::now();
+        s.summary(Span::Day).unwrap();
+        s.span_counts(Span::Week).unwrap();
+        s.search(&Search::default()).unwrap();
+        assert_eq!(s.client_activity(0, 100).unwrap().len(), 1);
+        assert!(t.elapsed() < Duration::from_secs(2));
+        done_tx.send(()).unwrap();
+    });
 }

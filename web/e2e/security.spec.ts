@@ -41,6 +41,22 @@ test("administration: roles, users, zone access", async ({ page }) => {
   await page.getByRole("link", { name: "Roles" }).click();
   await expect(main.getByTestId("role-Administrators")).toBeVisible();
   await page.getByRole("button", { name: "New role" }).click();
+  // Each access heading sits over its column of checkboxes, without touching the next one,
+  // also in a narrow window.
+  for (const width of [1280, 700]) {
+    await page.setViewportSize({ width, height: 900 });
+    const boxes = [];
+    for (const a of ["View", "Modify", "Delete"]) {
+      const head = await dialog.getByRole("columnheader").getByText(a, { exact: true }).boundingBox();
+      const check = await dialog.getByRole("checkbox", { name: `Zones: ${a}` }).boundingBox();
+      expect(head && check).toBeTruthy();
+      expect(Math.abs(head!.x + head!.width / 2 - (check!.x + check!.width / 2))).toBeLessThan(4);
+      boxes.push(head!);
+    }
+    for (let i = 1; i < boxes.length; i++) expect(boxes[i].x).toBeGreaterThanOrEqual(boxes[i - 1].x + boxes[i - 1].width);
+    expect(boxes[1].x - boxes[0].x).toBeGreaterThanOrEqual(56);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await dialog.getByRole("textbox", { name: /^Name/ }).fill("Zone editors");
   await dialog.getByRole("checkbox", { name: "Zones: Modify" }).check();
   await expect(dialog.getByRole("checkbox", { name: "Zones: View" })).toBeChecked();

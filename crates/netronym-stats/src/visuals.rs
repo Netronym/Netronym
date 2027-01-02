@@ -205,8 +205,7 @@ impl Stats {
     }
 
     /// What `client` (an address as logged) asked for since `since` (Unix ms), per name and bin
-    /// of `bin_ms`, from its `max_rows` latest logged queries; on a connection of its own
-    /// (searches aren't held up); blocking.
+    /// of `bin_ms`, from its `max_rows` latest logged queries; blocking.
     pub fn timeline_rows(
         &self,
         client: &str,
@@ -215,7 +214,7 @@ impl Stats {
         max_rows: u32,
     ) -> Result<TimelineRows, String> {
         self.flush();
-        let conn = store::open_read_only(&self.path)?;
+        let conn = self.reader()?;
         let oldest_ms = store::oldest_time(&conn)?;
         let Some(min_id) = store::first_id_since(&conn, since)? else {
             return Ok(TimelineRows {
