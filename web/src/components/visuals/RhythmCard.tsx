@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "../../api/client";
 import { CardFrame, Empty, num, useHeatStyle } from "./common";
-import { heatDomain, heatGrid, HOURS, typicalWeek, WEEKDAYS, weekdayOf, type Metric } from "./shape";
+import { heatDomain, heatGrid, HOURS, typicalWeek, type Metric } from "./shape";
 
 export type HeatScope = "network" | "client" | "name";
 
@@ -30,9 +30,8 @@ export function RhythmCard({ node, scope = "network", scopeKey, compact, title }
   const domain = useMemo(() => heatDomain(grid?.cells.map((c) => c.value) ?? []), [grid]);
   const unit = metric === "blocked" ? t("blocked") : t("queries");
   const describe = (c: MatrixChartCell) => {
-    const day = typical ? c.y : `${WEEKDAYS[weekdayOf(c.y)]} ${c.y}`;
     const what = c.value === null ? t("unknown or nothing recorded") : `${num(c.value)} ${typical ? t("{{unit}} on average", { unit }) : unit}`;
-    return `${day} ${c.x}:00: ${what}`;
+    return `${c.y} ${c.x}:00: ${what}`;
   };
 
   let body;

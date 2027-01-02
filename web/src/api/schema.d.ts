@@ -4933,11 +4933,15 @@ export interface components {
              */
             allowed_after_block: number;
             clients: string[];
+            /** @description The devices counted, in address order. */
+            device_list: components["schemas"]["SuspectDevice"][];
             /**
              * Format: u-int64
              * @description Distinct devices (at most 64 are counted).
              */
             devices: number;
+            /** @description More than 64 devices were seen; `device_list` and `devices` stop at 64. */
+            devices_capped: boolean;
             /** @description Groups and configured clients it was blocked for (at most 8 each). */
             groups: string[];
             /** Format: date-time */
@@ -6245,6 +6249,19 @@ export interface components {
             totals: components["schemas"]["Point"];
             /** @description For the whole cluster: the nodes that could not be asked. */
             unreachable_nodes?: string[];
+        };
+        /** @description A device a suspect was seen for. */
+        SuspectDevice: {
+            /**
+             * @description The client address as the query log stores it: its network (/24, /48) when `[query_log]
+             *     anonymize_client_ip` was on when the block was seen.
+             */
+            address: string;
+            /**
+             * @description The persistent client's name, else the name learned at run time (hosts file, DHCP, mDNS,
+             *     reverse lookup). Never given for an anonymized address.
+             */
+            name?: string | null;
         };
         /** @description What a sync changed. */
         SyncResult: {
@@ -12662,7 +12679,7 @@ export interface operations {
                 until?: number;
                 /**
                  * @description The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
-                 *     (one character): `10.35.80.*`, `*laptop*`.
+                 *     (one character): `192.0.2.*`, `*laptop*`.
                  */
                 client?: string;
                 /** @description The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`. */
@@ -12823,7 +12840,7 @@ export interface operations {
                 until?: number;
                 /**
                  * @description The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
-                 *     (one character): `10.35.80.*`, `*laptop*`.
+                 *     (one character): `192.0.2.*`, `*laptop*`.
                  */
                 client?: string;
                 /** @description The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`. */
@@ -12899,7 +12916,7 @@ export interface operations {
                 until?: number;
                 /**
                  * @description The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
-                 *     (one character): `10.35.80.*`, `*laptop*`.
+                 *     (one character): `192.0.2.*`, `*laptop*`.
                  */
                 client?: string;
                 /** @description The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`. */

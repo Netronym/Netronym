@@ -10,7 +10,7 @@ test("zones: create, records, DNS client, DNSSEC, import, delete", async ({ page
   await page.getByRole("link", { name: "Zones" }).click();
   await page.getByRole("button", { name: "Add a zone" }).click();
   await page.getByLabel("Zone name").fill("e2e.test");
-  await page.getByRole("button", { name: "Add zone" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Add a zone" }).click();
   await expect(page.getByRole("heading", { name: "e2e.test." })).toBeVisible();
   const main = page.getByRole("main");
   await expect(main.getByText("SOA", { exact: true })).toBeVisible();
@@ -112,7 +112,7 @@ test("zones: convert a conditional forwarder to a primary zone", async ({ page }
   await dialog.getByLabel("Zone name").fill("convert.test");
   await dialog.getByRole("combobox", { name: "Type" }).click();
   await page.getByRole("option", { name: "Conditional forwarder" }).click();
-  await dialog.getByRole("button", { name: "Add zone" }).click();
+  await dialog.getByRole("button", { name: "Add a zone" }).click();
   await expect(page.getByRole("heading", { name: "convert.test." })).toBeVisible();
   const main = page.getByRole("main");
   await expect(main.getByText("Conditional forwarder", { exact: false }).first()).toBeVisible();
@@ -283,7 +283,7 @@ test("zones: PTR records, clone, bulk delete", async ({ page }) => {
   await page.getByRole("button", { name: "Add a zone" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Zone name").fill("ptr.test");
-  await dialog.getByRole("button", { name: "Add zone" }).click();
+  await dialog.getByRole("button", { name: "Add a zone" }).click();
   await expect(page.getByRole("heading", { name: "ptr.test." })).toBeVisible();
 
   await page.getByRole("button", { name: "Add a record" }).click();

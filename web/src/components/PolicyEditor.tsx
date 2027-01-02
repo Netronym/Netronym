@@ -9,6 +9,7 @@ import { api, unwrap, type Schemas } from "../api/client";
 import { FilterListPicker } from "./FilterListPicker";
 import { ServicePicker } from "./ServicePicker";
 import { cleanList, ListInput } from "./ListInput";
+import { blockingModeName } from "./util";
 import { ForwarderQuickSelect } from "./ForwarderQuickSelect";
 import { additive, inherited, type Level } from "./inherit";
 
@@ -401,7 +402,7 @@ export function PolicyEditor({
         label={t("Blocking mode")}
         data={[
           ...(inherits
-            ? [{ value: "inherit", label: `${t("Inherit")}: ${hint("blocking_mode", (v) => (v?.mode ?? "default").replace("_", " "))}` }]
+            ? [{ value: "inherit", label: `${t("Inherit")}: ${hint("blocking_mode", (v) => blockingModeName(v?.mode, t))}` }]
             : []),
           { value: "default", label: t("Default (rule address or 0.0.0.0)") },
           { value: "null_ip", label: t("Null address (0.0.0.0, ::)") },

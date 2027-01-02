@@ -11,7 +11,7 @@ import { Link, useSearchParams } from "react-router";
 import { api, unwrap } from "../api/client";
 import { useAuth } from "../auth";
 import {
-  addressOf, ago, BASELINE_KINDS, KIND_TITLE, KINDS, muteScope, networkOf, num, scopeText, untilFrom, windowText,
+  addressOf, ago, BASELINE_KINDS, detailWithoutNames, KIND_TITLE, KINDS, muteScope, networkOf, num, scopeText, untilFrom, windowText,
   type AnomalyFinding, type AnomalyKind, type AnomalyMute, type AnomalyMuteInfo, type MuteScope, type UntilChoice,
 } from "../components/anomalies";
 import { CLASS_ICON, CLASS_LABEL } from "../components/device";
@@ -35,7 +35,7 @@ function Why({ f }: { f: AnomalyFinding }) {
       </Popover.Target>
       <Popover.Dropdown data-testid="anomaly-why">
         <Stack gap={6}>
-          <Text size="sm">{f.detail}</Text>
+          <Text size="sm">{detailWithoutNames(f.detail, f.samples)}</Text>
           {BASELINE_KINDS.includes(f.kind) && (
             <Text size="sm">
               {t("Seen {{observed}}, usually {{usual}} ± {{spread}}, the bar was {{threshold}}.", {
@@ -518,8 +518,8 @@ export function AnomaliesPage() {
                         </Group>
                       </Table.Td>
                       <Table.Td>
-                        <Text size="sm" ff="monospace" style={{ overflowWrap: "anywhere" }}>
-                          {f.domain ?? ""}
+                        <Text size="sm" ff="monospace" c={f.domain ? undefined : "dimmed"} style={{ overflowWrap: "anywhere" }}>
+                          {f.domain || "—"}
                         </Text>
                       </Table.Td>
                       <Table.Td>

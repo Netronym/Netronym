@@ -1,6 +1,7 @@
 import { notifications } from "@mantine/notifications";
 import { modals } from "@mantine/modals";
 import { Text } from "@mantine/core";
+import type { TFunction } from "i18next";
 import i18n from "../i18n";
 
 /** Shows an error from the API (or anything thrown). */
@@ -37,4 +38,20 @@ export function confirmDelete(what: string, onConfirm: () => void) {
 /** A date for people, in the browser's locale. */
 export function when(s?: string | null) {
   return s ? new Date(s).toLocaleString() : "—";
+}
+
+/** The display name of a blocking mode (`null_ip` is "Null address"). */
+export function blockingModeName(mode: string | undefined, t: TFunction): string {
+  switch (mode) {
+    case "null_ip":
+      return t("Null address");
+    case "nxdomain":
+      return "NXDOMAIN";
+    case "refused":
+      return "REFUSED";
+    case "custom_ip":
+      return t("Custom address");
+    default:
+      return t("Default");
+  }
 }

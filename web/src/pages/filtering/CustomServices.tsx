@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { MAX_NAME, MAX_RULES, ruleLines, rulesProblem, validServiceId } from "../../components/customservice";
+import { groupLabel } from "../../components/ServicePicker";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 
 type Custom = Schemas["CustomService"];
@@ -114,7 +115,7 @@ export function CustomServices({ disabled }: { disabled?: boolean }) {
                   </Text>
                 </Table.Td>
                 <Table.Td>{c.name ?? built?.name ?? c.id}</Table.Td>
-                <Table.Td>{(c.group ?? built?.group ?? "other").replaceAll("_", " ")}</Table.Td>
+                <Table.Td>{groupLabel(c.group ?? built?.group ?? "other", t)}</Table.Td>
                 <Table.Td>{c.rules.length}</Table.Td>
                 <Table.Td>
                   <Badge variant="light" color={built ? "violet" : "blue"}>
@@ -126,12 +127,12 @@ export function CustomServices({ disabled }: { disabled?: boolean }) {
                     <Group gap={4} justify="flex-end" wrap="nowrap">
                       <ActionIcon
                         variant="subtle"
-                        aria-label={t("Edit {{id}}", { id: c.id })}
+                        aria-label={t("Edit {{name}}", { name: c.name ?? built?.name ?? c.id })}
                         onClick={() => setDraft({ id: c.id, name: c.name ?? "", group: c.group ?? "", rules: c.rules.join("\n"), replace: !!c.replace, existing: true })}
                       >
                         <IconPencil size={16} />
                       </ActionIcon>
-                      <ActionIcon variant="subtle" color="red" aria-label={t("Delete {{id}}", { id: c.id })} onClick={() => confirmDelete(c.id, () => remove.mutate(c.id))}>
+                      <ActionIcon variant="subtle" color="red" aria-label={t("Delete {{name}}", { name: c.name ?? built?.name ?? c.id })} onClick={() => confirmDelete(c.id, () => remove.mutate(c.id))}>
                         <IconTrash size={16} />
                       </ActionIcon>
                     </Group>
@@ -147,7 +148,7 @@ export function CustomServices({ disabled }: { disabled?: boolean }) {
           {t("No services of your own yet.")}
         </Text>
       )}
-      <Modal opened={draft !== null} onClose={() => setDraft(null)} title={draft?.existing ? t("Edit {{id}}", { id: draft.id }) : t("Add a service")} size="lg">
+      <Modal opened={draft !== null} onClose={() => setDraft(null)} title={draft?.existing ? t("Edit {{name}}", { name: draft.name || draft.id }) : t("Add a service")} size="lg">
         {draft && (
           <Stack>
             <TextInput
@@ -176,7 +177,7 @@ export function CustomServices({ disabled }: { disabled?: boolean }) {
             <Select
               label={t("Group")}
               placeholder={base?.group ?? "other"}
-              data={groups.map((g) => ({ value: g, label: g.replaceAll("_", " ") }))}
+              data={groups.map((g) => ({ value: g, label: groupLabel(g, t) }))}
               value={draft.group || null}
               clearable
               searchable

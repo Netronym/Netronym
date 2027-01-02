@@ -1,4 +1,4 @@
-import { addressOf, ago, KIND_TITLE, KINDS, muteScope, networkOf, scopeText, untilFrom, windowText } from "../components/anomalies";
+import { addressOf, ago, detailWithoutNames, KIND_TITLE, KINDS, muteScope, networkOf, scopeText, untilFrom, windowText } from "../components/anomalies";
 
 describe("unusual activity helpers", () => {
   it("names every kind", () => {
@@ -47,5 +47,17 @@ describe("unusual activity helpers", () => {
     expect(ago("2026-03-01T11:55:00Z", now)).toMatch(/5 minutes ago/);
     expect(ago("2026-02-26T12:00:00Z", now)).toMatch(/3 days ago/);
     expect(ago("garbage", now)).toBe("");
+  });
+});
+
+describe("detailWithoutNames", () => {
+  it("drops a tail that only repeats the samples", () => {
+    expect(detailWithoutNames("45 NXDOMAIN answers in a minute (98% of 46 queries), e.g. a.test, b.test", ["a.test", "b.test"])).toBe("45 NXDOMAIN answers in a minute (98% of 46 queries)");
+  });
+
+  it("keeps a detail that says more about the names", () => {
+    const d = "3 new domains look machine-generated, e.g. a.test (0.91), b.test (0.88)";
+    expect(detailWithoutNames(d, ["a.test", "b.test"])).toBe(d);
+    expect(detailWithoutNames("nothing listed", [])).toBe("nothing listed");
   });
 });

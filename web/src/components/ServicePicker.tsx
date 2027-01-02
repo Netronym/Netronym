@@ -2,6 +2,7 @@ import { Accordion, Alert, Badge, Button, Card, Checkbox, CloseButton, Group, Si
 import { IconSearch } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../api/client";
 
@@ -31,6 +32,42 @@ export function iconSrc(svg: string, color: string): string {
 export function visibleServices(list: Service[], selected: string[]): Service[] {
   const on = new Set(selected);
   return list.filter((s) => !s.deprecated || on.has(s.id));
+}
+
+/** The display name of a service category (`ai` is "AI", `social_network` "Social network"). */
+export function groupLabel(group: string, t: TFunction): string {
+  switch (group) {
+    case "ai":
+      return t("AI");
+    case "cdn":
+      return t("CDN");
+    case "dating":
+      return t("Dating");
+    case "gambling":
+      return t("Gambling");
+    case "gaming":
+      return t("Gaming");
+    case "hosting":
+      return t("Hosting");
+    case "messenger":
+      return t("Messengers");
+    case "privacy":
+      return t("Privacy");
+    case "shopping":
+      return t("Shopping");
+    case "social_network":
+      return t("Social networks");
+    case "software":
+      return t("Software");
+    case "streaming":
+      return t("Streaming");
+    case "other":
+      return t("Other");
+    default: {
+      const words = group.replaceAll("_", " ");
+      return words.charAt(0).toUpperCase() + words.slice(1);
+    }
+  }
 }
 
 /** Services by category, filtered by a search, categories sorted by name. */
@@ -106,7 +143,7 @@ export function ServicePicker({ value, onChange, disabled }: { value: string[]; 
             <Accordion.Item key={group} value={group}>
               <Group wrap="nowrap" gap={0} pl="md">
                 <Checkbox
-                  aria-label={t("Block every service in {{group}}", { group: group.replaceAll("_", " ") })}
+                  aria-label={t("Block every service in {{group}}", { group: groupLabel(group, t) })}
                   checked={count === ids.length}
                   indeterminate={count > 0 && count < ids.length}
                   disabled={disabled}
@@ -114,9 +151,7 @@ export function ServicePicker({ value, onChange, disabled }: { value: string[]; 
                 />
                 <Accordion.Control>
                   <Group gap="xs">
-                    <Text tt="capitalize" fw={500}>
-                      {group.replaceAll("_", " ")}
-                    </Text>
+                    <Text fw={500}>{groupLabel(group, t)}</Text>
                     <Badge size="sm" variant="light" color={count ? "red" : "gray"}>
                       {count}/{ids.length}
                     </Badge>

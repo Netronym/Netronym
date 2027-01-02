@@ -1,0 +1,4 @@
+! Title: Household allowlist
+! A made-up allowlist for the demo instance.
+@@||static.example.org^
+@@||partner.example.com^

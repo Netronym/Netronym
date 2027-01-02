@@ -1932,6 +1932,70 @@ async fn etags_if_match_and_merge_patch() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn suspects_list_their_devices_named_and_anonymized() {
+    let e = Env::with_files(CONFIG, &[("lists/local.txt", "||blocked.test^\n")]).await;
+    let (status, body) = e
+        .call(
+            "POST",
+            "/filtering/clients",
+            Some(json!({"name": "Tablet", "ids": ["198.51.100.7"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let retry = |name: &'static str, from: &'static str| {
+        let e = &e;
+        async move {
+            for _ in 0..10 {
+                assert_eq!(e.resolve(name, from).await, ["0.0.0.0"]);
+            }
+        }
+    };
+    retry("x.blocked.test.", "203.0.113.9").await;
+    retry("x.blocked.test.", "198.51.100.7").await;
+    let (status, s) = e.call("GET", "/filtering/suspects", None).await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    assert_eq!(
+        (s[0]["devices"].clone(), s[0]["devices_capped"].clone()),
+        (json!(2), json!(false))
+    );
+    // In address order; the configured client is named, the stranger is not.
+    assert_eq!(
+        s[0]["device_list"],
+        json!([{"address": "198.51.100.7", "name": "Tablet"}, {"address": "203.0.113.9"}]),
+        "{s}"
+    );
+
+    // With anonymized addresses the devices are their networks, as the query log stores them,
+    // and none is named. Addresses recorded before are not shown any more, cleared or not.
+    let (status, v) = e
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"query_log": {"anonymize_client_ip": true}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (_, s) = e.call("GET", "/filtering/suspects", None).await;
+    assert_eq!(s[0]["device_list"], json!([]), "{s}");
+    assert_eq!(
+        (s[0]["devices"].clone(), s[0]["devices_capped"].clone()),
+        (json!(0), json!(false))
+    );
+    let (status, _) = e.call("DELETE", "/filtering/suspects", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Another name: the blocks of the first are remembered for ten minutes.
+    retry("y.blocked.test.", "203.0.113.9").await;
+    retry("y.blocked.test.", "198.51.100.7").await;
+    let (_, s) = e.call("GET", "/filtering/suspects", None).await;
+    assert_eq!(
+        s[0]["device_list"],
+        json!([{"address": "198.51.100.0"}, {"address": "203.0.113.0"}]),
+        "{s}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn trial_lists_and_overblocking() {
     let config = format!(
         "{CONFIG}

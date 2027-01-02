@@ -57,7 +57,7 @@ TOML
       done
     done
     code=0
-    SCREENSHOTS="${SCREENSHOTS:-}" NETRONYM_CONFIG="$work/netronym.toml" NETRONYM_BASEPATH_URL=http://127.0.0.1:8055 npx playwright test "$@" || code=$?
+    NETRONYM_CONFIG="$work/netronym.toml" NETRONYM_BASEPATH_URL=http://127.0.0.1:8055 npx playwright test "$@" || code=$?
     kill $pid $bppid 2>/dev/null || true
     if [ $code -ne 0 ]; then echo "--- netronymd log"; tail -40 "$work/netronymd.log"; fi
     exit $code

@@ -22,13 +22,18 @@ export function useNow(ms = 30_000): number {
   return now;
 }
 
-/** The time left until `until`: "< 1 min", "25 min", "3 h 5 min", "2 d 2 h". */
-export function timeLeft(until: string, now: number, t: TFunction): string {
-  const mins = Math.floor((Date.parse(until) - now) / 60_000);
+/** A span of `ms` milliseconds: "< 1 min", "25 min", "3 h 5 min", "2 d 2 h". */
+export function durationLabel(ms: number, t: TFunction): string {
+  const mins = Math.floor(ms / 60_000);
   if (mins < 1) return t("< 1 min");
   if (mins < 60) return t("{{n}} min", { n: mins });
   if (mins < 48 * 60) return t("{{h}} h {{m}} min", { h: Math.floor(mins / 60), m: mins % 60 });
   return t("{{d}} d {{h}} h", { d: Math.floor(mins / 1440), h: Math.floor((mins % 1440) / 60) });
+}
+
+/** The time left until `until`. */
+export function timeLeft(until: string, now: number, t: TFunction): string {
+  return durationLabel(Date.parse(until) - now, t);
 }
 
 /** Pause or resume one group or client, showing the time left while paused. */

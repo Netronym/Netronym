@@ -22,17 +22,17 @@ const heat = (start: number, queries: (number | null)[]): Heatmap => ({
 describe("heatGrid", () => {
   it("places hours in days by hours of the day and keeps the gaps", () => {
     const q = Array.from({ length: 48 }, (_, i) => (i === 5 ? null : i));
-    const g = heatGrid(heat(MONDAY + 20 * HOUR, q), "queries", utc);
-    expect(g.rows).toEqual(["2027-01-04", "2027-01-05", "2027-01-06"]);
+    const g = heatGrid(heat(MONDAY + 20 * HOUR, q), "queries", utc, "en-US");
+    expect(g.rows).toEqual(["Mon, Jan 4", "Tue, Jan 5", "Wed, Jan 6"]);
     expect(g.cols).toHaveLength(24);
     expect(g.cells).toHaveLength(3 * 24);
     const at = (y: string, x: string) => g.cells.find((c) => c.y === y && c.x === x)?.value;
-    expect(at("2027-01-04", "20")).toBe(0);
-    expect(at("2027-01-05", "00")).toBe(4);
-    expect(at("2027-01-05", "01")).toBeNull();
-    expect(at("2027-01-04", "19")).toBeNull();
-    expect(at("2027-01-06", "19")).toBe(47);
-    expect(heatGrid(heat(MONDAY, [10, 11]), "blocked", utc).cells.find((c) => c.x === "01")?.value).toBe(5);
+    expect(at("Mon, Jan 4", "20")).toBe(0);
+    expect(at("Tue, Jan 5", "00")).toBe(4);
+    expect(at("Tue, Jan 5", "01")).toBeNull();
+    expect(at("Mon, Jan 4", "19")).toBeNull();
+    expect(at("Wed, Jan 6", "19")).toBe(47);
+    expect(heatGrid(heat(MONDAY, [10, 11]), "blocked", utc, "en-US").cells.find((c) => c.x === "01")?.value).toBe(5);
   });
 
   it("keeps the later value of a repeated hour", () => {
@@ -50,7 +50,7 @@ describe("typicalWeek", () => {
     q[9] = 10; // Monday 09:00
     q[week + 9] = 21; // the next Monday
     q[24 + 3] = 4; // Tuesday 03:00
-    const g = typicalWeek(heat(MONDAY, q), "queries", utc);
+    const g = typicalWeek(heat(MONDAY, q), "queries", utc, "en-US");
     expect(g.rows).toEqual(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
     const at = (y: string, x: string) => g.cells.find((c) => c.y === y && c.x === x)?.value;
     expect(at("Mon", "09")).toBe(16);
@@ -155,13 +155,14 @@ describe("timelineGrid", () => {
       slow_ms: 500,
       truncated: false,
     };
-    const g = timelineGrid(t, "queries", utc);
-    expect(g.cols).toEqual(["23:45", "00:00", "00:15"]);
+    const flat = (cols: string[]) => cols.map((c) => c.replace(/\s/g, " "));
+    const g = timelineGrid(t, "queries", utc, "Other", "en-US");
+    expect(flat(g.cols)).toEqual(["11:45 PM", "12:00 AM", "12:15 AM"]);
     expect(g.rows).toEqual(["a.test", "Other"]);
-    expect(g.cells.find((c) => c.y === "Other" && c.x === "00:15")?.value).toBe(5);
-    expect(timelineGrid(t, "blocked", utc).cells[0].value).toBe(1);
-    const hourly = timelineGrid({ ...t, bin_ms: HOUR, start_ms: MONDAY + 23 * HOUR, other: null }, "queries", utc);
-    expect(hourly.cols).toEqual(["Mon 23", "Tue 00", "Tue 01"]);
+    expect(g.cells.find((c) => c.y === "Other" && c.x === g.cols[2])?.value).toBe(5);
+    expect(timelineGrid(t, "blocked", utc, "Other", "en-US").cells[0].value).toBe(1);
+    const hourly = timelineGrid({ ...t, bin_ms: HOUR, start_ms: MONDAY + 23 * HOUR, other: null }, "queries", utc, "Other", "en-US");
+    expect(flat(hourly.cols)).toEqual(["Mon 11 PM", "Tue 12 AM", "Tue 1 AM"]);
     expect(hourly.rows).toEqual(["a.test"]);
   });
 });

@@ -953,13 +953,13 @@ mod tests {
             rdns: false,
             ..RuntimeClientsConfig::default()
         });
-        let a: IpAddr = "10.35.70.20".parse().unwrap();
+        let a: IpAddr = "192.168.70.20".parse().unwrap();
         dir.saw(a);
         dir.saw(a);
-        dir.saw("::ffff:10.35.70.21".parse().unwrap());
+        dir.saw("::ffff:192.168.70.21".parse().unwrap());
         let list = dir.list(None);
         let ips: Vec<String> = list.iter().map(|c| c.ip.to_string()).collect();
-        assert_eq!(ips, ["10.35.70.20", "10.35.70.21"]);
+        assert_eq!(ips, ["192.168.70.20", "192.168.70.21"]);
         assert_eq!(list[0].queries, 2);
         assert!(list[0].last_seen_ms >= list[0].first_seen_ms);
         assert!(list[0].mac.is_none() && list[0].name.is_none());
@@ -972,19 +972,19 @@ mod tests {
         let hub = Arc::new(EventHub::new());
         dir.set_events(hub.clone());
         let (mut rx, _) = hub.subscribe_events(None);
-        dir.saw("10.35.70.20".parse().unwrap());
-        dir.saw("10.35.70.20".parse().unwrap());
+        dir.saw("192.168.70.20".parse().unwrap());
+        dir.saw("192.168.70.20".parse().unwrap());
         let EventKind::Client(c) = &rx.try_recv().unwrap().kind else {
             panic!("a client event")
         };
-        assert_eq!(c.ip, "10.35.70.20");
+        assert_eq!(c.ip, "192.168.70.20");
         assert!(c.first_seen_ms > 1_600_000_000_000);
         assert!(rx.try_recv().is_err());
-        dir.saw("::ffff:10.35.70.21".parse().unwrap());
+        dir.saw("::ffff:192.168.70.21".parse().unwrap());
         let EventKind::Client(c) = &rx.try_recv().unwrap().kind else {
             panic!("a second client event")
         };
-        assert_eq!(c.ip, "10.35.70.21");
+        assert_eq!(c.ip, "192.168.70.21");
     }
 
     #[test]
@@ -1008,7 +1008,7 @@ mod tests {
     async fn the_known_readers_queue_no_lookups() {
         let dir = ClientDirectory::default();
         let mut queued = dir.watch_asks();
-        let ip: IpAddr = "10.35.70.20".parse().unwrap();
+        let ip: IpAddr = "192.168.70.20".parse().unwrap();
         assert!(dir.known_mac(ip).is_none() && dir.known_host_name(ip, None).is_none());
         assert_eq!(queued(), 0);
         assert!(dir.mac(ip).is_none() && dir.host_name(ip, None).is_none());

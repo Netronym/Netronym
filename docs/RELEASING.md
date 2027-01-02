@@ -11,6 +11,18 @@ The block list and service catalogs compiled into the binary come from
 the built-in catalogs". Prepare release does not do this itself (network data must pass CI
 first); it prints a warning when the built-in catalogs are older than 30 days.
 
+## Updating the screenshots
+
+[docs/SCREENSHOTS.md](SCREENSHOTS.md) and the images under `docs/screenshots/` are taken from a
+demo instance with made-up data (`web/screenshots/fixtures`), with no network. Before a release,
+run `scripts/screenshots.sh` (on a machine with podman; it builds the UI, `netronymd` and the
+history seeder unless `NO_BUILD=1`), look through the images that changed, and commit "Update the
+screenshots". An image is rewritten only when more than 1% of its pixels differ, which keeps
+the run-to-run noise out of the commit (the demo queries are sent live, so the times on the
+dashboard, the query log and the charts differ on every run). A change smaller than that, such
+as a relabelled button, does not rewrite the image: after a small UI change, delete the page's
+PNG and run the script again. Prepare release does not do this itself.
+
 ## Cutting a release
 
 From the Actions tab (the usual way):
@@ -36,7 +48,7 @@ From the Actions tab (the usual way):
 By hand, for a GPG-signed tag:
 
 1. `scripts/set-version.sh 0.3.0`, run the checks (`scripts/cargo.sh test --workspace`,
-   clippy, `scripts/ui-e2e.sh`), and commit "Netronym 0.3.0".
+   clippy, `scripts/ui-e2e.sh`, `scripts/screenshots.sh`), and commit "Netronym 0.3.0".
 2. Tag and push: `git tag -s v0.3.0 -m "Netronym 0.3.0" && git push origin main v0.3.0`.
 
 `scripts/set-version.sh --check` (run by CI) fails when the places disagree, and `--current`

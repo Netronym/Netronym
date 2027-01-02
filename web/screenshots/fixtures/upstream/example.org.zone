@@ -1,0 +1,20 @@
+$ORIGIN example.org.
+$TTL 300
+@       IN SOA ns1.example.org. hostmaster.example.org. 2027010101 3600 900 1209600 300
+        IN NS  ns1.example.org.
+        IN A   203.0.113.10
+ns1     IN A   203.0.113.53
+www     IN A   203.0.113.10
+static  IN A   203.0.113.20
+news    IN A   203.0.113.30
+search  IN A   203.0.113.40
+chat    IN A   203.0.113.50
+time    IN A   203.0.113.60
+banner  IN A   203.0.113.70
+analytics IN A 203.0.113.71
+telemetry IN A 203.0.113.72
+collect IN A   203.0.113.73
+share   IN A   203.0.113.74
+interstitial IN A 203.0.113.75
+legacy  IN A   203.0.113.76
+ads.tracker IN A 203.0.113.77

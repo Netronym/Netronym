@@ -326,6 +326,7 @@ crates/netronym-server/tests/recursion.rs	original
 crates/netronym-server/tests/secondary.rs	original
 crates/netronym-server/tests/update.rs	original
 crates/netronym-server/tests/xfr.rs	original
+crates/netronym-stats/examples/demo_seed.rs	original
 crates/netronym-stats/src/counts.rs	original
 crates/netronym-stats/src/lib.rs	original
 crates/netronym-stats/src/merge.rs	original

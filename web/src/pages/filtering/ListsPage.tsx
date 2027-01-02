@@ -287,7 +287,7 @@ export function ListsPage() {
               <Table.Th>{t("Name")}</Table.Th>
               <Table.Th>{t("Kind")}</Table.Th>
               <Table.Th>{t("Rules")}</Table.Th>
-              <Table.Th>{t("Hits ({{span}})", { span })}</Table.Th>
+              <Table.Th style={{ whiteSpace: "nowrap" }}>{t("Hits ({{span}})", { span })}</Table.Th>
               <Table.Th>{t("Updated")}</Table.Th>
               <Table.Th />
             </Table.Tr>
@@ -356,12 +356,12 @@ export function ListsPage() {
                   )}
                 </Table.Td>
                 <Table.Td>
-                  <Group gap={4} wrap="nowrap">
-                    <Badge color={l.kind === "allow" ? "green" : "red"} variant="light">
+                  <Group gap={4} wrap="wrap" miw={90}>
+                    <Badge color={l.kind === "allow" ? "green" : "red"} variant="light" style={{ flexShrink: 0 }}>
                       {l.kind === "allow" ? t("allow") : t("block")}
                     </Badge>
                     {l.mode === "trial" && (
-                      <Badge color="yellow" variant="light">
+                      <Badge color="yellow" variant="light" style={{ flexShrink: 0 }}>
                         {t("trial")}
                       </Badge>
                     )}

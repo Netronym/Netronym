@@ -62,7 +62,7 @@ test("administration: roles, users, zone access", async ({ page }) => {
     await page.getByRole("link", { name: "Zones" }).click();
     await page.getByRole("button", { name: "Add a zone" }).click();
     await page.getByLabel("Zone name").fill(z);
-    await page.getByRole("button", { name: "Add zone" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Add a zone" }).click();
     await expect(page.getByRole("heading", { name: `${z}.` })).toBeVisible();
   }
   await page.getByRole("tab", { name: "Access" }).click();

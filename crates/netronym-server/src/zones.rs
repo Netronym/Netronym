@@ -263,7 +263,7 @@ impl ZoneManager {
                 continue;
             }
             match store.save(&zones, &zone) {
-                Ok(()) => tracing::info!(%zone, "zone saved"),
+                Ok(()) => tracing::debug!(%zone, "zone saved"),
                 Err(e) => {
                     tracing::error!(%zone, "saving zone failed: {e}");
                     // Retry on the next flush.

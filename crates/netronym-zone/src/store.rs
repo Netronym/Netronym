@@ -330,6 +330,7 @@ pub struct ZoneDocument {
     #[serde(default)]
     pub options: OptionsDoc,
     /// Secondary and stub zones: when the zone expires unless refreshed (Unix seconds).
+    /// May lag the in-memory expiry by up to a tenth of SOA EXPIRE, never ahead of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expiry: Option<u64>,
     /// Secondary zones: the last transfer failed ZONEMD verification.

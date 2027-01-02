@@ -159,7 +159,7 @@ export function ListCatalogPicker({
                             {l.group}
                           </Badge>
                         )}
-                        {l.tags.map((tag) =>
+                        {l.tags.filter((tag) => !tag.startsWith("purpose:")).map((tag) =>
                           tag === "problematic" ? (
                             <Tooltip key={tag} label={t("AdGuard marks this list as possibly causing problems")}>
                               <Badge size="sm" color="orange" variant="light">

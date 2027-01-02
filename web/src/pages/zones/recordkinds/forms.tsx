@@ -312,7 +312,7 @@ export function DnsblForm({ value, onChange, suggestions }: FormProps<Dnsbl>) {
   return (
     <Stack>
       <Help>{t("Put the record at e.g. `dnsbl`; queries look like 2.0.0.127.dnsbl.<zone>")}</Help>
-      <TagsInput label={t("Block lists")} description={t("Names of the lists on the Zones page, DNSBL lists tab")} data={suggestions.blockLists} value={value.lists} onChange={(lists) => onChange({ ...value, lists })} />
+      <TagsInput label={t("Blocklists")} description={t("Names of the lists on the Zones page, DNSBL tab")} data={suggestions.blockLists} value={value.lists} onChange={(lists) => onChange({ ...value, lists })} />
     </Stack>
   );
 }

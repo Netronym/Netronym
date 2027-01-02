@@ -1,12 +1,65 @@
-import { Button, Card, Group, Menu, Table, Text, Title } from "@mantine/core";
+import { Anchor, Button, Card, Group, Menu, Popover, Stack, Table, Text, Title } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
-import { api, unwrap } from "../api/client";
+import { api, unwrap, type Schemas } from "../api/client";
 import { useAuth } from "../auth";
 import { listLabel } from "./FilterListPicker";
 import { useQuickRule } from "./QuickRuleMenu";
+import { deviceLink, suspectQueriesLink } from "./querylinks";
 import { showError, when } from "./util";
+
+type Suspect = Schemas["OverblockSuspect"];
+
+/** The count of devices a name was blocked for; it opens the list of them, each with links to its page and to its blocked queries of the name. */
+function DevicesPopover({ suspect: s }: { suspect: Suspect }) {
+  const { t } = useTranslation();
+  return (
+    <Popover position="bottom-start" width={340} withArrow shadow="md" withinPortal>
+      <Popover.Target>
+        <Button size="compact-sm" variant="subtle" data-testid="suspect-devices" aria-label={t("Show the devices of {{name}}", { name: s.name })}>
+          {s.devices}
+          {s.devices_capped ? "+" : ""}
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown data-testid="suspect-device-list">
+        <Stack gap="xs">
+          {s.device_list.map((d) => (
+            <Group key={d.address} justify="space-between" wrap="nowrap" align="flex-start" data-testid="suspect-device">
+              <div style={{ minWidth: 0 }}>
+                {d.name ? (
+                  <>
+                    <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+                      {d.name}
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      {d.address}
+                    </Text>
+                  </>
+                ) : (
+                  <Text size="sm">{d.address}</Text>
+                )}
+              </div>
+              <Group gap="xs" wrap="nowrap">
+                <Anchor component={Link} to={deviceLink(d.address)} size="sm">
+                  {t("Device")}
+                </Anchor>
+                <Anchor component={Link} to={suspectQueriesLink(s.name, d.address)} size="sm">
+                  {t("Queries")}
+                </Anchor>
+              </Group>
+            </Group>
+          ))}
+          {s.devices_capped && (
+            <Text size="xs" c="dimmed">
+              {t("Only the first {{n}} devices are kept; more were blocked for this name.", { n: s.devices })}
+            </Text>
+          )}
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
 
 /** Names this node blocked by filter lists that look over-blocked (retried, or allowed soon after). */
 export function SuspectsCard({ hideWhenEmpty = false }: { hideWhenEmpty?: boolean }) {
@@ -50,7 +103,7 @@ export function SuspectsCard({ hideWhenEmpty = false }: { hideWhenEmpty?: boolea
           {t("No signs of over-blocking.")}
         </Text>
       ) : (
-        <Table.ScrollContainer minWidth={640}>
+        <Table.ScrollContainer minWidth={760}>
           <Table>
             <Table.Thead>
               <Table.Tr>
@@ -83,31 +136,38 @@ export function SuspectsCard({ hideWhenEmpty = false }: { hideWhenEmpty?: boolea
                   <Table.Td>
                     <Text size="sm">{s.lists.map(label).join(", ")}</Text>
                   </Table.Td>
-                  <Table.Td>{s.devices}</Table.Td>
+                  <Table.Td>
+                    <DevicesPopover suspect={s} />
+                  </Table.Td>
                   <Table.Td>{when(s.last_seen)}</Table.Td>
                   <Table.Td>
-                    {modify && (
-                      <Menu position="bottom-end" withinPortal>
-                        <Menu.Target>
-                          <Button size="compact-xs" variant="light" loading={quick.isPending && quick.variables?.domain === s.name}>
-                            {t("Allow…")}
-                          </Button>
-                        </Menu.Target>
-                        <Menu.Dropdown>
-                          <Menu.Item onClick={() => allow(s.name)}>{t("For everyone")}</Menu.Item>
-                          {s.groups.map((g) => (
-                            <Menu.Item key={`g ${g}`} onClick={() => allow(s.name, { group: g })}>
-                              {t("For group {{g}}", { g })}
-                            </Menu.Item>
-                          ))}
-                          {s.clients.map((c) => (
-                            <Menu.Item key={`c ${c}`} onClick={() => allow(s.name, { client: c })}>
-                              {t("For client {{c}}", { c })}
-                            </Menu.Item>
-                          ))}
-                        </Menu.Dropdown>
-                      </Menu>
-                    )}
+                    <Group gap="xs" wrap="nowrap" justify="flex-end">
+                      <Button component={Link} to={suspectQueriesLink(s.name)} size="compact-xs" variant="subtle" aria-label={t("Show the blocked queries of {{name}}", { name: s.name })}>
+                        {t("Show queries")}
+                      </Button>
+                      {modify && (
+                        <Menu position="bottom-end" withinPortal>
+                          <Menu.Target>
+                            <Button size="compact-xs" variant="light" loading={quick.isPending && quick.variables?.domain === s.name}>
+                              {t("Allow…")}
+                            </Button>
+                          </Menu.Target>
+                          <Menu.Dropdown>
+                            <Menu.Item onClick={() => allow(s.name)}>{t("For everyone")}</Menu.Item>
+                            {s.groups.map((g) => (
+                              <Menu.Item key={`g ${g}`} onClick={() => allow(s.name, { group: g })}>
+                                {t("For group {{g}}", { g })}
+                              </Menu.Item>
+                            ))}
+                            {s.clients.map((c) => (
+                              <Menu.Item key={`c ${c}`} onClick={() => allow(s.name, { client: c })}>
+                                {t("For client {{c}}", { c })}
+                              </Menu.Item>
+                            ))}
+                          </Menu.Dropdown>
+                        </Menu>
+                      )}
+                    </Group>
                   </Table.Td>
                 </Table.Tr>
               ))}

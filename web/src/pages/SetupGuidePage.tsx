@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap } from "../api/client";
 import { apiFetch, saveBlob } from "../components/download";
 import { PageHeader } from "../components/PageHeader";
+import { noUsableListener } from "../components/setupguide";
 import { showError } from "../components/util";
 
 function Values({ label, values }: { label: string; values: string[] }) {
@@ -55,7 +56,17 @@ export function SetupGuidePage() {
           <Text size="sm" mb="sm">
             {t("Set these addresses as the DNS server in your router's DHCP settings (every device then uses this server), or on each device.")}
           </Text>
+          {noUsableListener(g.dns) && (
+            <Alert color="yellow" mb="sm" title={t("Devices cannot use these addresses")}>
+              {t("Every address this server listens on is a loopback address or not on port 53. Devices on your network cannot reach it that way: change the listen setting in the configuration file.")}
+            </Alert>
+          )}
           <Values label={t("This host's addresses")} values={g.host_addresses} />
+          {g.host_addresses.length === 0 && (
+            <Text size="sm" c="dimmed" mb="xs">
+              {t("This host's own addresses could not be found (in a container, for example). Use the address of the machine the server runs on.")}
+            </Text>
+          )}
           <Values label={t("Listening on")} values={g.dns} />
         </Card>
         {!g.encrypted ? (

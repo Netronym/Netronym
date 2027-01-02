@@ -1,0 +1,226 @@
+# The demo instance behind docs/SCREENSHOTS.md (scripts/screenshots.sh). Everything here is made
+# up: documentation addresses, example.* names, devices named by their role. Nothing reaches the
+# internet: the catalogs are the built-in copy, lists are local files and the only upstream is
+# the demo upstream (upstream.toml) on loopback.
+listen = ["127.0.0.1:5399"]
+data_dir = "data"
+server_domain = "ns1.home.arpa"
+# An EDNS Client Subnet option with a full-length prefix from a trusted proxy names the client,
+# so the gallery can query as each device of the LAN.
+trusted_proxies = ["127.0.0.1"]
+# The demo upstream is not signed and there is no root to validate against.
+dnssec_validation = false
+root_trust_anchor_updates = false
+
+[http]
+listen = ["127.0.0.1:8053"]
+# No network interfaces in the capture container.
+mdns_advertise = false
+
+[log]
+dir = "logs"
+
+[recursion]
+mode = "allow"
+
+[forwarding]
+forwarders = ["127.0.0.1:5397", "127.0.0.1:5396", "127.0.0.1:9"]
+
+[upstream_check]
+enabled = true
+sample_every = 2
+
+[update_check]
+enabled = false
+
+[catalog]
+enabled = false
+
+[filtering]
+hosts_files = []
+update_interval_hours = 0
+rules = [
+  "||ads.example.com^",
+  "@@||cdn.example.net^",
+  "||telemetry.example.org^$client=192.168.1.41",
+  "|legacy.example.org^$dnsrewrite=NOERROR;A;192.0.2.76",
+]
+rewrites = [
+  { domain = "nas.home.arpa", answer = "192.168.1.120" },
+  { domain = "printer.home.arpa", answer = "192.168.1.112" },
+  { domain = "*.lab.example.net", answer = "192.168.1.120" },
+]
+
+[[filtering.filter_list]]
+id = 1
+name = "Example ad servers"
+url = "lists/ads.txt"
+comment = "Made-up ad servers."
+
+[[filtering.filter_list]]
+id = 2
+name = "Example trackers"
+url = "lists/trackers.txt"
+
+[[filtering.filter_list]]
+id = 3
+name = "Example social widgets"
+url = "lists/social.txt"
+mode = "trial"
+
+[[filtering.filter_list]]
+id = 4
+name = "Household allowlist"
+url = "lists/allow.txt"
+kind = "allow"
+
+[[filtering.filter_list]]
+id = 5
+name = "Example old malware list"
+url = "lists/malware.txt"
+enabled = false
+comment = "Switched off."
+
+[[filtering.service]]
+id = "example_video"
+name = "Example video"
+group = "streaming"
+rules = ["video.example", "||cdn.video.example^"]
+
+[[filtering.service]]
+id = "example_games"
+name = "Example games"
+group = "gaming"
+rules = ["games.example"]
+
+[[filtering.group]]
+name = "Kids"
+networks = ["192.168.1.16/28"]
+comment = "Homework first."
+safe_search = { enabled = true }
+blocked_services = { ids = ["example_games", "tiktok"], pause = { sat = ["09:00-12:00"], sun = ["09:00-12:00"] } }
+rules = ["||social-widgets.example.net^"]
+
+[[filtering.group]]
+name = "IoT"
+networks = ["192.168.1.32/27"]
+comment = "Smart home devices."
+device_classes = ["tv", "thermostat", "doorbell", "printer"]
+lists = [1, 2, 3, 4]
+
+[[filtering.group]]
+name = "Guests"
+networks = ["192.168.1.128/26"]
+comment = "Visitors."
+blocking_mode = { mode = "nxdomain" }
+
+[[filtering.client]]
+name = "Office laptop"
+ids = ["192.168.1.10"]
+kind = "laptop"
+
+[[filtering.client]]
+name = "Work phone"
+ids = ["192.168.1.11", "work-phone"]
+kind = "phone"
+
+[[filtering.client]]
+name = "Printer"
+ids = ["192.168.1.112", "aa:bb:cc:00:10:70"]
+group = "IoT"
+kind = "printer"
+
+[[filtering.client]]
+name = "NAS"
+ids = ["192.168.1.120", "aa:bb:cc:00:10:78"]
+kind = "nas"
+
+[[filtering.client]]
+name = "Kids tablet"
+ids = ["192.168.1.23"]
+group = "Kids"
+kind = "tablet"
+
+[[filtering.client]]
+name = "Game console"
+ids = ["192.168.1.24"]
+group = "Kids"
+kind = "console"
+
+[[filtering.client]]
+name = "Living room TV"
+ids = ["192.168.1.40"]
+group = "IoT"
+kind = "tv"
+
+[[filtering.client]]
+name = "Thermostat"
+ids = ["192.168.1.41"]
+group = "IoT"
+kind = "thermostat"
+
+[[filtering.client]]
+name = "Doorbell camera"
+ids = ["192.168.1.42"]
+group = "IoT"
+kind = "doorbell"
+
+[[filtering.client]]
+name = "Guest phone"
+ids = ["192.168.1.130"]
+group = "Guests"
+kind = "phone"
+
+[runtime_clients]
+mdns = false
+
+[[runtime_clients.source]]
+name = "dnsmasq"
+type = "lease_file"
+path = "dnsmasq.leases"
+format = "dnsmasq"
+networks = ["192.168.1.0/24"]
+
+[dhcp]
+enabled = true
+
+[[dhcp.scope]]
+name = "lan"
+range = ["192.168.1.100", "192.168.1.199"]
+subnet_mask = "255.255.255.0"
+lease_hours = 24
+router = "192.168.1.1"
+domain_name = "home.arpa"
+domain_search = ["home.arpa"]
+dns_updates = false
+exclusions = [["192.168.1.150", "192.168.1.159"]]
+reservations = [
+  { mac = "aa:bb:cc:00:10:70", address = "192.168.1.112", host_name = "printer", comments = "Hallway" },
+  { mac = "aa:bb:cc:00:10:78", address = "192.168.1.120", host_name = "nas", comments = "Network storage" },
+]
+
+# Nothing listens there: a channel to look at, and no noise from a real service.
+[[notifications.channel]]
+name = "Ops webhook"
+type = "webhook"
+url = "http://127.0.0.1:9/hook"
+
+[notifications.events]
+device_anomaly = { enabled = true, channels = ["Ops webhook"] }
+filter_list_failed = { enabled = true, channels = ["Ops webhook"] }
+
+# A check a Failover record could use (the demo upstream's web service).
+[[health_checks.check]]
+name = "Upstream web"
+type = "http"
+url = "http://127.0.0.1:8064/"
+interval = 30
+
+[[health_checks.check]]
+name = "tcp443"
+type = "tcp"
+port = 443
+
+[[zone_aliases.alias]]
+name = "home.example.net"
+zone = "home.arpa"

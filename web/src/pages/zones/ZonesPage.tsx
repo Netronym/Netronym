@@ -108,7 +108,7 @@ function NewZoneModal({ opened, onClose }: { opened: boolean; onClose: () => voi
           )}
           <Group justify="flex-end">
             <Button type="submit" loading={create.isPending}>
-              {t("Add zone")}
+              {t("Add a zone")}
             </Button>
           </Group>
         </Stack>
@@ -210,8 +210,8 @@ function ZonesList() {
                   )}
                 </Table.Td>
                 <Table.Td>{z.dnssec === "unsigned" ? "—" : <Badge color="teal" variant="light">{z.dnssec.toUpperCase()}</Badge>}</Table.Td>
-                <Table.Td>{z.serial}</Table.Td>
-                <Table.Td>{z.records}</Table.Td>
+                <Table.Td>{z.serial ?? "—"}</Table.Td>
+                <Table.Td>{z.records ?? "—"}</Table.Td>
                 <Table.Td>{z.disabled ? <Badge color="gray">{t("disabled")}</Badge> : <Badge color="green" variant="light">{t("enabled")}</Badge>}</Table.Td>
               </Table.Tr>
             ))}
@@ -239,7 +239,7 @@ export function ZonesPage() {
         <Tabs.List mb="md">
           <Tabs.Tab value="zones">{t("Zones")}</Tabs.Tab>
           <Tabs.Tab value="aliases">{t("Aliases")}</Tabs.Tab>
-          <Tabs.Tab value="dnsbl">{t("DNSBL lists")}</Tabs.Tab>
+          <Tabs.Tab value="dnsbl">{t("DNSBL")}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="zones">
           <ZonesList />

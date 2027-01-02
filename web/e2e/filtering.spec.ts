@@ -696,3 +696,43 @@ test("list health shows hits, overlap and top rules", async ({ page }) => {
     await expect(row).toHaveCount(0);
   }
 });
+
+test("a possible over-blocking name lists its devices, with links to their queries", async ({ page }) => {
+  test.skip(!process.env.NETRONYM_CONFIG, "needs the server's configuration directory");
+  fs.writeFileSync(path.join(path.dirname(process.env.NETRONYM_CONFIG ?? ""), "suspect-e2e.txt"), "||retry.e2e.example.net^\n");
+  await login(page);
+  const api = "/api/v1/filtering";
+  const list = await page.request.post(`${api}/lists`, { data: { name: "Suspect list", url: "suspect-e2e.txt" } });
+  expect(list.status()).toBe(201);
+  const id = (await list.json()).id as number;
+  expect((await page.request.post(`${api}/clients`, { data: { name: "e2e Suspect", ids: ["127.0.0.1"] } })).status()).toBe(201);
+
+  // A retry burst: 12 blocks of one name within a minute from one device.
+  await askDns(Array.from({ length: 12 }, () => "retry.e2e.example.net"));
+  await page.getByRole("link", { name: "Filter lists" }).click();
+  const card = page.getByTestId("suspects");
+  const row = card.getByRole("row").filter({ hasText: "retry.e2e.example.net" });
+  await expect(row).toBeVisible();
+
+  // The count opens the devices: the name, the address dimmed, and the two links.
+  await row.getByTestId("suspect-devices").click();
+  const device = page.getByTestId("suspect-device");
+  await expect(device).toHaveCount(1);
+  await expect(device).toContainText("e2e Suspect");
+  await expect(device).toContainText("127.0.0.1");
+  await expect(device.getByRole("link", { name: "Device" })).toHaveAttribute("href", "/devices/127.0.0.1");
+  await expect(device.getByRole("link", { name: "Queries" })).toHaveAttribute("href", "/querylog?client=127.0.0.1&name=retry.e2e.example.net&kind=blocked");
+  await page.keyboard.press("Escape");
+  await expect(row.getByRole("link", { name: /Show the blocked queries of/ })).toHaveAttribute("href", "/querylog?name=retry.e2e.example.net&kind=blocked");
+
+  // The link shows the blocked queries of that device.
+  await row.getByTestId("suspect-devices").click();
+  await page.getByTestId("suspect-device").getByRole("link", { name: "Queries" }).click();
+  await expect(page).toHaveURL(/\/querylog\?client=127\.0\.0\.1&name=retry\.e2e\.example\.net&kind=blocked$/);
+  await expect(page.getByRole("textbox", { name: "Client", exact: true })).toHaveValue("127.0.0.1");
+  await expect(page.getByTestId("querylog-row").first()).toContainText("retry.e2e.example.net");
+
+  expect((await page.request.delete(`${api}/clients/${encodeURIComponent("e2e Suspect")}`)).status()).toBe(204);
+  expect((await page.request.delete(`${api}/lists/${id}`)).status()).toBe(204);
+  expect((await page.request.delete(`${api}/suspects`)).status()).toBe(204);
+});

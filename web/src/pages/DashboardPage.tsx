@@ -388,6 +388,7 @@ function StatsSection({ node, setNode }: { node: string; setNode: (v: string) =>
           type="stacked"
           withDots={false}
           curveType="monotone"
+          xAxisProps={{ interval: "equidistantPreserveStart" }}
           series={[
             { name: t("Allowed"), color: "blue.6" },
             { name: t("Blocked"), color: "red.6" },

@@ -1,0 +1,19 @@
+$ORIGIN example.net.
+$TTL 300
+@       IN SOA ns1.example.net. hostmaster.example.net. 2027010101 7200 900 1209600 300
+        IN NS  ns1.example.net.
+        IN A   198.51.100.10
+ns1     IN A   198.51.100.53
+www     IN A   198.51.100.10
+cdn     IN A   198.51.100.20
+cdn     IN AAAA 2001:db8:20::20
+mail    IN A   198.51.100.30
+images  IN A   198.51.100.40
+maps    IN A   198.51.100.50
+update  IN A   198.51.100.60
+adserver IN A  198.51.100.70
+ads2    IN A   198.51.100.71
+pixel   IN A   198.51.100.72
+beacon  IN A   198.51.100.73
+sponsored IN A 198.51.100.74
+social-widgets IN A 198.51.100.75

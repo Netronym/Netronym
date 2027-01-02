@@ -9,6 +9,7 @@
 //! Every change is applied at once and written back into `netronym.toml`
 //! ([`netronym_server::reload::Reloader::edit_filtering`]).
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -38,6 +39,8 @@ use crate::auth::{Access, Auth, Section};
 use crate::error::{ApiError, ApiResult, ErrorBody};
 use crate::etag::{self, IfMatch};
 use crate::{ApiState, Body, Server, jsonpatch};
+
+use super::visuals::client_name_of;
 
 mod catalog;
 mod custom;
@@ -1414,6 +1417,10 @@ pub struct OverblockSuspect {
     lists: Vec<u32>,
     /// Distinct devices (at most 64 are counted).
     devices: u64,
+    /// More than 64 devices were seen; `device_list` and `devices` stop at 64.
+    devices_capped: bool,
+    /// The devices counted, in address order.
+    device_list: Vec<SuspectDevice>,
     /// Groups and configured clients it was blocked for (at most 8 each).
     groups: Vec<String>,
     clients: Vec<String>,
@@ -1423,6 +1430,18 @@ pub struct OverblockSuspect {
     allowed_after_block: u64,
     #[schema(value_type = String, format = DateTime)]
     last_seen: Timestamp,
+}
+
+/// A device a suspect was seen for.
+#[derive(Serialize, ToSchema)]
+pub struct SuspectDevice {
+    /// The client address as the query log stores it: its network (/24, /48) when `[query_log]
+    /// anonymize_client_ip` was on when the block was seen.
+    address: String,
+    /// The persistent client's name, else the name learned at run time (hosts file, DHCP, mDNS,
+    /// reverse lookup). Never given for an anonymized address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -1447,21 +1466,58 @@ async fn suspects(
 ) -> ApiResult<Json<Vec<OverblockSuspect>>> {
     auth.require(Section::Filtering, Access::View)?;
     let limit = q.limit.unwrap_or(50).clamp(1, 512);
+    let mut names: HashMap<IpAddr, Option<String>> = HashMap::new();
+    let server = s.server()?;
+    // Turned on since a device was seen: its address is not shown.
+    let anonymize = server
+        .pipeline
+        .stats()
+        .is_some_and(|st| st.settings().query_log.anonymize_client_ip);
     Ok(Json(
-        s.server()?
+        server
             .filters
             .trial()
             .suspects_view(limit)
             .into_iter()
-            .map(|v| OverblockSuspect {
-                name: v.name,
-                lists: v.lists,
-                devices: v.devices,
-                groups: v.groups,
-                clients: v.clients,
-                retry_bursts: v.retry_bursts,
-                allowed_after_block: v.allowed_after_block,
-                last_seen: millis(v.last_ms),
+            .map(|v| {
+                let listed = v.device_list.len();
+                let shown: Vec<_> = v
+                    .device_list
+                    .into_iter()
+                    .filter(|d| d.anonymized || !anonymize)
+                    .collect();
+                // Addresses seen before anonymizing was turned on are neither listed nor counted.
+                let (devices, devices_capped) = if shown.len() < listed {
+                    (shown.len() as u64, false)
+                } else {
+                    (v.devices, v.devices_capped)
+                };
+                OverblockSuspect {
+                    name: v.name,
+                    lists: v.lists,
+                    devices,
+                    devices_capped,
+                    device_list: shown
+                        .into_iter()
+                        .map(|d| SuspectDevice {
+                            address: d.address.to_string(),
+                            // A network stands for every device in it: naming one would be a guess.
+                            name: if d.anonymized {
+                                None
+                            } else {
+                                names
+                                    .entry(d.address)
+                                    .or_insert_with(|| client_name_of(&s, d.address))
+                                    .clone()
+                            },
+                        })
+                        .collect(),
+                    groups: v.groups,
+                    clients: v.clients,
+                    retry_bursts: v.retry_bursts,
+                    allowed_after_block: v.allowed_after_block,
+                    last_seen: millis(v.last_ms),
+                }
             })
             .collect(),
     ))

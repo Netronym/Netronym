@@ -19,6 +19,10 @@ different settings for each client or group of clients. One server covers what u
 DNS server plus an ad blocker, and it imports existing Technitium DNS Server, AdGuard Home and
 Pi-hole installations.
 
+[![The Netronym dashboard](docs/screenshots/overview-dashboard-dark.png)](docs/SCREENSHOTS.md)
+
+More pages, in the dark and light themes and on a phone, are in the [screenshots](docs/SCREENSHOTS.md).
+
 ## Features
 
 - **Resolving:**
@@ -103,6 +107,7 @@ over, approximated or left out. See [docs/MIGRATION.md](docs/MIGRATION.md).
 
 ## Documentation
 
+- [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md): screenshots of the web UI, taken from a demo instance.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every setting in `netronym.toml`.
 - [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md): environment variables for the first start.
 - [docs/MIGRATION.md](docs/MIGRATION.md): moving from Technitium, AdGuard Home or Pi-hole.
@@ -152,7 +157,8 @@ scripts/third-party-licenses.sh                            # regenerate THIRD-PA
 `scripts/cargo.sh` wraps `podman run` with the official `rust` image and a persistent registry
 volume. With a local Rust toolchain, plain `cargo` works too. Interoperability tests against
 real BIND, Technitium DNS Server, AdGuard Home, Pi-hole, OpenLDAP and an OpenID Connect
-provider are in `scripts/*-interop.sh`; end-to-end UI tests are in `scripts/ui-e2e.sh`.
+provider are in `scripts/*-interop.sh`; end-to-end UI tests are in `scripts/ui-e2e.sh`, and `scripts/screenshots.sh` takes the
+[screenshots](docs/SCREENSHOTS.md) from a demo instance.
 
 The API tests check every JSON response against the OpenAPI document (unknown properties fail).
 After changing an API type, regenerate the document with

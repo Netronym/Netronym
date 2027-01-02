@@ -116,3 +116,9 @@ export function useOpenAnomalies(enabled: boolean) {
     select: (d) => d.open,
   });
 }
+
+/** The finding's detail without its ", e.g. name, name" tail when that only repeats `samples`, which are listed (as links) beside it. */
+export function detailWithoutNames(detail: string, samples: string[]): string {
+  const tail = `, e.g. ${samples.join(", ")}`;
+  return samples.length > 0 && detail.endsWith(tail) ? detail.slice(0, -tail.length) : detail;
+}

@@ -1,6 +1,6 @@
 // Settings are netronym.toml's own keys (GET/PATCH /settings). Each field names a path in the
 // configuration; an empty field removes the key so its default applies.
-import { Alert, Badge, Button, Card, Code, Group, JsonInput, NumberInput, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Badge, Button, Card, Code, Group, JsonInput, NumberInput, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, TextInput, Title } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -452,8 +452,9 @@ export function SettingsPage() {
           </Group>
         </Alert>
       )}
-      <Tabs value={tab} onChange={(v) => v && setTab(v)} keepMounted={false}>
-        <Tabs.List mb="md">
+      <Tabs value={tab} onChange={(v) => v && setTab(v)} keepMounted={false} styles={{ tab: { flexShrink: 0, whiteSpace: "nowrap" } }}>
+        <ScrollArea type="auto" scrollbars="x" mb="md">
+        <Tabs.List style={{ flexWrap: "nowrap" }}>
           {sections.map((s) => (
             <Tabs.Tab key={s.id} value={s.id}>
               {t(s.title)}
@@ -465,6 +466,7 @@ export function SettingsPage() {
           {settingsAccess && <Tabs.Tab value="geoip">{t("GeoIP")}</Tabs.Tab>}
           {settingsAccess && <Tabs.Tab value="advanced">{t("Advanced")}</Tabs.Tab>}
         </Tabs.List>
+        </ScrollArea>
         {sections.map((s) => (
           <Tabs.Panel key={s.id} value={s.id}>
             <Card withBorder maw={900}>

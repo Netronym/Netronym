@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "../../api/client";
-import { AccessChecks, type Access } from "../../components/AccessChecks";
+import { AccessChecks, AccessHeaders, type Access } from "../../components/AccessChecks";
 import { showError, showSaved } from "../../components/util";
 
 interface Entry {
@@ -84,7 +84,7 @@ export function ZoneAccessTab({ zone, editable }: { zone: string; editable: bool
     <Card withBorder padding="lg">
       <Stack>
         <Text size="sm" c="dimmed">
-          {t("Without an access list, the Zones permissions of each user's roles apply. With one, only the users and roles listed may use this zone. Administrators always may.")}
+          {t("Without an access list, the Zones permissions of each user's roles apply. With one, only the users and roles listed may use this zone. Administrators always have access.")}
         </Text>
         <Switch
           label={t("Use an access list for this zone")}
@@ -101,17 +101,7 @@ export function ZoneAccessTab({ zone, editable }: { zone: string; editable: bool
                   <Table.Tr>
                     <Table.Th>{t("User or role")}</Table.Th>
                     <Table.Th>
-                      <Group gap="md" wrap="nowrap">
-                        <Text size="xs" w={20} ta="center">
-                          {t("View")}
-                        </Text>
-                        <Text size="xs" w={20} ta="center">
-                          {t("Modify")}
-                        </Text>
-                        <Text size="xs" w={20} ta="center">
-                          {t("Delete")}
-                        </Text>
-                      </Group>
+                      <AccessHeaders />
                     </Table.Th>
                     <Table.Th />
                   </Table.Tr>

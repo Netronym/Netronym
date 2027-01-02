@@ -1,7 +1,7 @@
 // The query log: newest first, filtered on the server, paged with "Load more".
-import { ActionIcon, Anchor, Autocomplete, Badge, Button, Card, Code, Group, Menu, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
-import { useDebouncedValue } from "@mantine/hooks";
-import { IconDownload, IconPlayerPause, IconPlayerPlay, IconRefresh, IconShieldCheck, IconTrash } from "@tabler/icons-react";
+import { ActionIcon, Anchor, Autocomplete, Badge, Button, Card, Code, Collapse, Group, Menu, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { useDebouncedValue, useMediaQuery } from "@mantine/hooks";
+import { IconDownload, IconFilter, IconPlayerPause, IconPlayerPlay, IconRefresh, IconShieldCheck, IconTrash } from "@tabler/icons-react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -58,6 +58,9 @@ export function QueryLogPage() {
   const [live, setLive] = useState(false);
   const [paused, setPaused] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
+  // On a phone the eight filters would push every row off the screen: they fold behind a toggle.
+  const narrow = useMediaQuery("(max-width: 48em)", false, { getInitialValueInEffect: false });
+  const [filtersOpen, setFiltersOpen] = useState(false);
   // This node's log is followed by the stream; another node's and the cluster's are polled.
   const localLive = live && !node;
   const [debouncedName] = useDebouncedValue(name, 300);
@@ -130,6 +133,7 @@ export function QueryLogPage() {
   });
   const pageRows: Row[] = (log.data?.pages ?? []).flatMap((p) => p.entries);
   const rows: Row[] = localLive ? dedupeById([...stream.rows, ...pageRows]) : pageRows;
+  const activeFilters = [name, client, group, upstream, kind, rcode, protocol, dnssec].filter(Boolean).length;
   const setParam = (k: string, v: string | null) => {
     const next = new URLSearchParams(params);
     if (v) next.set(k, v);
@@ -210,7 +214,20 @@ export function QueryLogPage() {
         </Text>
       )}
       <Card withBorder mb="md">
-        <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }} verticalSpacing="xs">
+        {narrow && (
+          <Button
+            variant="subtle"
+            fullWidth
+            leftSection={<IconFilter size={16} />}
+            rightSection={activeFilters > 0 ? <Badge size="sm" circle>{activeFilters}</Badge> : undefined}
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen(!filtersOpen)}
+          >
+            {t("Filters")}
+          </Button>
+        )}
+        <Collapse expanded={!narrow || filtersOpen}>
+        <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }} verticalSpacing="xs" mt={narrow ? "xs" : 0}>
           <TextInput
             label={t("Name")}
             placeholder="example.com, *.google.com"
@@ -223,7 +240,7 @@ export function QueryLogPage() {
           />
           <TextInput
             label={t("Client")}
-            placeholder={t("Address or name, 10.35.80.*")}
+            placeholder={t("Address or name, 192.0.2.*")}
             title={t("Exactly, or a pattern: * any characters, ? one character")}
             value={client}
             onChange={(e) => {
@@ -289,6 +306,7 @@ export function QueryLogPage() {
             ]}
           />
         </SimpleGrid>
+        </Collapse>
       </Card>
       <Card withBorder padding={0}>
         <Table.ScrollContainer minWidth={900}>

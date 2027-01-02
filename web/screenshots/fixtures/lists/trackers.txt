@@ -1,0 +1,8 @@
+! Title: Example trackers
+! A made-up list for the demo instance.
+||metrics.example.com^
+||pixel.example.net^
+||analytics.example.org^
+||beacon.example.net^
+||stats.example.com^
+||collect.example.org^

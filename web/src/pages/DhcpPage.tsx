@@ -18,6 +18,20 @@ type Reservation = Schemas["Reservation"];
 
 const EDITED = ["name", "range", "subnet_mask", "lease_hours", "router", "dns_servers", "domain_name", "domain_search", "exclusions", "reservations", "rapid_commit", "notify", "notify_channels"] as const;
 
+/** A hardware address as `aa:bb:cc:00:10:70`, whatever the separators and case (the leases come as `AA-BB-CC-00-10-70`). */
+export function formatMac(s: string): string {
+  const hex = s.replace(/[^0-9a-fA-F]/g, "").toLowerCase();
+  return hex.length === 12 ? hex.match(/../g)!.join(":") : s;
+}
+
+/** The length of a subnet mask as a prefix (`255.255.255.0` is `/24`); the mask itself when it is not contiguous. */
+export function prefixLength(mask: string): string {
+  const parts = mask.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) return mask;
+  const bits = parts.map((p) => p.toString(2).padStart(8, "0")).join("");
+  return /^1*0*$/.test(bits) ? `/${bits.indexOf("0") === -1 ? 32 : bits.indexOf("0")}` : mask;
+}
+
 const NEW_SCOPE: Scope = { name: "", range: ["", ""], subnet_mask: "255.255.255.0" };
 
 /** The scope's fields the form does not cover, as JSON. */
@@ -321,7 +335,9 @@ export function DhcpPage() {
                   <Code>
                     {c.range[0]} – {c.range[1]}
                   </Code>{" "}
-                  / {c.subnet_mask}
+                  <Text span c="dimmed" title={c.subnet_mask}>
+                    {prefixLength(c.subnet_mask)}
+                  </Text>
                 </Table.Td>
                 <Table.Td>
                   {(() => {
@@ -336,7 +352,7 @@ export function DhcpPage() {
                     ) : (
                       <Tooltip label={t("No interface of this host is in this network, so the scope can't be served here.")} multiline w={260}>
                         <Badge size="sm" color="orange" variant="light">
-                          {t("none")}
+                          {t("Not on this host")}
                         </Badge>
                       </Tooltip>
                     );
@@ -389,7 +405,7 @@ export function DhcpPage() {
                   a,
                   b,
                   (l) =>
-                    ({ address: ipKey(l.address), host: l.host_name, mac: l.hardware_address, scope: l.scope, expires: l.expires })[leaseSort.key],
+                    ({ address: ipKey(l.address), host: l.host_name, mac: formatMac(l.hardware_address), scope: l.scope, expires: l.expires })[leaseSort.key],
                   leaseSort.dir,
                 ),
               )
@@ -400,7 +416,7 @@ export function DhcpPage() {
                 </Table.Td>
                 <Table.Td>{l.host_name ?? "—"}</Table.Td>
                 <Table.Td>
-                  <Code>{l.hardware_address}</Code>
+                  <Code>{formatMac(l.hardware_address)}</Code>
                 </Table.Td>
                 <Table.Td>{l.scope}</Table.Td>
                 <Table.Td>{new Date(l.expires * 1000).toLocaleString()}</Table.Td>

@@ -52,7 +52,7 @@ function rdataOf(s: State): string {
 const SETTINGS_LINKS: Record<string, { to: string; label: string }> = {
   health_checks: { to: "/settings?tab=health-checks", label: "Settings → Health checks" },
   geoip: { to: "/settings?tab=geoip", label: "Settings → GeoIP" },
-  dnsbl: { to: "/zones?tab=dnsbl", label: "Zones → DNSBL lists" },
+  dnsbl: { to: "/zones?tab=dnsbl", label: "Zones → DNSBL" },
 };
 
 /**

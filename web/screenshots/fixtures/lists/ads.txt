@@ -1,0 +1,10 @@
+! Title: Example ad servers
+! A made-up list for the demo instance.
+||adserver.example.net^
+||ads2.example.net^
+||banner.example.org^
+||popup.example.com^
+||ads.tracker.example.org^
+||sponsored.example.net^
+||promo.example.com^
+||interstitial.example.org^

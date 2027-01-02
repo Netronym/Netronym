@@ -291,7 +291,7 @@ async fn local_heatmap(
 
 /// The name the statistics count `ip` under: its persistent client, else the name learned at
 /// run time.
-fn client_name_of(s: &ApiState, ip: IpAddr) -> Option<String> {
+pub(crate) fn client_name_of(s: &ApiState, ip: IpAddr) -> Option<String> {
     let server = s.server().ok()?;
     let ip = netronym_proto::net::canonical_ip(ip);
     let filtering = server.filters.current();

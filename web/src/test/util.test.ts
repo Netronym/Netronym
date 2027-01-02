@@ -1,12 +1,15 @@
 import { cleanPolicy } from "../components/PolicyEditor";
-import { sortReservations } from "../pages/DhcpPage";
+import { formatMac, prefixLength, sortReservations } from "../pages/DhcpPage";
 import { reverseAddress, sortReverseRecords } from "../pages/zones/ZonePage";
 import { compareBy, ipKey, matchesQuery } from "../components/tablesort";
 import { additive, groupByAddress, inherited } from "../components/inherit";
 import { duplicateCount } from "../pages/filtering/ListsPage";
 import { cleanList } from "../components/ListInput";
 import { matchUrls, nameFromUrl, sortLists } from "../components/FilterListPicker";
-import { groupServices, iconSrc, sanitizeSvg, toggle, visibleServices } from "../components/ServicePicker";
+import { groupLabel, groupServices, iconSrc, sanitizeSvg, toggle, visibleServices } from "../components/ServicePicker";
+import { policySummary } from "../pages/filtering/GroupsPage";
+import { blockingModeName } from "../components/util";
+import i18n from "../i18n";
 import { checkLink, queryLogLink } from "../components/querylinks";
 import { fwdData, presetLabel, PRESETS } from "../components/forwarders";
 
@@ -135,10 +138,10 @@ describe("inherited settings", () => {
   it("finds a client's group by address, the longest network first", () => {
     const groups = [
       { name: "everyone", networks: ["0.0.0.0/0"] },
-      { name: "kids", networks: ["10.35.70.0/24"] },
-      { name: "off", networks: ["10.35.70.5/32"], enabled: false },
+      { name: "kids", networks: ["192.168.70.0/24"] },
+      { name: "off", networks: ["192.168.70.5/32"], enabled: false },
     ];
-    expect(groupByAddress(["laptop", "10.35.70.5"], groups)?.name).toBe("kids");
+    expect(groupByAddress(["laptop", "192.168.70.5"], groups)?.name).toBe("kids");
     expect(groupByAddress(["192.0.2.1"], groups)?.name).toBe("everyone");
     expect(groupByAddress(["aa:bb:cc:dd:ee:ff"], groups)).toBeNull();
   });
@@ -158,13 +161,13 @@ describe("list names from URLs", () => {
 
 describe("table sorting and filtering", () => {
   it("orders addresses numerically, IPv4 first", () => {
-    const ips = ["10.35.2.105", "10.35.20.38", "fd00::1", "10.35.2.9", "::1"];
-    expect([...ips].sort((a, b) => ipKey(a).localeCompare(ipKey(b)))).toEqual(["10.35.2.9", "10.35.2.105", "10.35.20.38", "::1", "fd00::1"]);
+    const ips = ["192.168.2.105", "192.168.20.38", "fd00::1", "192.168.2.9", "::1"];
+    expect([...ips].sort((a, b) => ipKey(a).localeCompare(ipKey(b)))).toEqual(["192.168.2.9", "192.168.2.105", "192.168.20.38", "::1", "fd00::1"]);
   });
   it("matches substrings, or whole fields with wildcards", () => {
-    expect(matchesQuery(["10.35.80.203", null, "Intel Corporate"], "intel")).toBe(true);
-    expect(matchesQuery(["10.35.80.203"], "10.35.80.*")).toBe(true);
-    expect(matchesQuery(["10.35.8.1"], "10.35.80.*")).toBe(false);
+    expect(matchesQuery(["192.0.2.203", null, "Intel Corporate"], "intel")).toBe(true);
+    expect(matchesQuery(["192.0.2.203"], "192.0.2.*")).toBe(true);
+    expect(matchesQuery(["192.0.20.1"], "192.0.2.*")).toBe(false);
     expect(matchesQuery(["nest-thermostat-upstairs.lennysh.net"], "nest-*")).toBe(true);
     expect(matchesQuery(["a.b"], "a?b")).toBe(true);
     expect(matchesQuery(["anything"], "  ")).toBe(true);
@@ -178,19 +181,19 @@ describe("table sorting and filtering", () => {
 
 describe("address order", () => {
   it("sorts DHCP reservations numerically, invalid addresses last", () => {
-    const r = sortReservations([{ address: "10.35.70.32" }, { address: "" }, { address: "10.35.70.9" }, { address: "10.35.70.100" }, { address: "10.35.70.20" }]);
-    expect(r.map((x) => x.address)).toEqual(["10.35.70.9", "10.35.70.20", "10.35.70.32", "10.35.70.100", ""]);
+    const r = sortReservations([{ address: "192.168.70.32" }, { address: "" }, { address: "192.168.70.9" }, { address: "192.168.70.100" }, { address: "192.168.70.20" }]);
+    expect(r.map((x) => x.address)).toEqual(["192.168.70.9", "192.168.70.20", "192.168.70.32", "192.168.70.100", ""]);
   });
   it("sorts reverse-zone records by the address they stand for", () => {
-    expect(reverseAddress("20.70.35.10.in-addr.arpa.")).toBe("10.35.70.20");
-    expect(reverseAddress("70.35.10.in-addr.arpa.")).toBeNull();
-    const zone = "70.35.10.in-addr.arpa.";
-    const names = ["100.70.35.10.in-addr.arpa.", "70.35.10.in-addr.arpa.", "11.70.35.10.in-addr.arpa.", "9.70.35.10.in-addr.arpa."];
+    expect(reverseAddress("20.70.168.192.in-addr.arpa.")).toBe("192.168.70.20");
+    expect(reverseAddress("70.168.192.in-addr.arpa.")).toBeNull();
+    const zone = "70.168.192.in-addr.arpa.";
+    const names = ["100.70.168.192.in-addr.arpa.", "70.168.192.in-addr.arpa.", "11.70.168.192.in-addr.arpa.", "9.70.168.192.in-addr.arpa."];
     expect(sortReverseRecords(zone, names.map((name) => ({ name }))).map((r) => r.name)).toEqual([
-      "70.35.10.in-addr.arpa.",
-      "9.70.35.10.in-addr.arpa.",
-      "11.70.35.10.in-addr.arpa.",
-      "100.70.35.10.in-addr.arpa.",
+      "70.168.192.in-addr.arpa.",
+      "9.70.168.192.in-addr.arpa.",
+      "11.70.168.192.in-addr.arpa.",
+      "100.70.168.192.in-addr.arpa.",
     ]);
     const fwd = [{ name: "b.example." }, { name: "a.example." }];
     expect(sortReverseRecords("example.", fwd)).toEqual(fwd);
@@ -230,5 +233,36 @@ describe("query links", () => {
     expect(checkLink({ name: "A", ids: ["192.168.50.0/24"] })).toBe("/filtering/check?client=192.168.50.0");
     expect(checkLink({ name: "A", ids: ["kids-tablet"] })).toBe("/filtering/check?client_id=kids-tablet");
     expect(checkLink({ name: "A", ids: ["aa:bb:cc:dd:ee:ff", "host:pc.lan"] })).toBeNull();
+  });
+});
+
+describe("labels", () => {
+  const t = i18n.t.bind(i18n);
+  it("names service categories", () => {
+    expect([groupLabel("ai", t), groupLabel("cdn", t), groupLabel("social_network", t), groupLabel("my_own_group", t)]).toEqual(["AI", "CDN", "Social networks", "My own group"]);
+  });
+
+  it("names blocking modes", () => {
+    expect([blockingModeName("null_ip", t), blockingModeName("nxdomain", t), blockingModeName(undefined, t)]).toEqual(["Null address", "NXDOMAIN", "Default"]);
+  });
+
+  it("uses the singular for one list, rule or service", () => {
+    expect(policySummary({ lists: [1], rules: ["||x^"], blocked_services: { ids: ["steam"] } }, t)).toEqual(["1 list", "1 rule", "1 service blocked"]);
+    expect(policySummary({ lists: [1, 2], rules: ["||x^", "||y^"], blocked_services: { ids: ["a", "b"] } }, t)).toEqual(["2 lists", "2 rules", "2 services blocked"]);
+  });
+});
+
+describe("DHCP display", () => {
+  it("writes hardware addresses in lowercase with colons", () => {
+    expect(formatMac("00-0C-29-12-34-56")).toBe("00:0c:29:12:34:56");
+    expect(formatMac("aa:bb:cc:00:10:70")).toBe("aa:bb:cc:00:10:70");
+    expect(formatMac("not a mac")).toBe("not a mac");
+  });
+
+  it("shows a subnet mask as a prefix length", () => {
+    expect(prefixLength("255.255.255.0")).toBe("/24");
+    expect(prefixLength("255.255.0.0")).toBe("/16");
+    expect(prefixLength("255.255.255.255")).toBe("/32");
+    expect(prefixLength("255.0.255.0")).toBe("255.0.255.0");
   });
 });

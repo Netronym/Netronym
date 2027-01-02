@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { api, unwrap } from "../../api/client";
 import { PageHeader } from "../../components/PageHeader";
-import { showError, when } from "../../components/util";
+import { blockingModeName, showError, when } from "../../components/util";
 
 const REASONS: Record<string, { color: string; label: string }> = {
   not_filtered: { color: "gray", label: "Not filtered" },
@@ -140,7 +140,7 @@ export function CheckPage() {
             <Badge variant="light">{t("{{n}} filter lists", { n: effective.data.lists.length })}</Badge>
             <Badge variant="light">{t("{{n}} services blocked", { n: effective.data.blocked_services.length })}</Badge>
             <Badge variant="light">
-              {t("blocking")}: {effective.data.blocking_mode.mode.replace("_", " ")}, TTL {effective.data.blocked_response_ttl}
+              {t("blocking")}: {blockingModeName(effective.data.blocking_mode.mode, t)}, {t("TTL {{n}} s", { n: effective.data.blocked_response_ttl })}
             </Badge>
             {effective.data.safe_search.enabled && <Badge variant="light">{t("safe search")}</Badge>}
             <Badge variant="light">

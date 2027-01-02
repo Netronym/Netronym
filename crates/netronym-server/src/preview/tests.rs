@@ -351,8 +351,8 @@ rules = ["||a.test^"]
     let extras = replay_extras(&clients, &base, true, true);
     let (bs, cs) = (section(&base_config), section(&candidate));
     let mut r = Replayer::new(&base, &bs, &cand, &cs, &extras, None);
-    r.row(&row(1, NOON, "10.35.70.20", None, "new.test"));
-    r.row(&row(2, NOON, "10.35.70.21", None, "new.test"));
+    r.row(&row(1, NOON, "192.168.70.20", None, "new.test"));
+    r.row(&row(2, NOON, "192.168.70.21", None, "new.test"));
     assert_eq!(queued(), 0);
     assert_eq!(r.finish().queries, 2);
 }

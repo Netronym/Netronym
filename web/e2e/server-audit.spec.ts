@@ -17,7 +17,7 @@ test("change history: a setting and a record are recorded with their difference"
   await page.getByRole("link", { name: "Zones" }).click();
   await page.getByRole("button", { name: "Add a zone" }).click();
   await page.getByLabel("Zone name").fill("audit.test");
-  await page.getByRole("button", { name: "Add zone" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Add a zone" }).click();
   await expect(page.getByRole("heading", { name: "audit.test." })).toBeVisible();
   await page.getByRole("button", { name: "Add a record" }).click();
   const dialog = page.getByRole("dialog");

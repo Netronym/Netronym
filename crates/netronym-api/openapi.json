@@ -8544,7 +8544,7 @@
           {
             "name": "client",
             "in": "query",
-            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `10.35.80.*`, `*laptop*`.",
+            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `192.0.2.*`, `*laptop*`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -8877,7 +8877,7 @@
           {
             "name": "client",
             "in": "query",
-            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `10.35.80.*`, `*laptop*`.",
+            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `192.0.2.*`, `*laptop*`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -9082,7 +9082,7 @@
           {
             "name": "client",
             "in": "query",
-            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `10.35.80.*`, `*laptop*`.",
+            "description": "The client's address or name, exactly, or a pattern with `*` (any characters) and `?`\n(one character): `192.0.2.*`, `*laptop*`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -21174,6 +21174,8 @@
           "name",
           "lists",
           "devices",
+          "devices_capped",
+          "device_list",
           "groups",
           "clients",
           "retry_bursts",
@@ -21193,11 +21195,22 @@
               "type": "string"
             }
           },
+          "device_list": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SuspectDevice"
+            },
+            "description": "The devices counted, in address order."
+          },
           "devices": {
             "type": "integer",
             "format": "u-int64",
             "description": "Distinct devices (at most 64 are counted).",
             "minimum": 0
+          },
+          "devices_capped": {
+            "type": "boolean",
+            "description": "More than 64 devices were seen; `device_list` and `devices` stop at 64."
           },
           "groups": {
             "type": "array",
@@ -25034,6 +25047,26 @@
               "type": "string"
             },
             "description": "For the whole cluster: the nodes that could not be asked."
+          }
+        }
+      },
+      "SuspectDevice": {
+        "type": "object",
+        "description": "A device a suspect was seen for.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The client address as the query log stores it: its network (/24, /48) when `[query_log]\nanonymize_client_ip` was on when the block was seen."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The persistent client's name, else the name learned at run time (hosts file, DHCP, mDNS,\nreverse lookup). Never given for an anonymized address."
           }
         }
       },

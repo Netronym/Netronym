@@ -74,6 +74,8 @@ struct ZoneTimer {
     pending: bool,
     /// Last refresh failed.
     failed: bool,
+    /// The zone expiry the store is believed to hold (outer `None`: not known yet).
+    saved_expiry: Option<Option<u64>>,
 }
 
 /// Status of a refreshed zone, for display and tests.
@@ -117,8 +119,47 @@ impl std::fmt::Debug for Refresher {
     }
 }
 
-/// Outcome of one refresh attempt: the new expiry (seconds from now) on success.
-type Outcome = Result<u32, String>;
+/// A successful refresh attempt: the new expiry (seconds from now) and whether the zone changed.
+struct Refreshed {
+    expire: u32,
+    changed: bool,
+}
+
+impl Refreshed {
+    fn unchanged(expire: u32) -> Self {
+        Self {
+            expire,
+            changed: false,
+        }
+    }
+
+    fn changed(expire: u32) -> Self {
+        Self {
+            expire,
+            changed: true,
+        }
+    }
+}
+
+type Outcome = Result<Refreshed, String>;
+
+/// An expiry-only refresh is saved when the stored expiry lags the new one by this fraction of
+/// SOA EXPIRE (as a divisor).
+const EXPIRY_SAVE_FRACTION: u64 = 10;
+
+/// Whether an expiry-only refresh must reach the store: the saved expiry may lag the true one by
+/// less than a tenth of SOA EXPIRE (so a restart never trusts a zone longer than it should) and
+/// is never later than it. `saved` is what the refresher believes the store holds; `previous`
+/// is the in-memory expiry, which any other save (API edit, zone_changed, catalog update) writes.
+/// A new expiry below `previous` (SOA EXPIRE lowered) is therefore saved even when it is above
+/// `saved`, since the stored one may be the later one.
+fn expiry_needs_saving(saved: Option<u64>, previous: Option<u64>, new: u64, expire: u32) -> bool {
+    new < previous.unwrap_or(0)
+        || match saved {
+            None => true,
+            Some(s) => new < s || new - s >= u64::from(expire) / EXPIRY_SAVE_FRACTION,
+        }
+}
 
 fn soa_of(r: &ResourceRecord) -> Option<&netronym_proto::rdata::Soa> {
     match &r.rdata {
@@ -164,7 +205,8 @@ impl Refresher {
         })
     }
 
-    /// Called after a refresh changed a zone (or its expiry), to persist it.
+    /// Called when a refresh changed a zone, or moved its expiry far enough that the stored copy
+    /// must follow (at most a tenth of SOA EXPIRE behind).
     pub fn set_change_hook(&self, hook: ChangeHook) {
         let _ = self.on_change.set(hook);
     }
@@ -362,15 +404,34 @@ impl Refresher {
             }
         };
         match &outcome {
-            Ok(expire) => {
-                let expiry = now_secs() + u64::from(*expire);
-                let _ = self
-                    .zones
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .set_zone_expiry(&zone, Some(expiry));
-                if let Some(hook) = self.on_change.get() {
-                    hook(&zone);
+            Ok(r) => {
+                let expiry = now_secs() + u64::from(r.expire);
+                let previous = {
+                    let mut zones = self.zones.write().unwrap_or_else(|e| e.into_inner());
+                    let previous = zones.apex(&zone).and_then(|a| a.expiry);
+                    let _ = zones.set_zone_expiry(&zone, Some(expiry));
+                    previous
+                };
+                // `previous` is what the store holds until the first skipped save.
+                let save = {
+                    let mut timers = self.lock();
+                    let t = timers.entry(zone.clone()).or_default();
+                    let saved = *t.saved_expiry.get_or_insert(previous);
+                    let save = r.changed || expiry_needs_saving(saved, previous, expiry, r.expire);
+                    if save {
+                        t.saved_expiry = Some(Some(expiry));
+                    }
+                    save
+                };
+                if save {
+                    if !r.changed {
+                        tracing::debug!(%zone, expiry, "zone expiry saved");
+                    }
+                    if let Some(hook) = self.on_change.get() {
+                        hook(&zone);
+                    }
+                } else {
+                    tracing::debug!(%zone, expiry, "zone expiry kept in memory");
                 }
             }
             Err(e) => tracing::warn!(%zone, "zone refresh failed: {e}"),
@@ -603,7 +664,7 @@ impl Refresher {
         soa: &ResourceRecord,
         resync: bool,
     ) -> Outcome {
-        tracing::info!(%zone, %kind, "zone refresh started");
+        tracing::debug!(%zone, %kind, "zone refresh started");
         if kind == ZoneKind::Stub {
             return self.refresh_stub(zone, options, soa, resync).await;
         }
@@ -649,11 +710,11 @@ impl Refresher {
                 .ok_or("SOA probe returned no SOA")?;
             let rs = soa_of(received).ok_or("bad SOA")?;
             if !update_available(current, rs.serial) {
-                tracing::info!(%zone, serial = current, "zone is up to date");
-                return Ok(match expire_option(&resp) {
+                tracing::debug!(%zone, serial = current, "zone is up to date");
+                return Ok(Refreshed::unchanged(match expire_option(&resp) {
                     Some(e) => e.min(rs.expire).max(current_expire),
                     None => rs.expire,
-                });
+                }));
             }
         }
         let expired = {
@@ -723,11 +784,11 @@ impl Refresher {
             let xfr_serial = first.serial;
             let xfr_expire = first.expire;
             if !(resync || update_available(current, xfr_serial)) {
-                tracing::info!(%zone, serial = current, "zone is up to date");
-                return Ok(match expire_option(&m) {
+                tracing::debug!(%zone, serial = current, "zone is up to date");
+                return Ok(Refreshed::unchanged(match expire_option(&m) {
                     Some(e) => e.min(xfr_expire).max(current_expire),
                     None => xfr_expire,
-                });
+                }));
             }
             let previous_members = (kind == ZoneKind::SecondaryCatalog).then(|| {
                 self.zones
@@ -803,7 +864,9 @@ impl Refresher {
                 // Pass the change on to our own secondaries.
                 self.notifier.trigger(zone);
             }
-            return Ok(expire_option(&m).map_or(xfr_expire, |e| e.min(xfr_expire)));
+            return Ok(Refreshed::changed(
+                expire_option(&m).map_or(xfr_expire, |e| e.min(xfr_expire)),
+            ));
         }
     }
 
@@ -840,7 +903,7 @@ impl Refresher {
         let rs = soa_of(&received).cloned().ok_or("bad SOA")?;
         let current = soa_of(soa).map_or(0, |s| s.serial);
         if !resync && !update_available(current, rs.serial) {
-            return Ok(rs.expire);
+            return Ok(Refreshed::unchanged(rs.expire));
         }
         let tcp: Vec<NameServerAddress> = primaries
             .iter()
@@ -861,7 +924,7 @@ impl Refresher {
             .sync_stub(zone, received, &ns.answers, &ns.additional)
             .map_err(|e| e.to_string())?;
         tracing::info!(%zone, serial = rs.serial, "stub zone refreshed");
-        Ok(rs.expire)
+        Ok(Refreshed::changed(rs.expire))
     }
 
     /// Creates a secondary or stub zone: probes the primary's SOA
@@ -953,5 +1016,45 @@ impl Refresher {
         }
         self.trigger_after(zone, Duration::ZERO);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expiry_needs_saving;
+
+    #[test]
+    fn unknown_saved_expiry_is_saved() {
+        assert!(expiry_needs_saving(None, None, 1_000, 3600));
+    }
+
+    #[test]
+    fn small_lag_is_kept_in_memory() {
+        assert!(!expiry_needs_saving(Some(1_000), Some(1_300), 1_359, 3600));
+    }
+
+    #[test]
+    fn lag_of_a_tenth_is_saved() {
+        assert!(expiry_needs_saving(Some(1_000), Some(1_300), 1_360, 3600));
+        assert!(expiry_needs_saving(Some(1_000), Some(1_300), 5_000, 3600));
+    }
+
+    #[test]
+    fn earlier_expiry_is_saved() {
+        assert!(expiry_needs_saving(Some(1_000), Some(1_000), 999, 3600));
+    }
+
+    #[test]
+    fn lowered_expiry_is_saved_after_another_save_wrote_the_later_one() {
+        // Another save wrote the in-memory 1_500; the refresher still thinks the store holds
+        // 1_000. SOA EXPIRE was lowered, so the new expiry 1_200 is below 1_500 but within the
+        // tenth of `saved`.
+        assert!(expiry_needs_saving(Some(1_000), Some(1_500), 1_200, 3600));
+        assert!(!expiry_needs_saving(Some(1_000), Some(1_100), 1_200, 3600));
+    }
+
+    #[test]
+    fn zero_expire_always_saves() {
+        assert!(expiry_needs_saving(Some(1_000), Some(1_000), 1_000, 0));
     }
 }

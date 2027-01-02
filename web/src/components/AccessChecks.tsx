@@ -1,8 +1,26 @@
-import { Checkbox, Group } from "@mantine/core";
+import { Box, Checkbox, Group, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 
 export type Access = "view" | "modify" | "delete";
 export const ACCESS: Access[] = ["view", "modify", "delete"];
+
+/** Each column is this wide, so the headings of `AccessHeaders` sit over their checkboxes. */
+const COLUMN_WIDTH = 64;
+
+/** The View / Modify / Delete headings above a column of `AccessChecks`. */
+export function AccessHeaders() {
+  const { t } = useTranslation();
+  const names: Record<Access, string> = { view: t("View"), modify: t("Modify"), delete: t("Delete") };
+  return (
+    <Group gap={0} wrap="nowrap">
+      {ACCESS.map((a) => (
+        <Text key={a} size="xs" w={COLUMN_WIDTH} ta="center">
+          {names[a]}
+        </Text>
+      ))}
+    </Group>
+  );
+}
 
 /** View / modify / delete checkboxes for one row. Modify and delete turn view on with them. */
 export function AccessChecks({ value, onChange, label, disabled }: { value: Access[]; onChange: (v: Access[]) => void; label: string; disabled?: boolean }) {
@@ -15,15 +33,16 @@ export function AccessChecks({ value, onChange, label, disabled }: { value: Acce
     onChange(ACCESS.filter((x) => next.includes(x)));
   };
   return (
-    <Group gap="md" wrap="nowrap">
+    <Group gap={0} wrap="nowrap">
       {ACCESS.map((a) => (
-        <Checkbox
-          key={a}
-          aria-label={`${label}: ${names[a]}`}
-          checked={value.includes(a)}
-          disabled={disabled}
-          onChange={(e) => toggle(a, e.currentTarget.checked)}
-        />
+        <Box key={a} w={COLUMN_WIDTH} style={{ display: "flex", justifyContent: "center" }}>
+          <Checkbox
+            aria-label={`${label}: ${names[a]}`}
+            checked={value.includes(a)}
+            disabled={disabled}
+            onChange={(e) => toggle(a, e.currentTarget.checked)}
+          />
+        </Box>
       ))}
     </Group>
   );

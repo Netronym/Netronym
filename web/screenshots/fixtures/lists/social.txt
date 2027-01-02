@@ -1,0 +1,7 @@
+! Title: Example social widgets
+! A made-up list for the demo instance, run in trial mode.
+||social-widgets.example.net^
+||share.example.org^
+||feed.social.example^
+||news.example.org^
+||chat.example.org^

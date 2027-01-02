@@ -82,12 +82,26 @@ pub struct TrialListView {
     pub top: Vec<(String, u64)>,
 }
 
+/// A device a suspect was seen for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SuspectDevice {
+    /// The address as reported: its network when `anonymized`.
+    pub address: IpAddr,
+    /// Whether `address` was reduced to its network, so it names no single device.
+    pub anonymized: bool,
+}
+
 /// A name that looks over-blocked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuspectView {
     pub name: String,
     pub lists: Vec<ListId>,
     pub devices: u64,
+    /// More devices than [`MAX_DEVICES_PER_SUSPECT`] were seen; the extra ones are not kept.
+    pub devices_capped: bool,
+    /// The devices as reported (their network when client addresses are anonymized), in
+    /// address order.
+    pub device_list: Vec<SuspectDevice>,
     pub groups: Vec<String>,
     pub clients: Vec<String>,
     pub retry_bursts: u64,
@@ -132,7 +146,9 @@ struct RecentBlock {
 #[derive(Debug, Default)]
 struct Suspect {
     lists: BTreeSet<ListId>,
-    devices: HashSet<IpAddr>,
+    /// Reported address to whether it was anonymized.
+    devices: HashMap<IpAddr, bool>,
+    devices_capped: bool,
     groups: BTreeSet<String>,
     clients: BTreeSet<String>,
     retry_bursts: u64,
@@ -399,6 +415,19 @@ impl TrialTracker {
                 name: name.to_string(),
                 lists: s.lists.iter().copied().collect(),
                 devices: s.devices.len() as u64,
+                devices_capped: s.devices_capped,
+                device_list: {
+                    let mut d: Vec<SuspectDevice> = s
+                        .devices
+                        .iter()
+                        .map(|(&address, &anonymized)| SuspectDevice {
+                            address,
+                            anonymized,
+                        })
+                        .collect();
+                    d.sort_unstable();
+                    d
+                },
                 groups: s.groups.iter().cloned().collect(),
                 clients: s.clients.iter().cloned().collect(),
                 retry_bursts: s.retry_bursts,
@@ -473,8 +502,20 @@ fn record(
     bump(s);
     s.lists.insert(list);
     s.last_ms = s.last_ms.max(o.now_ms);
-    if s.devices.len() < MAX_DEVICES_PER_SUSPECT {
-        s.devices.insert(device);
+    if o.anonymize {
+        // Addresses recorded before anonymizing was turned on are not shown any more.
+        let before = s.devices.len();
+        s.devices.retain(|_, anonymized| *anonymized);
+        if s.devices.len() < before {
+            s.devices_capped = false;
+        }
+    }
+    if let Some(anonymized) = s.devices.get_mut(&device) {
+        *anonymized |= o.anonymize;
+    } else if s.devices.len() < MAX_DEVICES_PER_SUSPECT {
+        s.devices.insert(device, o.anonymize);
+    } else {
+        s.devices_capped = true;
     }
     for (set, v) in [(&mut s.groups, o.group), (&mut s.clients, o.client)] {
         if let Some(v) = v
@@ -638,6 +679,75 @@ mod tests {
         let s = suspect(&t, "x.test").unwrap();
         assert_eq!(s.allowed_after_block, 20);
         assert_eq!((s.groups.len(), s.clients.len(), s.devices), (8, 8, 20));
+    }
+
+    #[test]
+    fn suspect_devices_are_listed_in_order_and_capped() {
+        let t = TrialTracker::new(0);
+        let answered = |ms: i64, d: IpAddr| {
+            t.observe(&obs(ms, d, "x.test", blocked(1)));
+            t.observe(&obs(ms + 1, d, "x.test", Outcome::Answered));
+        };
+        for n in [9, 3, 7] {
+            answered(i64::from(n) * 10, dev(n));
+        }
+        let s = suspect(&t, "x.test").unwrap();
+        let addresses =
+            |s: &SuspectView| s.device_list.iter().map(|d| d.address).collect::<Vec<_>>();
+        assert_eq!(addresses(&s), [dev(3), dev(7), dev(9)]);
+        assert!(s.device_list.iter().all(|d| !d.anonymized));
+        assert!(!s.devices_capped);
+
+        for n in 100..100 + MAX_DEVICES_PER_SUSPECT as u32 {
+            answered(i64::from(n) * 10, dev(n));
+        }
+        let s = suspect(&t, "x.test").unwrap();
+        assert_eq!(s.device_list.len(), MAX_DEVICES_PER_SUSPECT);
+        assert!(s.devices_capped);
+        assert!(s.device_list.windows(2).all(|w| w[0] < w[1]));
+
+        // Reported as their network, and marked so.
+        let u = TrialTracker::new(0);
+        for d in [dev(5), dev(6)] {
+            u.observe(&Observation {
+                anonymize: true,
+                ..obs(0, d, "x.test", blocked(1))
+            });
+            u.observe(&Observation {
+                anonymize: true,
+                ..obs(1, d, "x.test", Outcome::Answered)
+            });
+        }
+        let s = suspect(&u, "x.test").unwrap();
+        assert_eq!(s.devices, 1);
+        assert_eq!(
+            s.device_list,
+            [SuspectDevice {
+                address: netronym_stats::anonymize(dev(5)),
+                anonymized: true
+            }]
+        );
+
+        // Turned on later: the addresses seen before go, the network stays.
+        let v = TrialTracker::new(0);
+        v.observe(&obs(0, dev(5), "x.test", blocked(1)));
+        v.observe(&obs(1, dev(5), "x.test", Outcome::Answered));
+        v.observe(&Observation {
+            anonymize: true,
+            ..obs(10, dev(6), "x.test", blocked(1))
+        });
+        v.observe(&Observation {
+            anonymize: true,
+            ..obs(11, dev(6), "x.test", Outcome::Answered)
+        });
+        let s = suspect(&v, "x.test").unwrap();
+        assert!(
+            s.device_list.iter().all(|d| d.anonymized),
+            "{:?}",
+            s.device_list
+        );
+        assert_eq!((s.devices, s.devices_capped), (1, false));
+        assert_eq!(addresses(&s), [netronym_stats::anonymize(dev(5))]);
     }
 
     #[test]

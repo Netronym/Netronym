@@ -23,12 +23,29 @@ export function localParts(ms: number): LocalParts {
   return { day: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, hour: d.getHours(), minute: d.getMinutes() };
 }
 
-export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
-
 /** The weekday (0 = Sunday) of a `YYYY-MM-DD` date. */
 export function weekdayOf(day: string): number {
   const [y, m, d] = day.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+// The grids are keyed by ISO days and two-digit hours; what the chart shows is formatted for the
+// viewer's locale (`locale` undefined: the browser's).
+
+/** A day (`YYYY-MM-DD`) as "Mon, Jan 5". */
+export function dayLabel(day: string, locale?: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+/** The short weekday name (0 = Sunday). */
+export function weekdayName(weekday: number, locale?: string): string {
+  return new Date(Date.UTC(2023, 0, 1 + weekday)).toLocaleDateString(locale, { weekday: "short", timeZone: "UTC" });
+}
+
+/** A time of day, with minutes when `minute` is given ("11:45 PM", "23:45"). */
+export function clockLabel(hour: number, minute?: number, locale?: string): string {
+  return new Date(Date.UTC(2023, 0, 1, hour, minute ?? 0)).toLocaleTimeString(locale, minute === undefined ? { hour: "numeric", timeZone: "UTC" } : { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
 }
 
 const HOUR_MS = 3_600_000;
@@ -44,7 +61,7 @@ export type Metric = "queries" | "blocked";
 export const HOURS = Array.from({ length: 24 }, (_, i) => pad(i));
 
 /** The heatmap as local days (rows, oldest first) by hours of the day; null for no data. A repeated hour (DST) keeps the later value. */
-export function heatGrid(h: Heatmap, metric: Metric, local: (ms: number) => LocalParts = localParts): Grid {
+export function heatGrid(h: Heatmap, metric: Metric, local: (ms: number) => LocalParts = localParts, locale?: string): Grid {
   const values = h[metric];
   const rows: string[] = [];
   const byKey = new Map<string, number | null>();
@@ -54,12 +71,12 @@ export function heatGrid(h: Heatmap, metric: Metric, local: (ms: number) => Loca
     const key = `${p.day} ${pad(p.hour)}`;
     if (v !== null || !byKey.has(key)) byKey.set(key, v);
   });
-  const cells = rows.flatMap((y) => HOURS.map((x) => ({ x, y, value: byKey.get(`${y} ${x}`) ?? null })));
-  return { rows, cols: HOURS, cells };
+  const cells = rows.flatMap((y) => HOURS.map((x) => ({ x, y: dayLabel(y, locale), value: byKey.get(`${y} ${x}`) ?? null })));
+  return { rows: rows.map((y) => dayLabel(y, locale)), cols: HOURS, cells };
 }
 
 /** The mean of each weekday and hour over the window (rows Mon to Sun); null where nothing was recorded. */
-export function typicalWeek(h: Heatmap, metric: Metric, local: (ms: number) => LocalParts = localParts): Grid {
+export function typicalWeek(h: Heatmap, metric: Metric, local: (ms: number) => LocalParts = localParts, locale?: string): Grid {
   const sums = new Map<string, { sum: number; n: number }>();
   h[metric].forEach((v, i) => {
     if (v === null) return;
@@ -71,11 +88,11 @@ export function typicalWeek(h: Heatmap, metric: Metric, local: (ms: number) => L
     sums.set(key, s);
   });
   const order = [1, 2, 3, 4, 5, 6, 0];
-  const rows = order.map((d) => WEEKDAYS[d]);
+  const rows = order.map((d) => weekdayName(d, locale));
   const cells = order.flatMap((d) =>
     HOURS.map((x) => {
       const s = sums.get(`${d} ${x}`);
-      return { x, y: WEEKDAYS[d], value: s ? Math.round(s.sum / s.n) : null };
+      return { x, y: weekdayName(d, locale), value: s ? Math.round(s.sum / s.n) : null };
     }),
   );
   return { rows, cols: HOURS, cells };
@@ -205,10 +222,10 @@ export function trafficData(r: TrafficReport): TrafficTileData[] {
 export type TimelineMetric = "queries" | "blocked" | "slow";
 
 /** The timeline as lanes (rows) by bins (columns, labelled in the viewer's time). */
-export function timelineGrid(t: Timeline, metric: TimelineMetric, local: (ms: number) => LocalParts = localParts, otherLabel = "Other"): Grid {
+export function timelineGrid(t: Timeline, metric: TimelineMetric, local: (ms: number) => LocalParts = localParts, otherLabel = "Other", locale?: string): Grid {
   const cols = Array.from({ length: t.bins }, (_, i) => {
     const p = local(t.start_ms + i * t.bin_ms);
-    return t.bin_ms < HOUR_MS ? `${pad(p.hour)}:${pad(p.minute)}` : `${WEEKDAYS[weekdayOf(p.day)]} ${pad(p.hour)}`;
+    return t.bin_ms < HOUR_MS ? clockLabel(p.hour, p.minute, locale) : `${weekdayName(weekdayOf(p.day), locale)} ${clockLabel(p.hour, undefined, locale)}`;
   });
   const lanes = [...t.lanes.map((l) => ({ label: l.domain, values: l[metric] })), ...(t.other ? [{ label: otherLabel, values: t.other[metric] }] : [])];
   const cells = lanes.flatMap((l) => cols.map((x, i) => ({ x, y: l.label, value: l.values[i] ?? null })));

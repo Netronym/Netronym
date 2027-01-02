@@ -2,20 +2,24 @@
 //! UDP/TCP listeners (NOTIFY, SOA probe, AXFR, IXFR, TSIG, expiry).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use netronym_proto::tsig::{TsigAlgorithm, TsigKey, TsigKeys};
 use netronym_proto::{Message, Name, Question, Rcode, ResourceRecord, Rtype};
 use netronym_server::notify::NotifySettings;
 use netronym_server::refresh::RefreshSettings;
+use netronym_server::zones::ZoneManager;
 use netronym_server::{
     ListenerSettings, Pipeline, PipelineSettings, Protocol, RequestContext, Running,
 };
 use netronym_zone::auth::{AuthZones, PrimaryZoneDefaults};
 use netronym_zone::options::{NotifyMode, TransferAccess, ZoneKind, ZoneOptions};
 use netronym_zone::record::RecordInfo;
+use netronym_zone::store::ZoneStore;
 
 fn n(s: &str) -> Name {
     Name::parse(s).unwrap()
@@ -80,6 +84,10 @@ fn free_port() -> u16 {
 }
 
 fn primary_zones() -> AuthZones {
+    primary_zones_with("example. 1 SOA ns1.example. h.example. 100 2 1 4 60")
+}
+
+fn primary_zones_with(soa: &str) -> AuthZones {
     let mut z = AuthZones::new();
     z.create_primary(
         &zone(),
@@ -98,7 +106,7 @@ fn primary_zones() -> AuthZones {
         z.add_record(&zone(), rr(r), RecordInfo::new()).unwrap();
     }
     // Short timers so refresh and expiry happen within the test.
-    let soa = rr("example. 1 SOA ns1.example. h.example. 100 2 1 4 60");
+    let soa = rr(soa);
     z.set_records(&zone(), vec![(soa, RecordInfo::new())])
         .unwrap();
     let mut o = z.apex(&zone()).unwrap().options.clone();
@@ -319,6 +327,119 @@ async fn secondary_follows_primary() {
     let m = Message::from_wire(&msgs[0]).unwrap();
     assert_eq!(m.rcode, Rcode::NOERROR);
     assert!(m.answers.iter().any(|r| r.name == n("new.example.")));
+}
+
+fn live_expiry(p: &Pipeline) -> Option<u64> {
+    p.zones().read().unwrap().apex(&zone()).unwrap().expiry
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Refreshes that find nothing new keep the expiry in memory: no save, an unchanged file, and a
+/// restart that loads an expiry a little early, never late. A real change still saves.
+#[tokio::test(flavor = "multi_thread")]
+async fn unchanged_refreshes_do_not_rewrite_the_zone() {
+    // EXPIRE 3600, so an expiry-only save waits for a 360 s lag.
+    let port = free_port();
+    let primary = Arc::new(Pipeline::new(
+        primary_zones_with("example. 1 SOA ns1.example. h.example. 100 1 1 3600 60"),
+        settings(port),
+    ));
+    let secondary = Arc::new(Pipeline::new(AuthZones::new(), settings(port)));
+    let _servers = (
+        serve(primary.clone(), "127.0.0.2", port).await,
+        serve(secondary.clone(), "127.0.0.3", port).await,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = ZoneStore::open(dir.path()).unwrap();
+    let manager = Arc::new(ZoneManager::new(
+        secondary.zones().clone(),
+        Some(store.clone()),
+        BTreeSet::new(),
+    ));
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let (manager, calls) = (manager.clone(), calls.clone());
+        secondary.refresher().set_change_hook(Box::new(move |z| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            manager.mark_dirty(z);
+        }));
+    }
+    secondary
+        .refresher()
+        .create_zone(
+            &zone(),
+            ZoneKind::Secondary,
+            secondary_options(false, port),
+            false,
+            &n("ns2.example."),
+        )
+        .await
+        .unwrap();
+    // One call for creating the zone, one for its first transfer.
+    wait_until(async || calls.load(Ordering::SeqCst) == 2, "first transfer").await;
+    manager.flush();
+    let path = store.path_for(&zone());
+    let saved = std::fs::read(&path).unwrap();
+    let e1 = live_expiry(&secondary).expect("expiry set after the transfer");
+
+    wait_until(
+        async || live_expiry(&secondary).is_some_and(|e| e >= e1 + 2),
+        "refreshes that move the expiry",
+    )
+    .await;
+    manager.flush();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "no save for expiry-only refreshes"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        saved,
+        "the file is untouched"
+    );
+
+    // A restart: the stored expiry is no later than the live one, and within a tenth of EXPIRE.
+    let mut restarted = AuthZones::new();
+    let outcomes = store.load_all(&mut restarted).unwrap();
+    assert!(outcomes.iter().all(|(_, r)| r.is_ok()));
+    let loaded = restarted.apex(&zone()).unwrap();
+    assert_eq!(loaded.expiry, Some(e1));
+    let live = live_expiry(&secondary).unwrap();
+    assert!(e1 <= live && live - e1 < 3600 / 10);
+    assert!(!loaded.is_expired(now_secs()));
+
+    // A change on the primary is saved.
+    primary
+        .zones()
+        .write()
+        .unwrap()
+        .add_record(&zone(), rr("new.example. 1 A 192.0.2.5"), RecordInfo::new())
+        .unwrap();
+    primary.notifier().trigger(&zone());
+    wait_until(
+        async || calls.load(Ordering::SeqCst) >= 3,
+        "the change saved",
+    )
+    .await;
+    manager.flush();
+    let mut reloaded = AuthZones::new();
+    store.load_all(&mut reloaded).unwrap();
+    assert!(
+        reloaded
+            .get_rrset(&zone(), &n("new.example."), Rtype::A)
+            .is_some()
+    );
+    assert_eq!(
+        reloaded.apex(&zone()).unwrap().soa_data().unwrap().serial,
+        serial(&secondary)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

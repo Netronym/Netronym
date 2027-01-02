@@ -1,0 +1,23 @@
+$ORIGIN example.com.
+$TTL 300
+@       IN SOA ns1.example.com. hostmaster.example.com. 2027010101 7200 900 1209600 300
+        IN NS  ns1.example.com.
+        IN A   192.0.2.10
+        IN AAAA 2001:db8:10::10
+        IN MX  10 mail.example.com.
+        IN TXT "v=spf1 -all"
+ns1     IN A   192.0.2.53
+www     IN A   192.0.2.10
+www     IN AAAA 2001:db8:10::10
+api     IN A   192.0.2.20
+api     IN AAAA 2001:db8:10::20
+docs    IN A   192.0.2.30
+shop    IN A   192.0.2.40
+git     IN A   192.0.2.50
+mail    IN A   192.0.2.60
+ads     IN A   192.0.2.70
+popup   IN A   192.0.2.71
+metrics IN A   192.0.2.72
+promo   IN A   192.0.2.73
+stats   IN A   192.0.2.74
+partner IN A   192.0.2.80

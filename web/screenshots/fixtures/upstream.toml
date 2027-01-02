@@ -1,0 +1,44 @@
+# The demo's upstream: a second netronymd that answers for the example.* zones. The demo
+# instance forwards to it on two ports (so the dashboard shows two healthy upstreams).
+listen = ["127.0.0.1:5397", "127.0.0.1:5396"]
+data_dir = "upstream-data"
+server_domain = "ns1.example.com"
+dnssec_validation = false
+root_trust_anchor_updates = false
+
+[http]
+listen = ["127.0.0.1:8064"]
+mdns_advertise = false
+
+[runtime_clients]
+mdns = false
+
+[recursion]
+mode = "deny"
+
+[filtering]
+hosts_files = []
+
+[update_check]
+enabled = false
+
+[[zone]]
+name = "example.com"
+file = "upstream/example.com.zone"
+
+[[zone]]
+name = "example.net"
+file = "upstream/example.net.zone"
+
+# The demo instance is a secondary of this zone.
+[[zone]]
+name = "example.org"
+file = "upstream/example.org.zone"
+zone_transfer = "use-specified-network-acl"
+zone_transfer_acl = ["127.0.0.1"]
+notify = "specified-name-servers"
+notify_name_servers = ["127.0.0.1"]
+
+[[zone]]
+name = "example"
+file = "upstream/example.zone"

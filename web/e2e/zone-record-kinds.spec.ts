@@ -24,7 +24,7 @@ async function openZone(page: Page, zone: string) {
   await page.getByRole("link", { name: zone }).click();
 }
 
-test("record types: each kind by name, aliases, DNSBL lists, health checks, GeoIP", async ({ page }) => {
+test("record types: each kind by name, aliases, DNSBL, health checks, GeoIP", async ({ page }) => {
   test.setTimeout(150_000);
   await login(page);
   const main = page.getByRole("main");
@@ -33,7 +33,7 @@ test("record types: each kind by name, aliases, DNSBL lists, health checks, GeoI
   await page.getByRole("link", { name: "Zones" }).click();
   await page.getByRole("button", { name: "Add a zone" }).click();
   await page.getByLabel("Zone name").fill("kinds.test");
-  await page.getByRole("button", { name: "Add zone" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Add a zone" }).click();
   await expect(page.getByRole("heading", { name: "kinds.test." })).toBeVisible();
 
   // What is my IP needs no setup.
@@ -65,7 +65,7 @@ test("record types: each kind by name, aliases, DNSBL lists, health checks, GeoI
   await query(page, "whoami.alias.test");
   await expect(main.getByText("NOERROR")).toBeVisible();
 
-  // Zones → DNSBL lists: a file, a list that reads it, and a DNSBL record that names the list.
+  // Zones → DNSBL: a file, a list that reads it, and a DNSBL record that names the list.
   await page.goto("/zones?tab=dnsbl");
   await main.getByRole("button", { name: "New file" }).click();
   await dialog.getByRole("textbox", { name: "File name" }).fill("ip.txt");
@@ -79,8 +79,8 @@ test("record types: each kind by name, aliases, DNSBL lists, health checks, GeoI
   await expect(page.getByText("Lists saved")).toBeVisible();
   await openZone(page, "kinds.test");
   await addRecord(page, "dnsbl", "DNSBL");
-  await dialog.getByLabel("Block lists").fill("bl1");
-  await dialog.getByLabel("Block lists").press("Enter");
+  await dialog.getByLabel("Blocklists").fill("bl1");
+  await dialog.getByLabel("Blocklists").press("Enter");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(main.getByText("DNSBL", { exact: true })).toBeVisible();
   await query(page, "66.2.0.192.dnsbl.kinds.test");
@@ -120,7 +120,7 @@ test("record types: unknown APP records are kept and shown as such", async ({ pa
   await page.getByRole("link", { name: "Zones" }).click();
   await page.getByRole("button", { name: "Add a zone" }).click();
   await page.getByLabel("Zone name").fill("unknown.test");
-  await page.getByRole("button", { name: "Add zone" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Add a zone" }).click();
   await expect(page.getByRole("heading", { name: "unknown.test." })).toBeVisible();
 
   // The type list has no Split Horizon and no Auto PTR entry.

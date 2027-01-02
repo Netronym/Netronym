@@ -43,10 +43,10 @@ export function groupBody(g: GroupConfig): Record<string, unknown> {
 export function policySummary(p: Policy, t: TFunction): string[] {
   const out: string[] = [];
   if (p.filtering === false) out.push(t("filtering off"));
-  if (p.lists) out.push(t("{{n}} lists", { n: p.lists.length }));
-  if (p.rules?.length) out.push(t("{{n}} rules", { n: p.rules.length }));
+  if (p.lists) out.push(t("{{count}} lists", { count: p.lists.length, defaultValue_one: "{{count}} list" }));
+  if (p.rules?.length) out.push(t("{{count}} rules", { count: p.rules.length, defaultValue_one: "{{count}} rule" }));
   if (p.blocking_mode) out.push(p.blocking_mode.mode);
-  if (p.blocked_services) out.push(p.blocked_services.ids?.length ? t("{{n}} services blocked", { n: p.blocked_services.ids.length }) : t("no services blocked"));
+  if (p.blocked_services) out.push(p.blocked_services.ids?.length ? t("{{count}} services blocked", { count: p.blocked_services.ids.length, defaultValue_one: "{{count}} service blocked" }) : t("no services blocked"));
   if (p.safe_search?.enabled) out.push(t("safe search"));
   if (p.upstreams?.length) out.push(t("own upstreams"));
   return out;

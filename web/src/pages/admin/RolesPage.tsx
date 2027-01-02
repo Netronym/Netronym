@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
-import { AccessChecks, type Access } from "../../components/AccessChecks";
+import { AccessChecks, AccessHeaders, type Access } from "../../components/AccessChecks";
 import { PageHeader } from "../../components/PageHeader";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 
@@ -68,17 +68,7 @@ function RoleModal({ role, onClose }: { role: Role | "new"; onClose: () => void 
               <Table.Tr>
                 <Table.Th>{t("Section")}</Table.Th>
                 <Table.Th>
-                  <Group gap="md" wrap="nowrap">
-                    <Text size="xs" w={20} ta="center">
-                      {t("View")}
-                    </Text>
-                    <Text size="xs" w={20} ta="center">
-                      {t("Modify")}
-                    </Text>
-                    <Text size="xs" w={20} ta="center">
-                      {t("Delete")}
-                    </Text>
-                  </Group>
+                  <AccessHeaders />
                 </Table.Th>
               </Table.Tr>
             </Table.Thead>

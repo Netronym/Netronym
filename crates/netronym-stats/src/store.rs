@@ -427,7 +427,7 @@ pub struct Search {
     /// Up to this time (Unix milliseconds).
     pub until: Option<i64>,
     /// The client's address or name, exactly, or a pattern with `*` (any characters) and `?`
-    /// (one character): `10.35.80.*`, `*laptop*`.
+    /// (one character): `192.0.2.*`, `*laptop*`.
     pub client: Option<String>,
     /// The group's name (any case), or a pattern with `*` and `?`: `kids`, `lab-*`.
     pub group: Option<String>,

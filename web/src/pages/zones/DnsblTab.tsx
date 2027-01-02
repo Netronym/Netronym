@@ -1,4 +1,4 @@
-// Zones → DNSBL lists: the lists DNSBL records name and the block list files they read
+// Zones → DNSBL: the lists DNSBL records name and the blocklist files they read
 // (`[[dnsbl.list]]` in netronym.toml and `<data_dir>/dnsbl/`, through /dnsbl).
 import { ActionIcon, Autocomplete, Button, Card, Code, Group, Modal, Select, Stack, Switch, Table, Text, Textarea, TextInput, Title } from "@mantine/core";
 import { IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
@@ -98,7 +98,7 @@ export function DnsblTab() {
   return (
     <Stack maw={1000}>
       <Text size="sm" c="dimmed">
-        {t("DNSBL records name lists; a list reads a file of block list entries. A file has one entry per line: an address or network (ip lists) or a domain (domain lists), optionally followed by the A answer and the TXT text, separated by a space, a tab or |. Lines starting with # are comments. The files are this server's own (a cluster shares the lists, not the files).")}
+        {t("DNSBL records name lists; a list reads a file of blocklist entries. A file has one entry per line: an address or network (address lists) or a domain (domain lists), optionally followed by the A answer and the TXT text, separated by a space, a tab or |. Lines starting with # are comments. The files are this server's own (a cluster shares the lists, not the files).")}
       </Text>
       <Card withBorder padding="sm">
         <Title order={5} mb="xs">
@@ -124,13 +124,13 @@ export function DnsblTab() {
                     <TextInput aria-label={t("Name")} w={140} disabled={!modify} value={l.name} error={l.name.trim() && names.indexOf(l.name.trim().toLowerCase()) !== i ? t("Listed twice") : undefined} onChange={(e) => set(i, { name: e.currentTarget.value })} />
                   </Table.Td>
                   <Table.Td>
-                    <Select aria-label={t("Type")} w={110} allowDeselect={false} disabled={!modify} data={[{ value: "ip", label: t("Addresses") }, { value: "domain", label: t("Domains") }]} value={l.type} onChange={(v) => v && set(i, { type: v as List["type"] })} />
+                    <Select aria-label={t("Type")} w={140} allowDeselect={false} disabled={!modify} data={[{ value: "ip", label: t("Address list") }, { value: "domain", label: t("Domain list") }]} value={l.type} onChange={(v) => v && set(i, { type: v as List["type"] })} />
                   </Table.Td>
                   <Table.Td>
                     <TextInput aria-label={t("A answer")} w={110} placeholder="127.0.0.2" disabled={!modify} value={l.response_a ?? ""} onChange={(e) => set(i, { response_a: e.currentTarget.value })} />
                   </Table.Td>
                   <Table.Td>
-                    <TextInput aria-label={t("TXT answer")} w={200} disabled={!modify} description={l.type === "ip" ? "{ip}" : "{domain}"} value={l.response_txt ?? ""} onChange={(e) => set(i, { response_txt: e.currentTarget.value })} />
+                    <TextInput aria-label={t("TXT answer")} w={200} disabled={!modify} placeholder={l.type === "ip" ? "Listed: {ip}" : "Listed: {domain}"} title={l.type === "ip" ? t("{ip} is replaced by the listed address") : t("{domain} is replaced by the listed domain")} value={l.response_txt ?? ""} onChange={(e) => set(i, { response_txt: e.currentTarget.value })} />
                   </Table.Td>
                   <Table.Td>
                     <Autocomplete aria-label={t("File")} w={170} placeholder="blocklist.txt" disabled={!modify} data={files.map((f) => f.name)} value={l.file} onChange={(v) => set(i, { file: v })} />

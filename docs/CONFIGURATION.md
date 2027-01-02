@@ -1249,14 +1249,19 @@ any other, but its rules never block.
   allowed it). The thresholds are fixed. Memory is bounded: 8192 recent (device, name) blocks and
   512 suspects, each with at most 64 devices, 8 group names and 8 client names.
 - **Privacy.** Devices are told apart by their real client address, which is only held in memory
-  for the last 10 minutes (to match blocks with later answers) and never shown, only counted.
-  The devices a list or a suspect reports are counted by client address, or by network when
-  `[query_log] anonymize_client_ip` is on. Clients with `query_log = false` and names on
-  `[query_log] ignored` are not observed at all.
+  for the last 10 minutes (to match blocks with later answers). A trial list reports only how
+  many devices it saw. A suspect also lists its devices (up to 64) by client address, or by
+  network when `[query_log] anonymize_client_ip` is on: exactly as the query log stores it, so
+  the links from a suspect into the query log still match, and the real address is not kept.
+  A device is named (the persistent client's name, else the name learned from the hosts files,
+  DHCP leases, sources or mDNS) unless its address is a network. Clients with
+  `query_log = false` and names on `[query_log] ignored` are not observed at all.
 - **API.** `GET /filtering/lists/trial` (Filtering view) returns the counters of each enabled
   trial list. `GET /filtering/suspects?limit=N` (view; default 50, at most 512) returns the
-  suspects. `DELETE /filtering/suspects` (modify) clears this node's suspects; it is not
-  forwarded to the cluster primary. Switch a list with `PUT /filtering/lists/{id}` (`mode`).
+  suspects, each with `devices` (the count), `devices_capped` (more than 64 were seen) and
+  `device_list` (`address` and, when known, `name`, in address order). `DELETE
+  /filtering/suspects` (modify) clears this node's suspects; it is not forwarded to the cluster
+  primary. Switch a list with `PUT /filtering/lists/{id}` (`mode`).
 
 #### List health
 

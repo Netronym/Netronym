@@ -5,7 +5,7 @@ import { clientLabel } from "../clientlabel";
 import { useLiveQueryLog } from "../live";
 import { TICKER_CAP, pushTicker } from "./wall";
 
-const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour12: false });
+const time = (ms: number) => new Date(ms).toLocaleTimeString();
 
 /** This node's newest queries in one line, as the query log stream delivers them. */
 export function Ticker({ enabled, paused }: { enabled: boolean; paused: boolean }) {
@@ -17,7 +17,7 @@ export function Ticker({ enabled, paused }: { enabled: boolean; paused: boolean 
     <Group data-testid="ticker" gap="lg" wrap="nowrap" px="md" py={6} style={{ overflow: "hidden", borderTop: "1px solid var(--mantine-color-default-border)" }} aria-label={t("Latest queries")}>
       {rows.length === 0 && (
         <Text size="sm" c="dimmed">
-          {t("Waiting for queries")}
+          {t("No new queries yet")}
         </Text>
       )}
       {rows.map((r) => (

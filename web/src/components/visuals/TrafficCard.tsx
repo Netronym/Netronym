@@ -1,5 +1,5 @@
 import { Treemap } from "@mantine/charts";
-import { Alert, Anchor, ColorSwatch, Group, Paper, SegmentedControl, Table, Text } from "@mantine/core";
+import { Alert, Anchor, ColorSwatch, Group, Paper, SegmentedControl, Table, Text, parseThemeColor, useMantineTheme } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,6 +12,27 @@ import { trafficData } from "./shape";
 
 type Span = "hour" | "day";
 type By = "name" | "site" | "service";
+
+/** A tile's label needs about this much room per character (12 px text), plus a margin. */
+const LABEL_CHAR_PX = 7;
+const LABEL_MARGIN_PX = 10;
+
+/** One tile of the treemap. Its label is left out when the tile is too small to hold it (the tooltip still names it). */
+function TrafficTile({ x, y, width, height, depth, name, color }: { x: number; y: number; width: number; height: number; depth: number; name: string; color?: string }) {
+  const theme = useMantineTheme();
+  const fill = color ? parseThemeColor({ color, theme }).value : "var(--mantine-color-blue-6)";
+  const fits = depth >= 1 && height > 20 && width > name.length * LABEL_CHAR_PX + LABEL_MARGIN_PX;
+  return (
+    <g>
+      <rect x={x} y={y} width={width} height={height} fill={depth >= 1 ? fill : "transparent"} stroke="var(--chart-stroke-color, var(--mantine-color-body))" strokeWidth={depth >= 1 ? 1 : 0} />
+      {fits && (
+        <text x={x + width / 2} y={y + height / 2} textAnchor="middle" dominantBaseline="central" fill="var(--mantine-color-white)" fontSize={12} fontFamily="var(--mantine-font-family)">
+          {name}
+        </text>
+      )}
+    </g>
+  );
+}
 
 const pct = (blocked: number, queries: number) => (queries > 0 ? `${((100 * blocked) / queries).toFixed(1)}%` : "—");
 
@@ -78,7 +99,7 @@ export function TrafficCard({ node, compact, height }: { node?: string; compact?
         data={data}
         height={height ?? (compact ? 520 : 420)}
         valueFormatter={num}
-        treemapProps={{ isAnimationActive: !noMotion }}
+        treemapProps={{ isAnimationActive: !noMotion, content: (tile) => <TrafficTile {...(tile as Parameters<typeof TrafficTile>[0])} /> }}
         tooltipProps={{
           isAnimationActive: !noMotion,
           content: ({ payload }) => {

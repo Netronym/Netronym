@@ -1,0 +1,7 @@
+! Title: Example extra list
+! Not in the configuration: the gallery types its path into the "Add a filter list" dialog.
+||images.example.net^
+||shop.example.com^
+||maps.example.net^
+||search.example.org^
+||docs.example.com^

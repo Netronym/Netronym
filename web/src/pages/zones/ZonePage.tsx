@@ -4,6 +4,7 @@ import { useDisclosure } from "@mantine/hooks";
 import { IconArrowsExchange, IconCopy, IconDownload, IconHistory, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, unwrap, type Schemas } from "../../api/client";
@@ -13,6 +14,7 @@ import { KindRecordFields } from "./KindRecordFields";
 import { kindByLabel, RECORD_KINDS, recordTypeLabel, UNKNOWN_LABEL } from "./recordkinds/registry";
 import { apiFetch, saveBlob } from "../../components/download";
 import { PageHeader } from "../../components/PageHeader";
+import { durationLabel } from "../../components/pause";
 import { confirmDelete, showError, showSaved } from "../../components/util";
 import { kindLabel } from "./ZonesPage";
 import { ListInput } from "../../components/ListInput";
@@ -35,8 +37,8 @@ function relative(owner: string, zone: string) {
   return owner.endsWith(`.${zone}`) ? owner.slice(0, -zone.length - 1) : owner;
 }
 
-/** The address a reverse-zone record name stands for (`20.70.35.10.in-addr.arpa.` →
- * `10.35.70.20`), or `null` for other names and partial addresses. */
+/** The address a reverse-zone record name stands for (`20.70.168.192.in-addr.arpa.` →
+ * `192.168.70.20`), or `null` for other names and partial addresses. */
 export function reverseAddress(name: string): string | null {
   const m = /^((?:\d{1,3}\.){4})in-addr\.arpa\.?$/i.exec(name);
   if (!m) return null;
@@ -130,7 +132,7 @@ function RecordModal({ zone, record, opened, onClose }: { zone: string; record: 
             <TextInput label={t("Name")} description={t("@ for the zone itself")} rightSection={<Text size="xs" c="dimmed" pr="xs">.{zone}</Text>} rightSectionWidth={Math.min(200, zone.length * 7 + 20)} {...form.getInputProps("name")} />
             <Autocomplete
               label={t("Type")}
-              description={t("Any type, a built-in record type, or TYPE123")}
+              description={t("A record type (A, MX, …) or TYPEnnn")}
               data={[
                 { group: t("Record types"), items: TYPES },
                 { group: t("Built-in"), items: kindOptions },
@@ -139,7 +141,7 @@ function RecordModal({ zone, record, opened, onClose }: { zone: string; record: 
               value={form.values.typeText}
               onChange={setTypeText}
             />
-            <TextInput label="TTL" placeholder={t("Default")} inputMode="numeric" {...form.getInputProps("ttl")} />
+            <TextInput label={t("TTL (seconds)")} placeholder={t("Default")} inputMode="numeric" {...form.getInputProps("ttl")} />
           </Group>
           {form.values.type === "APP" ? (
             <KindRecordFields
@@ -294,6 +296,43 @@ function RecordsTab({ zone, editable, canDelete }: { zone: string; editable: boo
   );
 }
 
+/** The ways a zone's access options can be set, as the API names them. */
+const ACCESS_LABELS: { [value: string]: string } = {
+  allow: "Allow",
+  deny: "Deny",
+  none: "None",
+  "allow-only-private-networks": "Allow only private networks",
+  "allow-only-zone-name-servers": "Allow only the zone's name servers",
+  "use-specified-network-acl": "Use the networks listed below",
+  "allow-zone-name-servers-and-use-specified-network-acl": "Allow the zone's name servers and the networks listed below",
+  "zone-name-servers": "The zone's name servers",
+  "specified-name-servers": "The name servers listed below",
+  "both-zone-and-specified-name-servers": "The zone's name servers and those listed below",
+  "separate-name-servers-for-catalog-and-member-zones": "Separate name servers for catalog and member zones",
+};
+
+/** The dropdown entries for `values`, each named in words. */
+function accessOptions(values: string[], t: TFunction) {
+  return values.map((value) => ({ value, label: ACCESS_LABELS[value] ? t(ACCESS_LABELS[value]) : value }));
+}
+
+/** DNSSEC algorithm numbers by name (RFC 8624 and the IANA registry). */
+const DNSSEC_ALGORITHMS: { [n: number]: string } = {
+  5: "RSASHA1",
+  7: "RSASHA1-NSEC3-SHA1",
+  8: "RSASHA256",
+  10: "RSASHA512",
+  13: "ECDSAP256SHA256",
+  14: "ECDSAP384SHA384",
+  15: "ED25519",
+  16: "ED448",
+};
+
+/** "ECDSAP256SHA256 (13)"; the bare number when the algorithm is not known. */
+export function algorithmLabel(n: number): string {
+  return DNSSEC_ALGORITHMS[n] ? `${DNSSEC_ALGORITHMS[n]} (${n})` : String(n);
+}
+
 const QUERY_ACCESS = ["allow", "deny", "allow-only-private-networks", "allow-only-zone-name-servers", "use-specified-network-acl", "allow-zone-name-servers-and-use-specified-network-acl"];
 const TRANSFER = ["deny", "allow", "allow-only-zone-name-servers", "use-specified-network-acl", "allow-zone-name-servers-and-use-specified-network-acl"];
 const NOTIFY = ["none", "zone-name-servers", "specified-name-servers", "both-zone-and-specified-name-servers", "separate-name-servers-for-catalog-and-member-zones"];
@@ -335,20 +374,20 @@ function OptionsTab({ zone, editable }: { zone: Zone; editable: boolean }) {
       </Card>
       <Card withBorder>
         <Stack>
-          <Select label={t("Query access")} data={QUERY_ACCESS} value={value("query_access", o.query_access)} onChange={(v) => set({ query_access: v })} disabled={!editable} />
-          <ListInput label={t("Query access networks")} description={t("For the network ACL options; ! denies (e.g. 192.168.0.0/16, !192.168.1.1)")} value={value("query_access_acl", o.query_access_acl)} onChange={(v) => set({ query_access_acl: v })} disabled={!editable} />
+          <Select label={t("Query access")} data={accessOptions(QUERY_ACCESS, t)} value={value("query_access", o.query_access)} onChange={(v) => set({ query_access: v })} disabled={!editable} />
+          <ListInput label={t("Query access networks")} description={t("Used by the options that name networks. Put ! before an entry to deny it, e.g. 192.168.0.0/16, !192.168.1.1")} value={value("query_access_acl", o.query_access_acl)} onChange={(v) => set({ query_access_acl: v })} disabled={!editable} />
           {!transferred || zone.kind === "secondary" ? (
             <>
-              <Select label={t("Zone transfer")} data={TRANSFER} value={value("zone_transfer", o.zone_transfer)} onChange={(v) => set({ zone_transfer: v })} disabled={!editable} />
+              <Select label={t("Zone transfer")} data={accessOptions(TRANSFER, t)} value={value("zone_transfer", o.zone_transfer)} onChange={(v) => set({ zone_transfer: v })} disabled={!editable} />
               <ListInput label={t("Zone transfer networks")} value={value("zone_transfer_acl", o.zone_transfer_acl)} onChange={(v) => set({ zone_transfer_acl: v })} disabled={!editable} />
               <ListInput sort label={t("Zone transfer TSIG keys")} value={value("zone_transfer_tsig_key_names", o.zone_transfer_tsig_key_names)} onChange={(v) => set({ zone_transfer_tsig_key_names: v })} disabled={!editable} />
-              <Select label={t("NOTIFY")} data={NOTIFY} value={value("notify", o.notify)} onChange={(v) => set({ notify: v })} disabled={!editable} />
+              <Select label={t("NOTIFY")} data={accessOptions(NOTIFY, t)} value={value("notify", o.notify)} onChange={(v) => set({ notify: v })} disabled={!editable} />
               <ListInput label={t("NOTIFY name servers")} value={value("notify_name_servers", o.notify_name_servers)} onChange={(v) => set({ notify_name_servers: v })} disabled={!editable} />
             </>
           ) : null}
           {zone.kind === "primary" && (
             <>
-              <Select label={t("Dynamic updates (RFC 2136)")} data={TRANSFER} value={value("update", o.update)} onChange={(v) => set({ update: v })} disabled={!editable} />
+              <Select label={t("Dynamic updates (RFC 2136)")} data={accessOptions(TRANSFER, t)} value={value("update", o.update)} onChange={(v) => set({ update: v })} disabled={!editable} />
               <ListInput label={t("Dynamic update networks")} value={value("update_acl", o.update_acl)} onChange={(v) => set({ update_acl: v })} disabled={!editable} />
               <Switch label={t("Publish a ZONEMD digest (RFC 8976)")} checked={value("publish_zonemd", o.publish_zonemd)} onChange={(e) => set({ publish_zonemd: e.currentTarget.checked })} disabled={!editable} />
             </>
@@ -528,7 +567,7 @@ function DnssecTab({ zone, editable }: { zone: Zone; editable: boolean }) {
                   <Table.Tr key={k.tag}>
                     <Table.Td>{k.tag}</Table.Td>
                     <Table.Td>{k.type.toUpperCase()}</Table.Td>
-                    <Table.Td>{k.algorithm}</Table.Td>
+                    <Table.Td>{algorithmLabel(k.algorithm)}</Table.Td>
                     <Table.Td>
                       <Badge variant="light" color={k.state === "active" ? "green" : k.state === "retired" ? "gray" : "blue"}>
                         {k.state}
@@ -837,6 +876,7 @@ export function ZonePage() {
             {t(kindLabel(z.kind))} · {t("serial")} {z.serial} · {t("{{n}} records", { n: z.records })}
             {fromFile && ` · ${t("from a zone file in the configuration (read-only)")}`}
             {z.refresh && ` · ${z.refresh.failed ? t("last refresh failed") : t("refreshed")}`}
+            {z.refresh?.expires_in != null && ` · ${z.refresh.expires_in < 0 ? t("expired") : t("expires in {{time}} unless refreshed", { time: durationLabel(z.refresh.expires_in * 1000, t) })}`}
           </>
         }
         actions={
